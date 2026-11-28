@@ -812,7 +812,7 @@ for _pricing_dt in ("Quotation", "Sales Order", "Sales Invoice"):
     _events["before_validate"] = list(_previous) + ["healthcare.api.room_package_pricing.preserve_room_rate_precision"]
 
 # Snapshot package coverage alongside clinical records, without creating bills.
-for _coverage_dt in ("Session Schedule", "Lab Test", "Patient Appointment"):
+for _coverage_dt in ("Session Schedule", "Lab Test", "Patient Appointment", "Observation"):
     _coverage_events = doc_events.setdefault(_coverage_dt, {})
     for _coverage_event in ("after_insert", "on_update", "on_update_after_submit"):
         _previous_coverage = _coverage_events.get(_coverage_event, [])

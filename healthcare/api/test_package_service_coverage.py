@@ -75,15 +75,41 @@ class CoverageTest(unittest.TestCase):
         self.doc.date = "2026-11-21"
         self.assertFalse(coverage._snapshot_matches(event, self.doc))
 
-    def test_group_lab_only_counts_recorded_residual_after_all_results_complete(self):
+    def test_group_lab_counts_recorded_residual_once_child_tests_are_booked(self):
         event = {"source_doctype": "Service Request", "category": "lab", "service_date": "2026-11-20"}
         doc = Record(grand_total=25, _coverage_lab_children=[Record(status="Approved", grand_total=15)])
         self.assertEqual(coverage._completed_value(event, doc), 10)
+        # A booked-but-pending result still counts: the group fee is package usage.
         doc._coverage_lab_children[0].status = "Pending"
+        self.assertEqual(coverage._completed_value(event, doc), 10)
+        doc._coverage_lab_children[0].status = "Cancelled"
         self.assertEqual(coverage._completed_value(event, doc), 0)
         doc._coverage_lab_children[0].status = "Approved"
         doc.grand_total = 0
         self.assertEqual(coverage._completed_value(event, doc), 0)
+
+    def test_booked_group_lab_request_shows_lab_template_name(self):
+        event = dict(event=coverage.EVENT, admission="ADM", quotation="Q",
+            source_doctype="Service Request", source_name="SR", service_date="2026-11-20",
+            amount=16, category="lab")
+        docs = {
+            "Service Request": [Record(name="SR", template_dn="LAB-001", grand_total=16)],
+            "Lab Test": [Record(name="LT-1", service_request="SR", status="Requested", amount=0, grand_total=0, docstatus=0)],
+        }
+
+        def get_all(dt, **kwargs):
+            if dt == "Comment":
+                return [Record(content="<pre>" + html.escape(json.dumps(event)) + "</pre>")]
+            if dt == "Lab Test Template":
+                return [Record(name="LAB-001", lab_test_name="CBC")]
+            return docs.get(dt, [])
+
+        self.get_all.side_effect = get_all
+        with patch.object(coverage, "has_separate_billing", return_value=False):
+            result = coverage.completed_covered_value("ADM", include_details=True)
+        self.assertEqual(result["amount"], 16)
+        self.assertEqual([row["item_name"] for row in result["rows"]], ["CBC"])
+        self.assertEqual(result["rows"][0]["discount_amount"], 16)
 
     def test_each_category_included_and_excluded(self):
         with patch.object(coverage, "admission_for", return_value=self.admission), patch.object(coverage, "applicable_quotation", return_value=self.quote):
@@ -187,16 +213,18 @@ class CoverageTest(unittest.TestCase):
         self.assertIsNone(result["sales_order"])
         self.assertEqual(result["message"], "Session is covered by the package.")
 
-    def test_completion_states_for_sessions_consultations_and_labs(self):
+    def test_usage_states_for_sessions_consultations_and_booked_labs(self):
         cases = [
             ("Session Schedule", "Completed", {}, 30), ("Session Schedule", "Submitted", {}, 30),
             ("Session Schedule", "Draft", {}, 0),
             ("Session Schedule", "In Progress", {}, 0), ("Session Schedule", "Cancelled", {}, 0),
             ("Patient Appointment", "Checked Out", {}, 40), ("Patient Appointment", "Scheduled", {}, 0),
             ("Patient Appointment", "No Show", {}, 0), ("Lab Test", "Approved", {}, 15),
+            # Booked labs are package usage, like the session a patient books.
             ("Lab Test", "Completed", {}, 15), ("Lab Test", "Reviewed", {"approved_date": "2026-11-21"}, 15),
-            ("Lab Test", "Reviewed", {}, 0), ("Lab Test", "Pending Review", {}, 0),
-            ("Lab Test", "Requested", {}, 0), ("Lab Test", "Rejected", {}, 0),
+            ("Lab Test", "Reviewed", {}, 15), ("Lab Test", "Pending Review", {}, 15),
+            ("Lab Test", "Requested", {}, 15), ("Lab Test", "Rejected", {}, 0),
+            ("Lab Test", "Cancelled", {}, 0),
         ]
         for dt, status, extra, expected in cases:
             with self.subTest(doctype=dt, status=status):
@@ -205,17 +233,30 @@ class CoverageTest(unittest.TestCase):
                 event = dict(source_doctype=dt, service_date="2026-11-20")
                 self.assertEqual(coverage._completed_value(event, doc, "2026-11-25"), expected)
 
-    def test_observation_counts_only_completed_periods(self):
+    def test_observation_counts_from_its_first_billable_day(self):
         doc = Record(status="Registered", amount=20)
-        event = dict(source_doctype="Observation", service_date="2026-11-24", amount=20)
+        event = dict(source_doctype="Observation", service_date="2026-11-25", amount=20)
         with patch("healthcare.api.observation._observation_is_billable_on_date", return_value=True):
+            # Still open today: the observation is package usage, like a booked lab.
             self.assertEqual(coverage._completed_value(event, doc, "2026-11-25"), 20)
-            event["service_date"] = "2026-11-25"
-            self.assertEqual(coverage._completed_value(event, doc, "2026-11-25"), 0)
             doc.status = "Completed"
             self.assertEqual(coverage._completed_value(event, doc, "2026-11-25"), 20)
             doc.status = "Cancelled"
             self.assertEqual(coverage._completed_value(event, doc, "2026-11-25"), 0)
+        with patch("healthcare.api.observation._observation_is_billable_on_date", return_value=False):
+            doc.status = "Registered"
+            self.assertEqual(coverage._completed_value(event, doc, "2026-11-25"), 0)
+
+    def test_observation_snapshot_records_the_first_day_of_the_period(self):
+        doc = Record(doctype="Observation", name="OBS", patient="PAT", admission_no="ADM",
+            start_date="2026-11-28", posting_date="2026-11-28", amount=30, status="Registered")
+        record = MagicMock()
+        env = dict(frappe=frappe, recorded_amount=coverage.recorded_amount, record_coverage=record,
+            appointment_coverage=lambda doc: None,
+            coverage_for=lambda *a, **k: {"admission": "ADM", "quotation": "Q", "category": "observation", "template": None})
+        run = load_function("package_service_coverage.py", "snapshot_clinical_coverage", env)
+        run(doc)
+        record.assert_called_once_with(doc, env["coverage_for"](), 30, "2026-11-28")
 
     def test_aggregation_repeated_report_duplicates_and_existing_bills(self):
         events = [dict(event=coverage.EVENT, admission="ADM", quotation="HISTORICAL-Q", source_doctype=dt,
@@ -308,6 +349,30 @@ class CoverageTest(unittest.TestCase):
         self.assertEqual(after["categories"]["Services"], before["categories"]["Services"])
         self.assertEqual(after["categories"]["Package included sessions"][0]["amount"], 105)
         self.assertEqual(after,repeated)
+
+
+    def test_actual_soa_lists_package_covered_lab_as_discounted_row(self):
+        adm = Record(name="ADM", patient="PAT", case_no="ADM", scheduled_date="2026-11-20", discharge_datetime=None,
+            cost_center="BRANCH", patient_name="Patient", admission_doctor_name="Doctor")
+        self.db.exists.return_value = True
+        self.db.get_value.side_effect = lambda dt, *a, **k: adm if dt == "Inpatient Admission" else "FILE"
+        env = dict(frappe=frappe, flt=flt, getdate=getdate, _=lambda t:t,
+            _admission_sales_orders=lambda a: [], _soa_so_base_map=lambda s: {}, _admission_sales_invoices=lambda *a: [],
+            _admission_package_quotation_lines=lambda a: [],
+            _soa_bucket_raw_lines=lambda lines: {}, _soa_ordered_ip_categories=lambda c:c,
+            _soa_ip_service_category=lambda row:row["category"], _hide_paid_table_in_ip_soa=lambda:False,
+            _admission_payments=lambda a: [], _soa_payment_payload=lambda *a, **k: {"paid_total": 0},
+            _letter_head_for_cost_center=lambda *a, **k: None)
+        run = load_function("reception_reports.py", "get_ip_statement_of_account", env)
+        self.stack.enter_context(patch.object(frappe.utils, "today", return_value="2026-11-25"))
+        lab_row = {"item_code": "LAB-001", "item_name": "CBC", "rate": 16, "qty": 1,
+            "frequency": 1, "amount": 16, "discount_amount": 16, "covered_by_package": True,
+            "service_category": "lab", "service_date": "2026-11-20"}
+        with patch.object(coverage, "completed_covered_value", return_value={"amount": 16, "rows": [lab_row]}):
+            soa = run("ADM")
+        lab = soa["categories"]["Package-covered Services"][0]
+        self.assertEqual((lab["item_name"], lab["amount"], lab["discount_amount"]), ("CBC", 16, 16))
+        self.assertEqual((soa["bill_total"], soa["discount_total"], soa["net_total"]), (16, 16, 0))
 
 
 class ReceiptsClassificationTest(unittest.TestCase):
