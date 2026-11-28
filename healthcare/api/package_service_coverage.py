@@ -260,15 +260,22 @@ def snapshot_clinical_coverage(doc, method=None):
         return
     if coverage:
         amount = recorded_amount(doc, "amount", "paid_amount", "grand_total", "cost")
-        if dt == "Observation":
-            return  # Observation periods are recorded by the daily/manual charging guard.
-        record_coverage(doc, coverage, amount, doc.get("appointment_date"))
+        # An observation period starts on its start date; later days are added by
+        # the daily observation billing job.
+        service_date = doc.get("start_date") if dt == "Observation" else doc.get("appointment_date")
+        record_coverage(doc, coverage, amount, service_date)
 
 
 
-def _lab_completed(doc):
-    return cint(doc.get("docstatus")) != 2 and (doc.get("status") in {"Approved", "Completed"}
-        or (doc.get("status") == "Reviewed" and doc.get("approved_date")))
+def _lab_booked(doc):
+    """Lab work ordered for a covered admission, from request to approval.
+
+    A booked lab test is package usage in the same way as the session a patient
+    books: the Statement of Account shows the test and its discounted amount as
+    soon as it exists. Cancelled, rejected and entered-in-error tests are never
+    usage, and any test with its own bill is excluded by ``has_separate_billing``.
+    """
+    return cint(doc.get("docstatus")) != 2 and (doc.get("status") or "") not in INVALID
 
 
 def _completed_value(event, doc, today=None):
@@ -281,25 +288,28 @@ def _completed_value(event, doc, today=None):
     if dt == "Session Schedule":
         return recorded_amount(doc, "amount") if status in {"Completed", "Submitted"} else 0.0
     if dt == "Lab Test":
-        approved = _lab_completed(doc)
-        return recorded_amount(doc, "grand_total", "amount") if approved else 0.0
+        # A covered lab test counts from the moment it is booked, so the SOA
+        # lists the test and its package discount without waiting for approval.
+        return recorded_amount(doc, "grand_total", "amount") if _lab_booked(doc) else 0.0
     if dt == "Patient Appointment":
         return recorded_amount(doc, "paid_amount") if status == "Checked Out" else 0.0
     if dt == "Patient Visit":
         return flt(event.get("amount")) if status == "Completed" else 0.0
     if dt == "Observation":
+        # A covered observation counts from the day it is opened, so the SOA
+        # shows the observation and its discount like any other booked service.
         from healthcare.api.observation import _observation_is_billable_on_date
         day = getdate(event["service_date"])
-        complete = status == "Completed" or day < getdate(today or nowdate())
-        if not complete or not _observation_is_billable_on_date(doc, day):
+        if not _observation_is_billable_on_date(doc, day):
             return 0.0
         return flt(event.get("amount"))
     if dt == "Service Request":
         if event.get("category") == "lab":
-            # Group-only fees have no Lab Test row. Reconcile the stored request
-            # total only after every actual child result is clinically complete.
+            # Group-only fees have no Lab Test row of their own. Reconcile the
+            # stored request total as soon as its child tests are booked; a
+            # fully cancelled request is never package usage.
             children = doc.get("_coverage_lab_children") or []
-            if not children or not all(_lab_completed(child) for child in children):
+            if not any(_lab_booked(child) for child in children):
                 return 0.0
             child_value = sum(recorded_amount(child, "grand_total", "amount") for child in children)
             return max(recorded_amount(doc, "grand_total", "cost") - child_value, 0)
@@ -307,11 +317,18 @@ def _completed_value(event, doc, today=None):
             return 0.0
         if status in {"completed-Request Status", "Completed"}:
             return recorded_amount(doc, "grand_total", "cost")
-    # Acceptance/booked flags alone are never clinical completion evidence.
+    # Booking flags on other doctypes are never clinical completion evidence.
     return 0.0
 
 
 def completed_covered_value(admission, from_date=None, to_date=None, include_details=False):
+    """Value of package-covered work recorded for the admission.
+
+    Sessions count once clinically delivered. Observations count from the day
+    they are opened and lab tests from the moment they are booked, so the
+    Statement of Account shows covered usage without waiting for the period or
+    the result to close.
+    """
     comments = frappe.get_all("Comment", filters={"comment_type": "Comment", "subject": "Package coverage: " + admission},
         fields=["content"], limit_page_length=0)
     events = [_decode(row.content) for row in comments]
@@ -357,8 +374,8 @@ def completed_covered_value(admission, from_date=None, to_date=None, include_det
             seen.add(identity)
             total += value
             if include_details:
-                code = event.get("template") or doc.get("session_type") or doc.get("template") or doc.get("template_dn") or doc.get("reference_docname") or doc.name
-                label = doc.get("session_name") or doc.get("lab_test_name") or doc.get("service_name") or code
+                code = event.get("template") or doc.get("session_type") or doc.get("template") or doc.get("template_dn") or doc.get("reference_docname") or doc.get("observation_level") or doc.name
+                label = doc.get("session_name") or doc.get("lab_test_name") or doc.get("service_name") or doc.get("observation_level") or code
                 details.append({
                     "item_code": code, "item_name": label,
                     "rate": flt(value, 3), "qty": 1, "frequency": 1,
@@ -373,8 +390,13 @@ def completed_covered_value(admission, from_date=None, to_date=None, include_det
             "Healthcare Service Template", filters={"name": ["in", templates]},
             fields=["name", "service_name"], limit_page_length=0,
         )} if templates else {}
+        # Group lab requests carry only the lab template code; show its test name.
+        lab_names = {row.name: row.lab_test_name for row in frappe.get_all(
+            "Lab Test Template", filters={"name": ["in", templates]},
+            fields=["name", "lab_test_name"], limit_page_length=0,
+        )} if templates else {}
         for row in details:
-            label = names.get(row["item_code"]) or row["item_name"]
+            label = names.get(row["item_code"]) or lab_names.get(row["item_code"]) or row["item_name"]
             row["item_name"] = html.escape(str(label))
             row["item_code"] = html.escape(str(row["item_code"]))
         details.sort(key=lambda row: (row["service_date"], row["source_doctype"], row["source_name"]))
