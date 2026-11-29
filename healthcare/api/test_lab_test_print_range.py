@@ -1,8 +1,16 @@
 # Copyright (c) 2026, healthcare contributors
 
 import unittest
+from unittest.mock import patch
 
-from healthcare.api.lab_test_print import _break_range_legend, _range_html, _range_text
+from frappe import _dict
+
+from healthcare.api.lab_test_print import (
+	_body_rows_for_lab_test,
+	_break_range_legend,
+	_range_html,
+	_range_text,
+)
 
 LEGEND = "Deficiency <10 Insufficiency 10 - 30 Sufficiency 30 – 100 Toxicity >100"
 SEROLOGY = "0 - 0.8 Negative: < 0.80 Equivocal: 0.80 - 0.90 Positive : > 0.90"
@@ -44,3 +52,38 @@ class TestLabTestPrintRange(unittest.TestCase):
 			_break_range_legend(raw),
 			"0 - 0.8\nNegative: < 0.80\nEquivocal: 0.80 - 0.90\nPositive : > 0.90",
 		)
+
+	def test_plain_scalar_result_wins_over_repeated_normal_test_items(self):
+		lt = _dict(
+			{
+				"template": "LAB-003-004",
+				"lab_test_name": "ALT/SGPT",
+				"patient_sex": "Male",
+				"custom_result": "3",
+				"normal_test_items": [
+					_dict(
+						{
+							"template": "LAB-003-004",
+							"lab_test_name": "Indirect Bilirubin",
+							"lab_test_event": "Indirect Bilirubin",
+							"result_value": "1",
+							"lab_test_uom": "",
+							"normal_range": "",
+						}
+					)
+				],
+			}
+		)
+		with patch(
+			"healthcare.api.lab_test_print._template_info",
+			return_value={
+				"lab_test_name": "ALT/SGPT",
+				"lab_test_uom": "U/L",
+				"male_min_range": 0,
+				"male_max_range": 45,
+			},
+		):
+			rows = "".join(_body_rows_for_lab_test(lt, {}))
+		self.assertIn("ALT/SGPT", rows)
+		self.assertIn(">3<", rows)
+		self.assertNotIn("Indirect Bilirubin", rows)
