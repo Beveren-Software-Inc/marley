@@ -1717,6 +1717,27 @@ frappe.ui.form.on('Healthcare Settings', {
 			});
 		}, __('Data Maintenance'));
 
+		frm.add_custom_button(__('Backfill Orphan OPDX Clinical Note Visit Links'), () => {
+			frappe.call({
+				method: 'healthcare.api.clinical_note_opdx_visit_backfill.preview_clinical_note_opdx_visit_backfill',
+				callback(preview) {
+					const counts = preview.message || {};
+					frappe.confirm(
+						__(
+							'Link orphan OPDX Clinical Notes (from VISIT_00_01 reconcile) to the Patient Visit kept when the Oracle visit was skipped as a duplicate?\n\nBlank OPDX notes: {0}\nSafe unique same-day match: {1}\nAmbiguous same-day (needs Oracle VISIT_TYPE): {2}\nNo visit that day: {3}\n\nNext you will choose a live Oracle connection or a VISIT_00_01 Excel export so the ambiguous {2} can be identity-matched. Continue?',
+							[
+								counts.blank_opdx_total || 0,
+								counts.unique_same_day || 0,
+								counts.ambiguous_same_day || 0,
+								counts.no_visit_same_day || 0,
+							]
+						),
+						() => open_opdx_visit_backfill_oracle_source(frm)
+					);
+				},
+			});
+		}, __('Data Maintenance'));
+
 		frm.add_custom_button(__('Backfill Assessment Cost Center from Visit / Admission'), () => {
 			frappe.call({
 				method: 'healthcare.api.assessment_cost_center_backfill.preview_assessment_cost_center_backfill',
@@ -9586,6 +9607,20 @@ function poll_migration_status(jobKey) {
 								s.total_notes || 0,
 							]
 						);
+					} else if (jobKey === 'clinical_note_opdx_visit_backfill') {
+						msg = __(
+							'{0} finished: {1} linked ({2} unique same-day, {3} Oracle identity), {4} skipped, {5} errors (scanned {6} of {7}).',
+							[
+								jobKey,
+								s.ok || 0,
+								s.ok_unique || 0,
+								s.ok_identity || 0,
+								s.skip || 0,
+								s.errors || 0,
+								s.processed || 0,
+								s.total_notes || 0,
+							]
+						);
 					} else if (jobKey === 'assessment_cost_center_backfill') {
 						msg = __(
 							'{0} finished: {1} updated, {2} skipped, {3} errors (scanned {4} of {5}).',
@@ -10817,6 +10852,33 @@ function track_long_acting_reconcile(frm) {
 	}, ORACLE_SYNC_POLL_INTERVAL);
 }
 
+
+/**
+ * Orphan OPDX Clinical Notes: link blank references to the duplicate Patient Visit.
+ * Unique same-day matches need no Oracle; ambiguous days re-read VISIT_00_01 for type.
+ */
+function open_opdx_visit_backfill_oracle_source(frm) {
+	ask_oracle_source({
+		title: __('Backfill Orphan OPDX Visit Links'),
+		entity: 'op_visit',
+		intro: `<p class="text-muted small">${__(
+			'Unique same-day orphans are linked without Oracle. Ambiguous days (several visits on the note date) re-read VISIT_00_01 for VISIT_TYPE_NUM and match the kept duplicate Patient Visit.'
+		)}</p>`,
+		on_direct: () =>
+			run_migration_job(
+				frm,
+				'start_clinical_note_opdx_visit_backfill_migration',
+				'clinical_note_opdx_visit_backfill'
+			),
+		on_excel: (files) =>
+			run_migration_job(
+				frm,
+				'start_clinical_note_opdx_visit_backfill_migration',
+				'clinical_note_opdx_visit_backfill',
+				{ files: files }
+			),
+	});
+}
 
 /**
  * Doctor progress notes: Oracle -> ERPNext.

@@ -966,6 +966,116 @@ def process_clinical_note_branch_backfill_batch(offset: int = 0) -> None:
 
 
 @frappe.whitelist()
+def start_clinical_note_opdx_visit_backfill_migration(files=None) -> dict:
+	"""Link orphan OPDX notes: unique same-day visits, plus Oracle identity for ambiguous days."""
+	_require_admin()
+	from healthcare.api.clinical_note_opdx_visit_backfill import (
+		cache_clinical_note_opdx_visit_backfill_work,
+	)
+	from healthcare.api.oracle_excel_source import normalize_files
+
+	job = "clinical_note_opdx_visit_backfill"
+	_acquire_lock(job)
+	files = normalize_files(files)
+	warmed = cache_clinical_note_opdx_visit_backfill_work(files=files)
+	total = cint(warmed.get("candidates"))
+	_set_progress(
+		job,
+		0,
+		total_notes=total,
+		oracle_rows=cint(warmed.get("oracle_visit_rows_loaded")),
+		oracle_requested=cint(warmed.get("oracle_visit_nums_requested")),
+	)
+	frappe.enqueue(
+		"healthcare.api.data_migration_jobs.process_clinical_note_opdx_visit_backfill_batch",
+		offset=0,
+		queue="long",
+		timeout=3600,
+		job_name="healthcare_clinical_note_opdx_visit_backfill",
+	)
+	return {
+		"ok": True,
+		"message": _(
+			"OPDX Clinical Note visit backfill started ({0} orphans; Oracle rows loaded for {1} of {2} ambiguous visit nums)."
+		).format(
+			total,
+			cint(warmed.get("oracle_visit_rows_loaded")),
+			cint(warmed.get("oracle_visit_nums_requested")),
+		),
+	}
+
+
+def process_clinical_note_opdx_visit_backfill_batch(offset: int = 0) -> None:
+	from healthcare.api.clinical_note_opdx_visit_backfill import (
+		OPDX_VISIT_BACKFILL_BATCH_SIZE,
+		load_cached_clinical_note_opdx_visit_backfill_names,
+		run_clinical_note_opdx_visit_backfill_batch,
+	)
+
+	job = "clinical_note_opdx_visit_backfill"
+	try:
+		names = load_cached_clinical_note_opdx_visit_backfill_names()
+		batch = names[offset : offset + OPDX_VISIT_BACKFILL_BATCH_SIZE]
+		if not batch:
+			_set_progress(job, offset, done=True)
+			_release_lock(job)
+			frappe.log_error(
+				title="OPDX Clinical Note visit backfill complete",
+				message=frappe.as_json(frappe.cache().get_value(_job_progress_key(job)) or {}),
+			)
+			return
+
+		result = run_clinical_note_opdx_visit_backfill_batch(batch)
+		prev = frappe.cache().get_value(_job_progress_key(job)) or {}
+		processed = offset + len(batch)
+		error_samples = list(prev.get("error_samples") or [])
+		for sample in result.get("error_samples") or []:
+			if len(error_samples) >= 10:
+				break
+			error_samples.append(sample)
+		skip_reasons = dict(prev.get("skip_reasons") or {})
+		for reason, count in (result.get("skip_reasons") or {}).items():
+			skip_reasons[reason] = cint(skip_reasons.get(reason)) + cint(count)
+		_set_progress(
+			job,
+			processed,
+			ok=cint(prev.get("ok", 0)) + cint(result.get("ok", 0)),
+			ok_unique=cint(prev.get("ok_unique", 0)) + cint(result.get("ok_unique", 0)),
+			ok_identity=cint(prev.get("ok_identity", 0)) + cint(result.get("ok_identity", 0)),
+			skip=cint(prev.get("skip", 0)) + cint(result.get("skip", 0)),
+			skip_reasons=skip_reasons,
+			errors=cint(prev.get("errors", 0)) + cint(result.get("errors", 0)),
+			error_samples=error_samples,
+			total_notes=prev.get("total_notes"),
+			oracle_rows=prev.get("oracle_rows"),
+			oracle_requested=prev.get("oracle_requested"),
+		)
+
+		if processed < len(names):
+			frappe.enqueue(
+				"healthcare.api.data_migration_jobs.process_clinical_note_opdx_visit_backfill_batch",
+				offset=processed,
+				queue="long",
+				timeout=3600,
+				job_name=f"healthcare_clinical_note_opdx_visit_backfill_{processed}",
+			)
+		else:
+			final = frappe.cache().get_value(_job_progress_key(job)) or {}
+			final.update({"processed": processed, "done": True, "updated_at": str(now_datetime())})
+			frappe.cache().set_value(_job_progress_key(job), final, expires_in_sec=JOB_LOCK_SECONDS)
+			_release_lock(job)
+			frappe.log_error(
+				title="OPDX Clinical Note visit backfill complete",
+				message=frappe.as_json(final),
+			)
+	except Exception:
+		frappe.db.rollback()
+		_set_progress(job, cint(offset), done=True, error=frappe.get_traceback())
+		_release_lock(job)
+		raise
+
+
+@frappe.whitelist()
 def start_patient_visit_branch_backfill_migration(
 	patient: str | None = None,
 	from_date: str | None = None,

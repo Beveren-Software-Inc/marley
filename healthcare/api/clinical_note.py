@@ -338,8 +338,8 @@ def _hide_note_with_no_visit_enabled() -> bool:
 
 
 def _hide_duplicate_progress_notes_enabled() -> bool:
-	"""Healthcare Settings → Hide Deduplicate Prescription also collapses duplicate Progress Notes."""
-	return bool(cint(frappe.db.get_single_value("Healthcare Settings", "hide_deduplicate_prescription")))
+	"""Healthcare Settings → Hide Duplicate Notes (same day + same text)."""
+	return bool(cint(frappe.db.get_single_value("Healthcare Settings", "hide_duplicate_notes")))
 
 
 def _clinical_note_has_visit_reference(note: dict) -> bool:

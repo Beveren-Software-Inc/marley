@@ -7,7 +7,7 @@ import re
 
 import frappe
 from frappe import _
-from frappe.utils import cstr, getdate, strip_html
+from frappe.utils import cint, cstr, getdate, strip_html
 
 from healthcare.api.clinical_note import _enrich_clinical_note_row
 from healthcare.api.patient_admission_clinical_bundle import _user_can_read_bundle
@@ -34,20 +34,18 @@ def _normalize_note_text(value) -> str:
 
 
 def _progress_note_scope_key(note: dict) -> str:
-	"""Group duplicates by visit/admission when linked; otherwise by calendar day."""
-	ref = (
-		(note.get("reference_document") or "").strip()
-		or (note.get("reference_name") or "").strip()
-		or (note.get("inpatient_admission") or "").strip()
-	)
-	if ref:
-		return f"ref:{ref}"
+	"""Group duplicates by calendar day (same day + same content).
+
+	Visit / admission links do not split the group: Oracle reimports often land
+	as separate notes on the same day with the same text.
+	"""
 	day = _date_key(note.get("posting_date") or note.get("creation")) or ""
-	return f"day:{day}"
+	patient = (note.get("patient") or "").strip()
+	return f"day:{patient}:{day}"
 
 
 def _dedupe_progress_notes(notes: list[dict]) -> list[dict]:
-	"""Display-only collapse of same-visit / same-day notes with the same (or nested) text.
+	"""Display-only collapse of same-day notes with the same (or nested) text.
 
 	Stored Clinical Notes / Visit History rows stay untouched. Used for Patient
 	Visit episodes, Patient Progress Notes listing, legacy Visit History, and
@@ -78,6 +76,10 @@ def _dedupe_progress_notes(notes: list[dict]) -> list[dict]:
 			kept.pop(i)
 		kept.append((scope, body, note))
 	return [note for _scope, _body, note in kept]
+
+
+def _hide_duplicate_notes_enabled() -> bool:
+	return bool(cint(frappe.db.get_single_value("Healthcare Settings", "hide_duplicate_notes")))
 
 
 def _visits_for_patient(patient: str, limit: int = 100) -> list[dict]:
@@ -402,7 +404,8 @@ def get_op_clinical_timeline(patient=None, limit=100):
 		vid = v["name"]
 		nlist = notes_by_visit.get(vid) or []
 		nlist.sort(key=lambda n: str(n.get("posting_date") or ""), reverse=True)
-		nlist = _dedupe_progress_notes(nlist)
+		if _hide_duplicate_notes_enabled():
+			nlist = _dedupe_progress_notes(nlist)
 		rlist = rx_by_visit.get(vid) or []
 		episodes.append(
 			{
@@ -442,7 +445,8 @@ def get_op_clinical_timeline(patient=None, limit=100):
 			key=lambda n: str(n.get("posting_date") or ""),
 			reverse=True,
 		)
-		bucket["progress_notes"] = _dedupe_progress_notes(bucket["progress_notes"])
+		if _hide_duplicate_notes_enabled():
+			bucket["progress_notes"] = _dedupe_progress_notes(bucket["progress_notes"])
 		bucket["has_clinical"] = bool(bucket["progress_notes"] or bucket["prescriptions"])
 		bucket.pop("_history_names", None)
 		bucket.pop("_history_rows", None)
@@ -494,7 +498,8 @@ def get_op_clinical_timeline(patient=None, limit=100):
 		bucket["prescriptions"].append(ser)
 
 	for dk, bucket in sorted(orphan_by_date.items(), key=lambda x: x[0] or "", reverse=True):
-		bucket["progress_notes"] = _dedupe_progress_notes(bucket.get("progress_notes") or [])
+		if _hide_duplicate_notes_enabled():
+			bucket["progress_notes"] = _dedupe_progress_notes(bucket.get("progress_notes") or [])
 		bucket["has_clinical"] = bool(bucket["progress_notes"] or bucket.get("prescriptions"))
 		episodes.append(bucket)
 

@@ -2359,7 +2359,8 @@ export const RxPage = ({ readOnly = false }: { readOnly?: boolean } = {}) => {
         (rx.medication_orders || []).map((order) => ({
           ...order,
           _rx_name: rx.name,
-          _rx_start: rx.start_date,
+          // Prefer posting_date so legacy lines show visit prescribe day, not regimen START_DATE.
+          _rx_start: rx.posting_date || rx.start_date,
           _rx_end: rx.end_date,
           _rx_status: rx.status,
           // Care linkage so a history row can tell OP (Patient Visit) from IP (Inpatient Admission).
@@ -3139,7 +3140,7 @@ export const RxPage = ({ readOnly = false }: { readOnly?: boolean } = {}) => {
                     readOnly={readOnly}
                     givenInfo={givenStatus[order.name]}
                     isOutpatient={isOutpatientPrescription(prescription)}
-                    parentStartDate={prescription.start_date}
+                    parentStartDate={prescription.posting_date || prescription.start_date}
                     parentEndDate={prescription.end_date}
                     historyPrescriptionName={
                       activePrescriptions.length > 1

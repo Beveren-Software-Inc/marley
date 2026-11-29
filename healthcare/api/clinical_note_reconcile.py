@@ -782,9 +782,10 @@ def _create_op_note(
 		return {"status": "skip_exists", "trans_no": trans_no}
 
 	# Prefer exact case_no / old_trans_num; if OP sync skipped this Oracle visit as a
-	# duplicate (same patient + date + type), attach to that matched ERPNext visit.
+	# duplicate (same patient + date + type), attach to that matched ERPNext visit
+	# and stamp old_trans_num so later exact lookups work.
 	visit = _resolve_patient_visit(
-		visit_number, patient, oracle_row=row, link_duplicate=False
+		visit_number, patient, oracle_row=row, link_duplicate=True
 	)
 	visit_data = _patient_visit_fields(visit)
 	practitioner = (visit_data.get("practitioner") or "").strip() or (
@@ -862,7 +863,7 @@ def _create_history_note(
 	# History rows may lack VISIT_TYPE_NUM; after the OP note run, old_trans_num is
 	# stamped on the identity-matched duplicate so exact lookup succeeds here.
 	visit = _resolve_patient_visit(
-		visit_number, patient, oracle_row=row, link_duplicate=False
+		visit_number, patient, oracle_row=row, link_duplicate=True
 	)
 	visit_data = _patient_visit_fields(visit)
 	practitioner = (visit_data.get("practitioner") or "").strip() or None

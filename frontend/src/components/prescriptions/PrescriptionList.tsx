@@ -28,6 +28,7 @@ import {
   medicationTypeBadgeStyle,
   resolveMedicationOrderType,
 } from '../../utils/medicationTypeColors'
+import { displayMedicationStartDate } from '../../utils/medicationOrderDisplayUtils'
 
 
 const statusColors: Record<string, string> = {
@@ -855,7 +856,9 @@ export const PrescriptionList = ({
                   : m?.patient_frequency || '-'}
               </td>
               <td className="px-3 py-2 text-slate-700 whitespace-nowrap">
-                {fmtDate(m?.date || row.start_date)}
+                {fmtDate(
+                  displayMedicationStartDate(m || {}, row.posting_date || row.start_date),
+                )}
               </td>
               <td className="px-3 py-2 text-slate-700 whitespace-nowrap">
                 {fmtDate(m?.end_date || row.end_date)}
