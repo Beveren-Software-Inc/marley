@@ -639,6 +639,17 @@ export async function calculatePackagePrice(
   }
 }
 
+export interface PackageInclusionSettings {
+  include_lab_tests: number
+  include_observation: number
+  include_therapy_sessions: number
+  include_consultations: number
+}
+
+export async function fetchAdmissionInclusionOptions(): Promise<Array<{ key: keyof PackageInclusionSettings; label: string }>> {
+  return apiRequest('/api/method/healthcare.api.inpatient_admission.get_admission_inclusion_options')
+}
+
 export async function createAdmissionQuotation(
   admissionName: string,
   packageName: string,
@@ -653,7 +664,8 @@ export async function createAdmissionQuotation(
   serviceUnitType?: string | null,
   otherServices?: string[],
   pricingMode?: RoomPricingMode,
-  discountPercentage?: number
+  discountPercentage?: number,
+  inclusions?: PackageInclusionSettings
 ): Promise<{
   success: boolean
   sales_order_name?: string
@@ -676,6 +688,7 @@ export async function createAdmissionQuotation(
       },
       body: JSON.stringify({
         admission_name: admissionName,
+        ...inclusions,
         pricing_mode: pricingMode || null,
         discount_percentage: discountPercentage ?? null,
         package_name: packageName,
@@ -713,8 +726,8 @@ export async function createAdmissionQuotation(
 export async function updateAdmissionQuotationOtherServices(
   admissionName: string,
   packageName: string,
-  otherServices: string[],
-  settings?: { include_lab_tests: number; include_observation: number; include_therapy_sessions?: number; include_consultations?: number },
+  otherServices: string[] | undefined,
+  settings?: Partial<PackageInclusionSettings>,
 ): Promise<{ success: boolean; quotation_name: string; other_services: string[]; message: string }> {
   return await apiRequest(
     '/api/method/healthcare.api.inpatient_admission.update_admission_quotation_other_services',
@@ -723,7 +736,7 @@ export async function updateAdmissionQuotationOtherServices(
       body: JSON.stringify({
         admission_name: admissionName,
         package_name: packageName,
-        other_services: Array.from(new Set(otherServices)),
+        ...(otherServices === undefined ? {} : { other_services: Array.from(new Set(otherServices)) }),
         ...settings,
       }),
     },
