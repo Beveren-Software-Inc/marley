@@ -292,10 +292,16 @@ def import_patient_medication_order_for_visit(visit_payload: dict) -> dict:
 	if patient_fields.get("patient_age") is not None:
 		doc.patient_age = patient_fields["patient_age"]
 
-	doc.posting_date = _parse_date_value(first.get("start_date")) or _parse_date_value(
+	# OP PMO is the prescription document of this visit; child lines may carry
+	# an older medication start date (continuing drug since 2020, re-prescribed
+	# on a 2026 visit). Use the visit/create date for the PMO header so the
+	# prescription stays anchored to the encounter it belongs to.
+	doc.posting_date = _parse_date_value(first.get("create_date")) or (
+		visit_data and visit_data.encounter_date
+	) or _parse_date_value(first.get("start_date")) or nowdate()
+	doc.start_date = (visit_data and visit_data.encounter_date) or _parse_date_value(
 		first.get("create_date")
-	) or (visit_data and visit_data.encounter_date) or nowdate()
-	doc.start_date = _parse_date_value(first.get("start_date")) or doc.posting_date
+	) or _parse_date_value(first.get("start_date")) or doc.posting_date
 	doc.end_date = _parse_date_value(first.get("end_date"))
 
 	branch = _resolve_cost_center(visit_payload.get("branch_num"))
