@@ -404,6 +404,7 @@ export const ClinicalNotesList = ({
     if (note.reference_doctype && note.reference_document) {
       return `${note.reference_doctype}: ${note.reference_document}`
     }
+    // No visit / admission link — leave Reference blank (do not invent OP/IP).
     return ''
   }
 
@@ -706,11 +707,7 @@ export const ClinicalNotesList = ({
                     <td className="px-4 py-3 text-sm text-slate-700">{clinicalNoteTypeLabel(note)}</td>
                   )}
                   <td className="px-4 py-3 text-sm text-slate-700">
-                    {noteReferenceLabel(note) ? (
-                      <span className="text-xs text-slate-600">{noteReferenceLabel(note)}</span>
-                    ) : (
-                      '-'
-                    )}
+                    <span className="text-xs text-slate-600">{noteReferenceLabel(note)}</span>
                   </td>
                   <td className="px-4 py-3 text-sm text-slate-700 text-center align-middle">
                     {renderNoteActions(note)}
@@ -743,11 +740,7 @@ export const ClinicalNotesList = ({
                     <td className="px-4 py-3 text-sm text-slate-700">{clinicalNoteTypeLabel(note)}</td>
                   )}
                   <td className="px-4 py-3 text-sm text-slate-700">
-                    {noteReferenceLabel(note) ? (
-                      <span className="text-xs text-slate-600">{noteReferenceLabel(note)}</span>
-                    ) : (
-                      '-'
-                    )}
+                    <span className="text-xs text-slate-600">{noteReferenceLabel(note)}</span>
                   </td>
                   <td className="px-4 py-3 text-sm text-slate-700 max-w-md">
                     <div className="truncate" title={note.note ? stripHtml(note.note) : ''}>

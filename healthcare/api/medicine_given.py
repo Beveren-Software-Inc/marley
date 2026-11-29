@@ -2365,6 +2365,16 @@ def _get_cost_center_for_admission(admission: str, company: str | None = None) -
 	return cost_center
 
 
+def _cost_center_for_discharge_visit(admission: str, company: str | None = None) -> str | None:
+	"""Cost center for the discharge Patient Visit: admission branch first, then company."""
+	cost_center = frappe.db.get_value("Inpatient Admission", admission, "cost_center")
+	if cost_center:
+		return cost_center
+	if company:
+		return frappe.get_cached_value("Company", company, "cost_center")
+	return None
+
+
 @frappe.whitelist()
 def stop_medication_on_discharge(admission: str, order_entry_name: str, reason_stopped: str = "") -> dict:
 	"""Mark one medication order entry as stopped: save reason_stopped on the prescription child table. Use return_stopped_medications_to_store to create the stock entry for all stopped items."""
@@ -2566,6 +2576,9 @@ def transfer_medications_on_discharge(admission: str, order_entry_names: str | l
 	if practitioner:
 		pv.practitioner = practitioner
 	pv.company = company
+	cost_center = _cost_center_for_discharge_visit(admission, company)
+	if cost_center:
+		pv.cost_center = cost_center
 	pv.insert(ignore_permissions=True)
 	frappe.db.commit()
 
@@ -2598,16 +2611,16 @@ def transfer_medications_on_discharge(admission: str, order_entry_names: str | l
 		company=company,
 		start_date=start_date,
 		patient_encounter=pv.name,
-		inpatient_record=None,
+		inpatient_record=admission,
 		practitioner=practitioner,
 		medication_orders=medication_orders,
+		after_discharge=True,
 		discharge_id=discharge_id,
 	)
 	pmo_name = result.get("name")
 
-	# NOTE: we intentionally do NOT set inpatient_record on the new PMO.
-	# The Patient Visit already carries inpatient_record → admission so the trail is preserved.
-	# Back-linking the PMO would make its entries reappear in reconciliation (same admission query).
+	# Keep care_context as Patient Visit (the discharge OP visit), but stamp inpatient_record
+	# so Klik POS / Sales Order billing treats the source as IP for bulk invoicing.
 
 	# Mark these order entries as transferred so they no longer appear in reconciliation list
 	if frappe.db.has_column("Inpatient Medication Order Entry", "transferred_to_visit"):
@@ -2713,6 +2726,7 @@ def create_visit_and_prescription_on_discharge(
 	if not medication_orders:
 		frappe.throw(_("At least one medication order is required"))
 
+	cost_center = _cost_center_for_discharge_visit(admission, company)
 	if patient_encounter:
 		pv = frappe.get_doc("Patient Visit", patient_encounter)
 		if pv.patient != patient:
@@ -2723,6 +2737,9 @@ def create_visit_and_prescription_on_discharge(
 			visit_dirty = True
 		if not cint(getattr(pv, "during_discharge", 0)):
 			pv.during_discharge = 1
+			visit_dirty = True
+		if cost_center and not cstr(getattr(pv, "cost_center", None) or "").strip():
+			pv.cost_center = cost_center
 			visit_dirty = True
 		if visit_dirty:
 			pv.save(ignore_permissions=True)
@@ -2740,6 +2757,8 @@ def create_visit_and_prescription_on_discharge(
 		if practitioner:
 			pv.practitioner = practitioner
 		pv.company = company
+		if cost_center:
+			pv.cost_center = cost_center
 		pv.during_discharge = 1
 		pv.insert(ignore_permissions=True)
 		frappe.db.commit()
@@ -2754,6 +2773,7 @@ def create_visit_and_prescription_on_discharge(
 		company=company,
 		start_date=nowdate(),
 		patient_encounter=pv.name,
+		inpatient_record=admission,
 		practitioner=practitioner,
 		medication_orders=medication_orders,
 		after_discharge=True,

@@ -247,7 +247,8 @@ function careContextLabel(doc: ClinicalNoteDoc, visitIsIOP = false): string {
   if (doc.reference_doctype && doc.reference_document) {
     return `${doc.reference_doctype} · ${doc.reference_document}`
   }
-  return '—'
+  // No visit / admission link — leave Reference blank (do not invent OP/IP).
+  return ''
 }
 
 function InfoTile({
@@ -534,6 +535,8 @@ export function ClinicalNoteDetailPanel({
     ) {
       return 'OP'
     }
+    // Notes with no visit / admission reference still display as OP.
+    if (!(source as ClinicalNoteDoc).inpatient_admission) return 'OP'
     return null
   }, [doc, preview])
 

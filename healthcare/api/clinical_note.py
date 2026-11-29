@@ -395,6 +395,9 @@ def _clinical_note_list_filters(kwargs: dict) -> tuple[list, list | None]:
 
 	# IP: scope by inpatient_admission link (admission no is stored here, not reference_document).
 	or_filters = None
+	# OP listings intentionally include notes with no visit / admission link so the UI
+	# can show them as OP (e.g. progress notes filed without a Patient Visit).
+	include_unlinked_op_notes = False
 	if inpatient_admission:
 		filter_list.append(['inpatient_admission', '=', inpatient_admission])
 	elif reference_doctype == "Patient Visit" and reference_document:
@@ -418,6 +421,8 @@ def _clinical_note_list_filters(kwargs: dict) -> tuple[list, list | None]:
 		or_filters = [
 			["reference_document", "=", reference_document],
 			["reference_name", "=", reference_document],
+			# Unlinked notes (no visit / admission) still belong in OP.
+			["reference_document", "is", "not set"],
 		]
 		for key in visit_keys:
 			or_filters.append(["reference_document", "like", f"{key}-%"])
@@ -425,11 +430,22 @@ def _clinical_note_list_filters(kwargs: dict) -> tuple[list, list | None]:
 		if visit_patient and encounter_date:
 			day = str(encounter_date)[:10]
 			# Same patient+day catches history / visit notes when old_trans_num is
-			# missing. Combined with Hide Note with No Visit (reference_document
-			# is set), orphan OPDX rows on that day stay hidden.
+			# missing.
 			or_filters.append(
 				["posting_date", "between", [f"{day} 00:00:00", f"{day} 23:59:59"]]
 			)
+		# Keep true IP notes out of the unlinked OP branch of the OR.
+		filter_list.append(["inpatient_admission", "in", ["", None]])
+		include_unlinked_op_notes = True
+
+	elif reference_doctype == "Patient Visit":
+		# Patient-level OP: visit-linked notes OR notes with no care link.
+		or_filters = [
+			["reference_doctype", "=", "Patient Visit"],
+			["reference_document", "is", "not set"],
+		]
+		filter_list.append(["inpatient_admission", "in", ["", None]])
+		include_unlinked_op_notes = True
 
 	elif reference_doctype:
 		filter_list.append(['reference_doctype', '=', reference_doctype])
@@ -448,8 +464,13 @@ def _clinical_note_list_filters(kwargs: dict) -> tuple[list, list | None]:
 	# Healthcare Settings → Hide Note with No Visit: drop orphan OP notes
 	# (e.g. OPDX-* reconcile rows that never resolved a Patient Visit link).
 	# Listings that must show every note of a given type (therapy notes) opt out with
-	# include_notes_without_visit=1 and get the unfiltered set.
-	if _hide_note_with_no_visit_enabled() and not cint(kwargs.get('include_notes_without_visit')):
+	# include_notes_without_visit=1. OP Patient Visit listings also keep unlinked
+	# notes so the UI can display them as OP.
+	if (
+		_hide_note_with_no_visit_enabled()
+		and not cint(kwargs.get('include_notes_without_visit'))
+		and not include_unlinked_op_notes
+	):
 		filter_list.append(["reference_document", "is", "set"])
 
 	return filter_list, or_filters  # or_filters reserved; admission uses inpatient_admission only
@@ -527,7 +548,16 @@ def get_clinical_notes(**kwargs):
 		fetch_kwargs["limit_start"] = int(offset)
 
 	clinical_notes = frappe.get_all("Clinical Note", **fetch_kwargs)
-	if _hide_note_with_no_visit_enabled() and not cint(kwargs.get("include_notes_without_visit")):
+	# Skip the post-filter when OP listings intentionally keep unlinked notes
+	# (Patient Visit scope) or the caller opted in with include_notes_without_visit.
+	keep_unlinked_op = (
+		cstr(kwargs.get("ref_doctype") or "") == "Patient Visit"
+		or cint(kwargs.get("include_notes_without_visit"))
+	)
+	if (
+		_hide_note_with_no_visit_enabled()
+		and not keep_unlinked_op
+	):
 		dropped = sum(1 for n in clinical_notes if not _clinical_note_has_visit_reference(n))
 		clinical_notes = [n for n in clinical_notes if _clinical_note_has_visit_reference(n)]
 		if not hide_dupes:

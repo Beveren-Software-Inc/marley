@@ -1044,6 +1044,18 @@ def create_patient_medication_order(
 		doc.after_discharge = 1
 	if discharge_id and doc.meta.has_field("discharge_id"):
 		doc.discharge_id = discharge_id
+	# Keep care_context/patient_encounter as the discharge OP visit, but also stamp the
+	# admission so POS dispense + IP bulk invoicing can bill the Sales Order to IP.
+	if cint(getattr(doc, "after_discharge", 0)):
+		admission = cstr(inpatient_record or getattr(doc, "inpatient_record", None) or "").strip()
+		if not admission and getattr(doc, "patient_encounter", None):
+			admission = cstr(
+				frappe.db.get_value("Patient Visit", doc.patient_encounter, "inpatient_record") or ""
+			).strip()
+		if not admission and discharge_id:
+			admission = cstr(discharge_id).strip()
+		if admission and frappe.db.exists("Inpatient Admission", admission):
+			doc.inpatient_record = admission
 	if doctors_signature:
 		doc.doctors_signature = doctors_signature
 	doc.new_system = 1
@@ -1630,20 +1642,8 @@ def create_sales_order_from_medication_order(name: str):
         frappe.throw(_("Patient is required on Patient Medication Order"))
 
     # Determine healthcare reference (Patient Visit or Inpatient Admission) — same as Sales Invoice.custom_reference_*
-    ref_doctype = None
-    ref_name = None
-    if pmo.care_context == "Inpatient Admission" and pmo.inpatient_record:
-        ref_doctype = "Inpatient Admission"
-        ref_name = pmo.inpatient_record
-    elif pmo.care_context == "Patient Visit" and pmo.patient_encounter:
-        ref_doctype = "Patient Visit"
-        ref_name = pmo.patient_encounter
-    elif pmo.inpatient_record:
-        ref_doctype = "Inpatient Admission"
-        ref_name = pmo.inpatient_record
-    elif pmo.patient_encounter:
-        ref_doctype = "Patient Visit"
-        ref_name = pmo.patient_encounter
+    # After-discharge take-home meds keep the OP visit link on the PMO, but bill to the IP admission.
+    ref_doctype, ref_name = _resolve_sales_order_reference(pmo)
 
     # Create Sales Order (draft)
     so = frappe.new_doc("Sales Order")
@@ -1913,6 +1913,10 @@ def get_medication_order_by_inpatient_or_encounter(inpatient_record=None, patien
 		filters["nursing_pharmacy_giveout"] = ["!=", 1]
 	if pmo_meta.has_field("is_pharmacy_give_out"):
 		filters["is_pharmacy_give_out"] = ["!=", 1]
+	# After-discharge take-home PMOs also stamp inpatient_record for POS/IP billing,
+	# but they must not appear as the ward's current inpatient prescription.
+	if inpatient_record and pmo_meta.has_field("after_discharge"):
+		filters["after_discharge"] = ["!=", 1]
 
 	medication_orders = frappe.get_all(
 		"Patient Medication Order",
@@ -3351,8 +3355,40 @@ def get_given_status_for_prescription(patient_medication_order):
     return result
 
 
+def _admission_for_after_discharge_pmo(pmo) -> str | None:
+	"""Resolve the IP admission that owns an after-discharge / take-home prescription."""
+	if not cint(getattr(pmo, "after_discharge", 0)):
+		return None
+
+	admission = cstr(getattr(pmo, "inpatient_record", None) or "").strip()
+	if admission and frappe.db.exists("Inpatient Admission", admission):
+		return admission
+
+	visit = cstr(getattr(pmo, "patient_encounter", None) or "").strip()
+	if visit:
+		admission = cstr(
+			frappe.db.get_value("Patient Visit", visit, "inpatient_record") or ""
+		).strip()
+		if admission and frappe.db.exists("Inpatient Admission", admission):
+			return admission
+
+	discharge_id = cstr(getattr(pmo, "discharge_id", None) or "").strip()
+	if discharge_id and frappe.db.exists("Inpatient Admission", discharge_id):
+		return discharge_id
+
+	return None
+
+
 def _resolve_sales_order_reference(pmo):
-	"""Return (ref_doctype, ref_name) for healthcare context on Sales Order."""
+	"""Return (ref_doctype, ref_name) for healthcare context on Sales Order.
+
+	After-discharge prescriptions are created against the last OP visit, but their
+	dispense / Sales Order must bill to the IP admission so IP bulk invoicing picks them up.
+	"""
+	admission = _admission_for_after_discharge_pmo(pmo)
+	if admission:
+		return "Inpatient Admission", admission
+
 	ref_doctype = None
 	ref_name = None
 	if pmo.care_context == "Inpatient Admission" and pmo.inpatient_record:

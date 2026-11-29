@@ -8,6 +8,7 @@
  "engine": "InnoDB",
  "field_order": [
   "patient",
+  "patient_name",
   "cost_center",
   "date",
   "time",
@@ -503,12 +504,20 @@
    "fieldname": "s_detail",
    "fieldtype": "Small Text",
    "label": "S Detail"
+  },
+  {
+   "fetch_from": "patient.patient_name",
+   "fieldname": "patient_name",
+   "fieldtype": "Data",
+   "in_list_view": 1,
+   "label": "Patient name"
   }
  ],
  "grid_page_length": 50,
  "index_web_pages_for_search": 1,
+ "link_display_mode": "Search",
  "links": [],
- "modified": "2026-07-04 00:54:18.802055",
+ "modified": "2026-11-30 00:17:32.627013",
  "modified_by": "Administrator",
  "module": "Healthcare",
  "name": "ECT Details",
@@ -528,38 +537,38 @@
    "write": 1
   },
   {
-   "role": "Nurse",
-   "read": 1,
-   "email": 1,
-   "print": 1,
-   "report": 1,
-   "share": 1,
-   "export": 1,
-   "write": 1,
-   "create": 1
-  },
-  {
-   "role": "Physician",
-   "read": 1,
-   "email": 1,
-   "print": 1,
-   "report": 1,
-   "share": 1,
-   "export": 1,
-   "write": 1,
-   "create": 1
-  },
-  {
-   "role": "Healthcare Administrator",
-   "read": 1,
-   "email": 1,
-   "print": 1,
-   "report": 1,
-   "share": 1,
-   "export": 1,
-   "write": 1,
    "create": 1,
-   "delete": 1
+   "email": 1,
+   "export": 1,
+   "print": 1,
+   "read": 1,
+   "report": 1,
+   "role": "Nurse",
+   "share": 1,
+   "write": 1
+  },
+  {
+   "create": 1,
+   "email": 1,
+   "export": 1,
+   "print": 1,
+   "read": 1,
+   "report": 1,
+   "role": "Physician",
+   "share": 1,
+   "write": 1
+  },
+  {
+   "create": 1,
+   "delete": 1,
+   "email": 1,
+   "export": 1,
+   "print": 1,
+   "read": 1,
+   "report": 1,
+   "role": "Healthcare Administrator",
+   "share": 1,
+   "write": 1
   }
  ],
  "row_format": "Dynamic",
