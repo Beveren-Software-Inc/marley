@@ -294,6 +294,7 @@ def get_ect_procedures(
 		"date",
 		"date_of_session",
 		"no_of_session",
+		"duration",
 		"bp",
 		"bp_after",
 		"hr",

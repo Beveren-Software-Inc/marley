@@ -1,5 +1,7 @@
 import { useState, useEffect, useRef, useCallback, useMemo } from 'react'
 import { AdmissionOtherServicesTab } from './AdmissionOtherServicesTab'
+import { PackageInclusionEditor } from './PackageInclusionEditor'
+import { updateAdmissionQuotationOtherServices, type PackageInclusionSettings } from '../../services/inpatientRecords'
 import { PackagePricingSelector } from './PackagePricingSelector'
 import { useAuth } from '../../providers/AuthProvider'
 import { isAdmin, isReceptionRole } from '../../config/permissions'
@@ -10,7 +12,7 @@ import { fetchDocumentTypes, fetchServiceUnitTypes, createDocumentType, type Lin
 import { DocumentTypeSelect } from '../ui/DocumentTypeSelect'
 import { SignaturePad, attachFileDisplayUrl } from '../ui/SignaturePad'
 import { toast } from '../../hooks/useToast'
-import { PenLine, X, BedDouble, Check, FlaskConical, Eye, Activity, Stethoscope } from 'lucide-react'
+import { PenLine, X, BedDouble, Check } from 'lucide-react'
 import { toDatetimeLocalValue } from '../../utils/datetimeLocal'
 import { DateFilterInput } from '../ui/DateFilterInput'
 
@@ -363,10 +365,30 @@ export const AdmissionFormModal = ({
     identity: string
     request: ReturnType<typeof checkAdmissionQuotation>
   } | null>(null)
+  const [quotationLookupState, setQuotationLookupState] = useState<{
+    identity: string
+    status: 'loading' | 'successful' | 'failed'
+  }>({ identity: servicesIdentity, status: 'loading' })
+  const [quotationLookupRetry, setQuotationLookupRetry] = useState(0)
+  const quotationLookupReady = !canCheckQuotation || (
+    quotationLookupState.identity === servicesIdentity
+    && quotationLookupState.status === 'successful'
+  )
+  const quotationLookupFailed = canCheckQuotation
+    && quotationLookupState.identity === servicesIdentity
+    && quotationLookupState.status === 'failed'
+  const retryQuotationLookup = () => {
+    quotationLookup.current = null
+    setQuotationLookupState({ identity: servicesIdentity, status: 'loading' })
+    setQuotationLookupRetry((value) => value + 1)
+  }
   const draftPricingModeKey = useRef<string | null>(null)
   const [quotationInclusions, setQuotationInclusions] = useState<{
     identity: string
     exists: boolean
+    docstatus?: number
+    labTests: boolean
+    observation: boolean
     therapy: boolean
     consultations: boolean
   } | null>(null)
@@ -375,16 +397,54 @@ export const AdmissionFormModal = ({
     setQuotationInclusions({
       identity: servicesIdentity,
       exists: quotation.exists,
+      docstatus: quotation.docstatus,
+      labTests: Number(quotation.include_lab_tests) === 1,
+      observation: Number(quotation.include_observation) === 1,
       therapy: quotation.exists && Number(quotation.include_therapy_sessions) === 1,
       consultations: quotation.exists && Number(quotation.include_consultations) === 1,
     })
   }, [servicesIdentity])
-  const therapyIncluded = quotationInclusions?.identity === servicesIdentity && quotationInclusions.exists
-    ? quotationInclusions.therapy
-    : packageInclusions?.packageName === packageName && packageInclusions.therapy
-  const consultationsIncluded = quotationInclusions?.identity === servicesIdentity && quotationInclusions.exists
-    ? quotationInclusions.consultations
-    : packageInclusions?.packageName === packageName && packageInclusions.consultations
+  const [inclusionOverrides, setInclusionOverrides] = useState<{
+    identity: string; settings: Partial<PackageInclusionSettings>
+  } | null>(null)
+  const [savingInclusions, setSavingInclusions] = useState(false)
+  const inclusionIdentity = useRef(servicesIdentity)
+  inclusionIdentity.current = servicesIdentity
+  const savedInclusions = quotationInclusions?.identity === servicesIdentity && quotationInclusions.exists
+    ? quotationInclusions
+    : packageInclusions?.packageName === packageName ? packageInclusions
+    : packageName === '__custom__' ? { labTests: false, observation: false, therapy: false, consultations: false } : null
+  const inclusionSettings: PackageInclusionSettings = {
+    include_lab_tests: savedInclusions?.labTests ? 1 : 0,
+    include_observation: savedInclusions?.observation ? 1 : 0,
+    include_therapy_sessions: savedInclusions?.therapy ? 1 : 0,
+    include_consultations: savedInclusions?.consultations ? 1 : 0,
+    ...(inclusionOverrides?.identity === servicesIdentity ? inclusionOverrides.settings : {}),
+  }
+  const changeInclusion = async (key: keyof PackageInclusionSettings, included: boolean) => {
+    const identity = servicesIdentity
+    const settings = { [key]: included ? 1 : 0 }
+    if (!quotationInclusions?.exists) {
+      setInclusionOverrides((current) => ({ identity, settings: {
+        ...(current?.identity === identity ? current.settings : {}), ...settings,
+      } }))
+      return
+    }
+    try {
+      setSavingInclusions(true)
+      // Omit other_services so a badge edit cannot replace saved service selections.
+      await updateAdmissionQuotationOtherServices(admissionNo, packageName, undefined, settings)
+      const quotation = await checkAdmissionQuotation(admissionNo, packageName)
+      if (inclusionIdentity.current !== identity) return
+      onQuotationInclusionsChange(quotation)
+      setInclusionOverrides(null)
+      setOtherServicesRefresh((value) => value + 1)
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : 'Failed to update package inclusions')
+    } finally {
+      if (inclusionIdentity.current === identity) setSavingInclusions(false)
+    }
+  }
   const loadInitialQuotation = useCallback(() => {
     if (quotationLookup.current?.identity !== servicesIdentity) {
       quotationLookup.current = {
@@ -934,9 +994,11 @@ export const AdmissionFormModal = ({
     const checkQuotation = async () => {
       try {
         setCheckingQuotation(true)
+        setQuotationLookupState({ identity: servicesIdentity, status: 'loading' })
         const result = await loadInitialQuotation()
         if (cancelled) return
         onQuotationInclusionsChange(result)
+        setQuotationLookupState({ identity: servicesIdentity, status: 'successful' })
         const draftMode = result.pricing_mode
         const draftKey = `${admissionNo}:${selectedPackage.name}`
         // Re-open the pricing mode the draft was created with, otherwise the
@@ -958,6 +1020,8 @@ export const AdmissionFormModal = ({
           setSalesOrderCreated(result.quotation_name)
         }
       } catch (err) {
+        if (cancelled) return
+        setQuotationLookupState({ identity: servicesIdentity, status: 'failed' })
         console.error('Failed to check quotation:', err)
       } finally {
         if (!cancelled) setCheckingQuotation(false)
@@ -965,7 +1029,7 @@ export const AdmissionFormModal = ({
     }
     if (admissionNo && selectedPackage.name && canCheckQuotation) checkQuotation()
     return () => { cancelled = true }
-  }, [admissionNo, selectedPackage.name, canCheckQuotation, loadInitialQuotation, onQuotationInclusionsChange, otherServicesRefresh, pricingMode, pricingModes, activeRoomType])
+  }, [admissionNo, selectedPackage.name, canCheckQuotation, loadInitialQuotation, onQuotationInclusionsChange, otherServicesRefresh, pricingMode, pricingModes, activeRoomType, servicesIdentity, quotationLookupRetry])
 
   // ── Service unit toggle (FIX: no longer replaces query on select) ─────────
 
@@ -1114,6 +1178,7 @@ export const AdmissionFormModal = ({
     ''
 
   const handleCreateSalesOrder = async () => {
+    if (savingInclusions || checkingQuotation || !quotationLookupReady) return
     if (!discountedPrice || discountedPrice <= 0) {
       setError(new Error('Please calculate price first by entering number of days'))
       return
@@ -1170,11 +1235,13 @@ export const AdmissionFormModal = ({
           : undefined,
         pricingMode,
         discountPercent,
+        enhancedWorkflow && savedInclusions ? inclusionSettings : undefined,
       )
       const quotationName = (result as any).quotation_name || (result as any).sales_order_name || null
       if (quotationName) {
         setSalesOrderCreated(quotationName)
         setExistingQuotation(quotationName)
+        setInclusionOverrides(null)
         quotationLookup.current = null
         setOtherServicesRefresh((value) => value + 1)
       }
@@ -1194,6 +1261,7 @@ export const AdmissionFormModal = ({
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault()
+    if (savingInclusions) return
 
     if (!skipPackage && !salesOrderCreated && !existingQuotation) {
       setError(new Error('Create a quotation first before admitting the patient'))
@@ -1458,37 +1526,17 @@ export const AdmissionFormModal = ({
                       </div>
                     </div>
                   )}
-                  {((packageInclusions?.packageName === packageName && (packageInclusions.labTests || packageInclusions.observation)) || therapyIncluded || consultationsIncluded) && (
-                    <div className="mt-3 border-t border-slate-200 pt-3">
-                      <p className="mb-2 text-xs font-medium text-slate-700">Package Includes</p>
-                      <div className="flex flex-wrap gap-2">
-                        {packageInclusions?.packageName === packageName && packageInclusions.labTests && (
-                          <span className="inline-flex items-center gap-1.5 rounded-full bg-emerald-50 px-2.5 py-1 text-xs font-medium text-emerald-700">
-                            <FlaskConical className="h-3.5 w-3.5" aria-hidden />
-                            Lab Tests Included
-                          </span>
-                        )}
-                        {packageInclusions?.packageName === packageName && packageInclusions.observation && (
-                          <span className="inline-flex items-center gap-1.5 rounded-full bg-emerald-50 px-2.5 py-1 text-xs font-medium text-emerald-700">
-                            <Eye className="h-3.5 w-3.5" aria-hidden />
-                            Observation Included
-                          </span>
-                        )}
-                        {therapyIncluded && (
-                          <span className="inline-flex items-center gap-1.5 rounded-full bg-emerald-50 px-2.5 py-1 text-xs font-medium text-emerald-700">
-                            <Activity className="h-3.5 w-3.5" aria-hidden />
-                            Therapy Sessions Included
-                          </span>
-                        )}
-                        {consultationsIncluded && (
-                          <span className="inline-flex items-center gap-1.5 rounded-full bg-emerald-50 px-2.5 py-1 text-xs font-medium text-emerald-700">
-                            <Stethoscope className="h-3.5 w-3.5" aria-hidden />
-                            Consultations Included
-                          </span>
-                        )}
-                      </div>
-                    </div>
+                  {(enhancedWorkflow || Object.values(inclusionSettings).some(Boolean)) && (
+                    <PackageInclusionEditor
+                      settings={inclusionSettings}
+                      disabled={!enhancedWorkflow || savingInclusions || submitting || creatingSalesOrder || checkingQuotation || !quotationLookupReady
+                        || !savedInclusions || quotationInclusions?.identity !== servicesIdentity
+                        || quotationInclusions.docstatus === 1}
+                      editable={enhancedWorkflow}
+                      onChange={changeInclusion}
+                    />
                   )}
+
                 </div>
                 )}
 
@@ -2426,13 +2474,22 @@ export const AdmissionFormModal = ({
             )}
           </div>
 
+          {quotationLookupFailed && (
+            <div role="alert" className="shrink-0 px-3 sm:px-6 py-2 text-sm text-red-700">
+              Unable to check the existing quotation. Retry before creating a quotation to preserve saved selections.
+              <button type="button" onClick={retryQuotationLookup} className="ml-2 underline font-medium">
+                Retry quotation lookup
+              </button>
+            </div>
+          )}
+
           {/* Footer */}
           <div className="shrink-0 border-t border-slate-200 px-3 sm:px-6 py-3 sm:py-4 flex justify-between items-center bg-white gap-2 sm:gap-3">
             {!skipPackage && !existingQuotation && !salesOrderCreated && (
               <button
                 type="button"
                 onClick={handleCreateSalesOrder}
-                disabled={activeTab !== 'admission' || creatingSalesOrder || checkingQuotation || !calculatedPrice || calculatedPrice <= 0}
+                disabled={activeTab !== 'admission' || creatingSalesOrder || checkingQuotation || !quotationLookupReady || !calculatedPrice || calculatedPrice <= 0}
                 className={`px-2 sm:px-4 py-2 text-sm font-medium text-white bg-blue-600 rounded-md hover:bg-blue-700 disabled:opacity-50 disabled:cursor-not-allowed ${activeTab !== 'admission' ? 'invisible' : ''}`}
               >
                 {creatingSalesOrder ? 'Creating Quotation...' : checkingQuotation ? 'Checking...' : 'Create Quotation'}
