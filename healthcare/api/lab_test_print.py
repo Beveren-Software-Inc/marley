@@ -423,9 +423,27 @@ def _rows_from_single_result(lt, cache) -> list[str]:
 	return [_result_row_html(name, result, "", "", "")]
 
 
+def _has_plain_scalar_result(lt) -> bool:
+	"""True when ``custom_result`` is a single value, not an HTML sub-test table.
+
+	Some lab requests store one Lab Test per analyte (e.g. ``ALT/SGPT`` with
+	``custom_result = "3"``) but still end up with copied ``normal_test_items``
+	from neighbouring tests. The print should use the Lab Test's own scalar result
+	in that case instead of rendering those repeated child rows.
+	"""
+	raw = (lt.get("custom_result") or "").strip()
+	if not raw:
+		return False
+	if _parse_custom_result(raw):
+		return False
+	return bool(strip_html(raw).strip())
+
+
 def _body_rows_for_lab_test(lt, cache) -> list[str]:
 	"""Collect result rows for one Lab Test document (sub-units or a single line)."""
 	body_rows = _rows_from_custom_result(lt, cache)
+	if not body_rows and _has_plain_scalar_result(lt):
+		body_rows = _rows_from_single_result(lt, cache)
 	if not body_rows:
 		body_rows = _rows_from_normal_items(lt, cache)
 	if not body_rows:
