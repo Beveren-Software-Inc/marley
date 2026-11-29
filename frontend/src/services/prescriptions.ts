@@ -426,8 +426,12 @@ export interface MedicationOrderEntry {
   patient_frequency?: string
   written_frequency?: string
   frequency?: string
-  /** Start date of this medication line */
+  /** Start date of this medication line (Oracle START_DATE for legacy) */
   date?: string
+  /** Oracle CREATE_DATE — when this line was written on the visit */
+  trans_date?: string
+  /** Oracle CR_DATE */
+  cr_date?: string
   end_date?: string
   instructions?: string
   /** 1 if this is a PRN (as-needed) medication */

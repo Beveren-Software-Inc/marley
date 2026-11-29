@@ -19,6 +19,10 @@ export type MedicationOrderLike = {
   written_frequency?: string | null
   date?: string | null
   start_date?: string | null
+  /** Oracle CREATE_DATE — when the line was written on the visit / admission */
+  trans_date?: string | null
+  /** Oracle CR_DATE (often same as CREATE_DATE) */
+  cr_date?: string | null
   end_date?: string | null
   stopped_date?: string | null
   /** Recovered discontinue day (status log / modified) when end_date & stopped_date blank */
@@ -133,10 +137,48 @@ export function displayMedicationFrequency(order: MedicationOrderLike): string {
 }
 
 export function displayMedicationStartDate(
-  order: MedicationOrderLike,
+  order: MedicationOrderLike & {
+    is_legacy?: boolean | 0 | 1 | null
+    is_legacy_line?: boolean | 0 | 1 | null
+  },
   parentStartDate?: string | null
 ): string {
+  // Legacy Oracle lines: show when prescribed on the visit (CREATE_DATE / posting),
+  // not regimen START_DATE which can be years earlier for continuing meds.
+  if (
+    order.is_legacy === true ||
+    order.is_legacy === 1 ||
+    order.is_legacy_line === true ||
+    order.is_legacy_line === 1 ||
+    isLegacyMedicationOrderRow(order)
+  ) {
+    return displayMedicationVisitPrescribedDate(order, parentStartDate)
+  }
   return text(order.date) || text(order.start_date) || text(parentStartDate) || '-'
+}
+
+function dateOnly(value: unknown): string {
+  const raw = text(value)
+  return raw ? raw.slice(0, 10) : ''
+}
+
+/**
+ * Date shown on Patient Visit prescription lines: prefer Oracle CREATE_DATE
+ * (``trans_date`` / ``cr_date``), then the prescription posting date — not
+ * regimen ``START_DATE`` (``date``), which can be years earlier for continuing meds.
+ */
+export function displayMedicationVisitPrescribedDate(
+  order: MedicationOrderLike,
+  parentPostingDate?: string | null
+): string {
+  return (
+    dateOnly(order.trans_date) ||
+    dateOnly(order.cr_date) ||
+    dateOnly(parentPostingDate) ||
+    dateOnly(order.date) ||
+    dateOnly(order.start_date) ||
+    '-'
+  )
 }
 
 function orderLooksStopped(order: MedicationOrderLike): boolean {

@@ -38,6 +38,7 @@ import {
   displayMedicationDrugName,
   displayMedicationFrequency,
   displayMedicationRoute,
+  displayMedicationVisitPrescribedDate,
 } from '../../utils/medicationOrderDisplayUtils'
 import { PatientDocumentAttachmentPreview } from '../ui/PatientDocumentAttachmentPreview'
 import { htmlToPlainText } from '../../utils/htmlToPlainText'
@@ -777,7 +778,9 @@ export const PatientVisitDetails = ({ visitNo, onUpdate }: PatientVisitDetailsPr
                       <p className="font-semibold text-primary">{order.name}</p>
                       <p className="text-xs text-slate-500">
                         {[
-                          order.posting_date ? formatDate(order.posting_date) : null,
+                          order.posting_date
+                            ? `Posted ${formatDate(order.posting_date)}`
+                            : null,
                           order.healthcare_practitioner_name || order.practitioner,
                           order.status,
                         ]
@@ -790,7 +793,12 @@ export const PatientVisitDetails = ({ visitNo, onUpdate }: PatientVisitDetailsPr
                     </span>
                   </div>
                   <ul className="space-y-2">
-                    {(order.medication_orders || []).map((med, idx) => (
+                    {(order.medication_orders || []).map((med, idx) => {
+                      const prescribed = displayMedicationVisitPrescribedDate(
+                        med,
+                        order.posting_date,
+                      )
+                      return (
                       <li
                         key={`${order.name}-${med.name || idx}`}
                         className="rounded-md border border-slate-200 bg-white px-3 py-2"
@@ -803,13 +811,16 @@ export const PatientVisitDetails = ({ visitNo, onUpdate }: PatientVisitDetailsPr
                             `Dosage ${displayMedicationDosageWithUom(med)}`,
                             `Freq ${displayMedicationFrequency(med)}`,
                             `Route ${displayMedicationRoute(med)}`,
-                            med.date ? `Start ${formatDate(med.date)}` : null,
+                            prescribed && prescribed !== '-'
+                              ? `Date ${formatDate(prescribed)}`
+                              : null,
                           ]
                             .filter(Boolean)
                             .join(' · ')}
                         </p>
                       </li>
-                    ))}
+                      )
+                    })}
                   </ul>
                 </div>
               ))}

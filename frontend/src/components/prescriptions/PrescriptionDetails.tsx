@@ -673,7 +673,7 @@ export const PrescriptionDetails = ({ prescriptionName, onUpdate }: Prescription
                       <MedicationRow
                         key={order.name}
                         order={order}
-                        parentStartDate={prescription.start_date}
+                        parentStartDate={prescription.posting_date || prescription.start_date}
                         parentEndDate={prescription.end_date}
                         prescriptionPractitioner={{
                           healthcare_practitioner_name: prescription.healthcare_practitioner_name,
@@ -693,7 +693,7 @@ export const PrescriptionDetails = ({ prescriptionName, onUpdate }: Prescription
                   <MedicationDetailCard
                     key={order.name}
                     order={order}
-                    parentStartDate={prescription.start_date}
+                    parentStartDate={prescription.posting_date || prescription.start_date}
                   />
                 ))}
               </div>

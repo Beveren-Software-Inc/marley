@@ -162,6 +162,13 @@ def get_medication_orders(
 		'reference_doctype', 'reference_document_name', 'cost_center',
 		'new_system', 'doctors_signature', 'owner', 'creation',
 	]
+	if frappe.get_meta("Patient Medication Order").has_field("legacy"):
+		fields.append("legacy")
+	if frappe.get_meta("Patient Medication Order").has_field("patient_visit_prescription"):
+		fields.append("patient_visit_prescription")
+	if frappe.get_meta("Patient Medication Order").has_field("patient_visit_prescription_his"):
+		fields.append("patient_visit_prescription_his")
+
 
 	if use_sql:
 		conditions = ['docstatus != 2']
@@ -309,6 +316,8 @@ def get_medication_orders(
 		entry_fields = [
 			'name', 'parent', 'drug', 'drug_name', 'dosage', 'dosage_form',
 			'route_of_administration', 'patient_frequency', 'date', 'end_date',
+			# Oracle CREATE_DATE / CR_DATE — UI shows these for legacy lines instead of START_DATE.
+			'trans_date', 'cr_date',
 			'instructions', 'medication_status', 'is_prn', 'medication_type',
 			'reason_stopped', 'stopped', 'stopped_date', 'quantity', 'uom', 'medication', 'medicine_no',
 			'written_frequency', 'old_medicine_code', 'old_medicine_name',
@@ -469,11 +478,19 @@ def get_medication_orders(
 		o['medication_orders'] = _filter_deduplicate_medication_entries(
 			entries_by_parent.get(o['name'], [])
 		)
+		parent_is_legacy = bool(
+			cint(o.get("legacy"))
+			or cint(o.get("patient_visit_prescription"))
+			or cint(o.get("patient_visit_prescription_his"))
+		)
 		# Older lines may lack child doctor — expose parent doctor for list UI
 		parent_hp = cstr(o.get('practitioner') or o.get('healthcare_practitioner') or '').strip()
 		parent_name = cstr(o.get('healthcare_practitioner_name') or '').strip()
-		if parent_hp:
-			for e in o['medication_orders']:
+		for e in o['medication_orders']:
+			if parent_is_legacy:
+				e['is_legacy'] = 1
+				e['is_legacy_line'] = 1
+			if parent_hp:
 				if not cstr(e.get('healthcare_practitioner') or '').strip():
 					e['healthcare_practitioner'] = parent_hp
 					e['healthcare_practitioner_name'] = parent_name or parent_hp
