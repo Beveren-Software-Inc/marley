@@ -2193,14 +2193,8 @@ def create_payment_entry(
         except frappe.PermissionError as e:
             return {"success": False, "message": str(e)}
 
-        seen = set()
-        for row in modes:
-            if row["mode_of_payment"] in seen:
-                return {
-                    "success": False,
-                    "message": _("Duplicate mode of payment: {0}").format(row["mode_of_payment"]),
-                }
-            seen.add(row["mode_of_payment"])
+        # Same mode may appear more than once (e.g. two Credit Card lines with
+        # different references). Each row still becomes its own Payment Entry.
 
         invoice = frappe.get_doc("Sales Invoice", invoice_name)
         if invoice.docstatus != 1:

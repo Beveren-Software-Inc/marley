@@ -3125,6 +3125,10 @@ frappe.ui.form.on('Healthcare Settings', {
 			open_op_prescription_repair();
 		}, __('Direct Upload'));
 
+		frm.add_custom_button(__('Repair OP PMO Header Dates'), () => {
+			open_op_pmo_header_date_cleanup(frm);
+		}, __('Cleanup'));
+
 		frm.add_custom_button(__('IP Patient Short Leave — IP_PATIENT_SHORT_LEAVE'), () => {
 			open_direct_sync_excel_upload({
 				dialog_title: __('IP Patient Short Leave (IP_PATIENT_SHORT_LEAVE)'),
@@ -10207,6 +10211,130 @@ function open_op_prescription_cleanup_upload(frm, dialog) {
 				return;
 			}
 			preview_op_prescription_cleanup(frm, file.file_url);
+		},
+	});
+}
+
+function open_op_pmo_header_date_cleanup(frm) {
+	const dialog = new frappe.ui.Dialog({
+		title: __('Repair OP PMO Header Dates'),
+		fields: [
+			{
+				fieldtype: 'HTML',
+				fieldname: 'help',
+				options:
+					'<p class="text-muted small">'
+					+ __(
+						'Repairs legacy outpatient Patient Medication Orders whose header date is older than their linked Patient Visit. Only normal OP visit prescriptions are touched; HIS prescriptions and mismatched patient links are held back for review.'
+					)
+					+ '</p>',
+			},
+			{
+				fieldtype: 'Link',
+				fieldname: 'patient',
+				label: __('Patient'),
+				options: 'Patient',
+				description: __('Leave empty to scan every patient.'),
+			},
+		],
+		primary_action_label: __('Preview'),
+		primary_action() {
+			preview_op_pmo_header_date_cleanup(frm, dialog);
+		},
+	});
+
+	dialog.show();
+}
+
+function preview_op_pmo_header_date_cleanup(frm, dialog) {
+	frappe.call({
+		method: 'healthcare.api.op_pmo_header_date_cleanup.preview_op_pmo_header_date_cleanup',
+		args: {
+			patient: (dialog && dialog.get_value('patient')) || null,
+		},
+		freeze: true,
+		freeze_message: __('Scanning OP prescription header dates…'),
+		callback(r) {
+			const plan = r.message || {};
+			if (!plan.ok) {
+				frappe.msgprint({
+					title: __('Repair OP PMO Header Dates'),
+					indicator: 'red',
+					message: plan.message || __('Preview failed.'),
+				});
+				return;
+			}
+
+			if (dialog) {
+				dialog.hide();
+			}
+
+			if (!plan.safe_to_fix) {
+				frappe.msgprint({
+					title: __('Repair OP PMO Header Dates'),
+					indicator: 'green',
+					message: __(
+						'Nothing to repair. Scanned {0} records; {1} were already correct and {2} were held back.',
+						[plan.scanned || 0, plan.already_ok || 0, plan.held_back || 0]
+					),
+				});
+				return;
+			}
+
+			const repairs = (plan.sample_repairs || []).join('\n') || __('(none)');
+			const holds = (plan.sample_holds || []).join('\n') || __('(none)');
+			frappe.confirm(
+				__(
+					'Repair legacy OP prescription header dates?\n\n'
+						+ 'Scope: {0}\n'
+						+ 'Scanned: {1}\n'
+						+ 'Safe to fix: {2}\n'
+						+ 'Already correct: {3}\n'
+						+ 'Held back: {4}\n\n'
+						+ 'Sample repairs:\n{5}\n\n'
+						+ 'Sample holds:\n{6}\n\n'
+						+ 'Continue?',
+					[
+						plan.scope_patient || __('all patients'),
+						plan.scanned || 0,
+						plan.safe_to_fix || 0,
+						plan.already_ok || 0,
+						plan.held_back || 0,
+						repairs,
+						holds,
+					]
+				),
+				() => {
+					frappe.call({
+						method: 'healthcare.api.op_pmo_header_date_cleanup.run_op_pmo_header_date_cleanup',
+						args: {
+							patient: plan.scope_patient || null,
+						},
+						freeze: true,
+						freeze_message: __('Repairing OP prescription header dates…'),
+						callback(run) {
+							const result = run.message || {};
+							frappe.msgprint({
+								title: __('Repair OP PMO Header Dates'),
+								indicator: result.error_count ? 'orange' : 'green',
+								message: __(
+									'Processed: {0}\nFixed: {1}\nHeld back: {2}\nAlready correct: {3}\nErrors: {4}',
+									[
+										result.processed || 0,
+										result.fixed || 0,
+										result.held_back || 0,
+										result.already_ok || 0,
+										result.error_count || 0,
+									]
+								),
+							});
+							if (frm && frm.refresh) {
+								frm.refresh();
+							}
+						},
+					});
+				}
+			);
 		},
 	});
 }

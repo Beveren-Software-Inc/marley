@@ -598,11 +598,8 @@ def _parse_payment_modes(data: dict, *, amount_key: str = "paid_amount") -> list
 	if not modes:
 		frappe.throw(_("Add at least one mode of payment with an amount greater than zero"))
 
-	seen = set()
-	for row in modes:
-		if row["mode_of_payment"] in seen:
-			frappe.throw(_("Duplicate mode of payment: {0}").format(row["mode_of_payment"]))
-		seen.add(row["mode_of_payment"])
+	# Same mode may appear more than once (e.g. two Credit Card lines with different
+	# reference numbers). Each row still becomes its own Payment Entry.
 
 	return modes
 

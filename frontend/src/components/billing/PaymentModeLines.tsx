@@ -38,13 +38,8 @@ export function validatePaymentModeLines(lines: PaymentModeLine[]): string | nul
   if (payload.length === 0) {
     return 'Add at least one mode of payment with an amount greater than zero'
   }
-  const modes = new Set<string>()
-  for (const line of payload) {
-    if (modes.has(line.mode_of_payment)) {
-      return `Duplicate mode of payment: ${line.mode_of_payment}. Combine amounts into one line or use different modes.`
-    }
-    modes.add(line.mode_of_payment)
-  }
+  // Same mode may appear more than once (e.g. two Credit Card payments with
+  // different references) — each line still becomes its own Payment Entry.
   return null
 }
 
@@ -189,7 +184,7 @@ export function PaymentModeLines({
         Total received:{' '}
         <strong>{formatMoney ? formatMoney(total) : total.toFixed(3)}</strong>
         {lines.length > 1 ? (
-          <span className="text-slate-500"> — one Payment Entry will be created per mode</span>
+          <span className="text-slate-500"> — one Payment Entry will be created per line</span>
         ) : null}
       </p>
     </div>
