@@ -1,5 +1,6 @@
-import { useState, useEffect, useLayoutEffect, useRef, useCallback } from 'react'
+import { useState, useEffect, useRef, useCallback } from 'react'
 import { createPortal } from 'react-dom'
+import { useLocation } from 'react-router-dom'
 import { useCardFilters, useDashboardCompactClinical, useCardHeaderSlot, usePreferCardLoadMore } from '../../contexts/CardFilterContext'
 import { StatusPill } from '../ui/StatusPill'
 import { PrintFormatDropdown } from '../ui/PrintFormatDropdown'
@@ -23,9 +24,14 @@ import { formatDate } from '../../utils/formatDate'
 import {
   fetchPatientVisitsFull,
   fetchPatientVisitTypes,
-  fetchPatientFirstVisitDate,
   type PatientVisitTypeOption,
 } from '../../services/patientVisits'
+import {
+  clearPersistedListFilters,
+  patientVisitListFilterStorageKey,
+  readPersistedListFilters,
+  writePersistedListFilters,
+} from '../../utils/persistedListFilters'
 import { CreatePatientReferralModal } from '../referrals/CreatePatientReferralModal'
 import { CreateVitalSignModal } from '../vitalSigns/CreateVitalSignModal'
 import { CreateObservationModal } from '../observations/CreateObservationModal'
@@ -61,6 +67,16 @@ function getOpDefaultDateRange() {
   return { dateFrom: today, dateTo: today }
 }
 
+type PersistedPatientVisitFilters = {
+  status?: string
+  dateFrom?: string
+  dateTo?: string
+  practitionerFilter?: string
+  practitionerLabel?: string
+  visitTypeFilter?: string
+  receptionistFilter?: string
+}
+
 interface PatientVisitListProps {
   onVisitSelect?: (visitName: string) => void
   /** Select visit in navbar (OP mode) and navigate — used from doctor/nurse lists */
@@ -81,9 +97,9 @@ interface PatientVisitListProps {
   detailedColumns?: boolean
   /** Default the Doctor filter to the logged-in user's Healthcare Practitioner (any specialty). */
   defaultToCurrentPractitioner?: boolean
-  /** Always keep the Branch filter synced to the top-navbar branch, even when a patient is scoped
-   * (e.g. Daily Auto Visits tab must filter by branch regardless of the selected patient). */
-  forceBranchFilter?: boolean
+  /** Open the filter panel by default. The listing is always scoped to the
+   * top-navbar branch regardless of this flag. */
+  defaultShowFilters?: boolean
   /** Patient History: show every visit for the patient, even when a visit is selected in the header. */
   showAllPatientVisits?: boolean
 }
@@ -150,10 +166,11 @@ export const PatientVisitList = ({
   squeezeLayout = false,
   detailedColumns = false,
   defaultToCurrentPractitioner = false,
-  forceBranchFilter = false,
+  defaultShowFilters = false,
   showAllPatientVisits = false,
 }: PatientVisitListProps = {}) => {
   const { mode, activeVisit, selectedPatient: contextPatient, userCostCenter, userRole, applyOpCareContext } = useCareContext()
+  const location = useLocation()
   const formatMoney = useFormatMoney()
   const formatAmount = (value?: number) => formatMoney(Number(value ?? 0))
 
@@ -170,12 +187,31 @@ export const PatientVisitList = ({
   const shouldUseOpDefaults = !patient && !effectiveVisitFilter && !visitType
   const opDefaultsOnMount = shouldUseOpDefaults ? getOpDefaultDateRange() : null
 
-  const [selectedStatus, setSelectedStatus] = useState<string>('')
+  const filterStorageKey = patientVisitListFilterStorageKey(location.pathname)
+  const restoredFiltersRef = useRef(
+    readPersistedListFilters<PersistedPatientVisitFilters>(filterStorageKey),
+  )
+  const restoredFilters = restoredFiltersRef.current
+
+  const [selectedStatus, setSelectedStatus] = useState<string>(
+    () => (typeof restoredFilters?.status === 'string' ? restoredFilters.status : ''),
+  )
   const cardFilters = useCardFilters()
   const cardCompactLayout = useDashboardCompactClinical()
   const preferLoadMore = usePreferCardLoadMore()
   const headerSlot = useCardHeaderSlot()
-  const [showFiltersInternal, setShowFiltersInternal] = useState(forceBranchFilter)
+  const [showFiltersInternal, setShowFiltersInternal] = useState(() => {
+    if (defaultShowFilters) return true
+    if (!restoredFilters) return false
+    return Boolean(
+      restoredFilters.status ||
+        restoredFilters.dateFrom ||
+        restoredFilters.dateTo ||
+        restoredFilters.practitionerFilter ||
+        restoredFilters.visitTypeFilter ||
+        restoredFilters.receptionistFilter,
+    )
+  })
   const showFilters = cardFilters !== undefined ? cardFilters : showFiltersInternal
   const isInsideCard = cardFilters !== undefined
   const [detailVisit, setDetailVisit] = useState<string | null>(null)
@@ -187,21 +223,42 @@ export const PatientVisitList = ({
   const [practitionerQuery, setPractitionerQuery] = useState('')
   const [practitionerOptions, setPractitionerOptions] = useState<LinkFieldOption[]>([])
   const [practitionerOpen, setPractitionerOpen] = useState(false)
-  const [selectedPractitioner, setSelectedPractitioner] = useState<LinkFieldOption | null>(null)
-  const [practitionerFilter, setPractitionerFilter] = useState('')
+  const [selectedPractitioner, setSelectedPractitioner] = useState<LinkFieldOption | null>(() => {
+    const name = restoredFilters?.practitionerFilter
+    if (!name) return null
+    return {
+      name,
+      label: restoredFilters?.practitionerLabel || name,
+    }
+  })
+  const [practitionerFilter, setPractitionerFilter] = useState(
+    () => restoredFilters?.practitionerFilter || '',
+  )
   // Visit Type filter — options from the Patient Visit Type master (name === visit_type).
-  const [visitTypeFilter, setVisitTypeFilter] = useState('')
+  const [visitTypeFilter, setVisitTypeFilter] = useState(
+    () => restoredFilters?.visitTypeFilter || '',
+  )
   const [visitTypeOptions, setVisitTypeOptions] = useState<PatientVisitTypeOption[]>([])
   // Effective visit type: a fixed prop (typed sub-lists) wins over the user filter.
   const effectiveVisitType = visitType || visitTypeFilter || undefined
   // Default the Doctor filter to the logged-in practitioner — ONLY for doctors, browse view only.
   // Other roles (nurse, etc.) must not get a self-filter that hides visits.
-  const shouldDefaultPractitioner = defaultToCurrentPractitioner && !patient && isDoctorRole(userRole)
+  const shouldDefaultPractitioner =
+    defaultToCurrentPractitioner &&
+    !patient &&
+    isDoctorRole(userRole) &&
+    !restoredFilters?.practitionerFilter
   const [practitionerDefaultReady, setPractitionerDefaultReady] = useState(!shouldDefaultPractitioner)
   // Branch filter — options + friendly label; defaults to the global (top-bar) branch.
-  const [filterBranch, setFilterBranch] = useState('')
+  // Seed from navbar immediately so the first fetch is already branch-scoped (avoids a
+  // race where an unfiltered response lands after the filtered one and shows other branches).
+  const [filterBranch, setFilterBranch] = useState(
+    () => (showAllPatientVisits ? '' : userCostCenter || ''),
+  )
   const [branchOptions, setBranchOptions] = useState<LinkFieldOption[]>([])
-  const [receptionistFilter, setReceptionistFilter] = useState('')
+  const [receptionistFilter, setReceptionistFilter] = useState(
+    () => restoredFilters?.receptionistFilter || '',
+  )
   const [receptionists, setReceptionists] = useState<LinkFieldOption[]>([])
   useEffect(() => {
     let cancelled = false
@@ -236,51 +293,49 @@ export const PatientVisitList = ({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [])
 
-  // Keep the Branch filter in sync with the global (top-bar) navbar branch — not on patient-scoped history.
-  // When forceBranchFilter is true (e.g. Daily Auto Visits), the navbar branch is applied even
-  // when a patient is scoped so the list stays confined to the current branch.
+  // Patient History intentionally lists every branch for the patient. Every other
+  // patient-visit listing (browse, dashboard cards, Daily Auto Visits) follows the
+  // global top-navbar branch, even when a patient is scoped. There is no separate
+  // branch filter here — choosing "All Branches" (empty) clears the scope.
   useEffect(() => {
-    if (!forceBranchFilter && patient) return
-    if (!userCostCenter) return
-    setFilterBranch(userCostCenter)
-  }, [userCostCenter, patient, forceBranchFilter])
+    setFilterBranch(showAllPatientVisits ? '' : userCostCenter || '')
+  }, [userCostCenter, showAllPatientVisits])
   const branchLabel = (cc?: string) => {
     if (!cc) return '-'
     return branchOptions.find((o) => o.name === cc)?.label || cc.replace(/\s*-\s*[^-]+$/, '') || cc
   }
 
-  const [dateFrom, setDateFrom] = useState(() => opDefaultsOnMount?.dateFrom ?? '')
-  const [dateTo, setDateTo] = useState(() => opDefaultsOnMount?.dateTo ?? '')
+  // Keep card filters across navbar patient/branch changes (and remounts). Do not rewrite
+  // From/To when the header patient changes — only Clear Filters resets them.
+  const [dateFrom, setDateFrom] = useState(() => {
+    if (typeof restoredFilters?.dateFrom === 'string') return restoredFilters.dateFrom
+    return opDefaultsOnMount?.dateFrom ?? ''
+  })
+  const [dateTo, setDateTo] = useState(() => {
+    if (typeof restoredFilters?.dateTo === 'string') return restoredFilters.dateTo
+    return opDefaultsOnMount?.dateTo ?? ''
+  })
 
-  useLayoutEffect(() => {
-    if (!shouldUseOpDefaults) return
-    const { dateFrom: from, dateTo: to } = getOpDefaultDateRange()
-    setDateFrom(from)
-    setDateTo(to)
-  }, [shouldUseOpDefaults])
-
-  // Patient chosen with no OP visit in the header → From = first visit date, To = today.
   useEffect(() => {
-    const patientId = (effectivePatient || '').trim()
-    if (!patientId) return
-    if (effectiveVisitFilter) return
-
-    let cancelled = false
-    ;(async () => {
-      const first = await fetchPatientFirstVisitDate(patientId)
-      if (cancelled) return
-      if (first) {
-        setDateFrom(first)
-        setDateTo(localDateISO())
-      } else {
-        setDateFrom('')
-        setDateTo('')
-      }
-    })()
-    return () => {
-      cancelled = true
-    }
-  }, [effectivePatient, effectiveVisitFilter])
+    writePersistedListFilters(filterStorageKey, {
+      status: selectedStatus,
+      dateFrom,
+      dateTo,
+      practitionerFilter,
+      practitionerLabel: selectedPractitioner?.label || '',
+      visitTypeFilter,
+      receptionistFilter,
+    } satisfies PersistedPatientVisitFilters)
+  }, [
+    filterStorageKey,
+    selectedStatus,
+    dateFrom,
+    dateTo,
+    practitionerFilter,
+    selectedPractitioner,
+    visitTypeFilter,
+    receptionistFilter,
+  ])
 
   const [page, setPage] = useState(1)
   const [pageSize, setPageSize] = useState<PageSize>(DEFAULT_PAGE_SIZE)
@@ -321,7 +376,10 @@ export const PatientVisitList = ({
   visitsRef.current = visits
   const pendingVisitNavRef = useRef<'first' | 'last' | null>(null)
 
+  const fetchGenRef = useRef(0)
+
   const fetchVisits = async () => {
+    const gen = ++fetchGenRef.current
     if (visitsRef.current.length === 0) {
       setLoading(true)
     } else {
@@ -343,6 +401,8 @@ export const PatientVisitList = ({
         receptionistFilter || undefined,
         effectiveVisitFilter,
       )
+      // Drop stale responses (e.g. unfiltered request that outran a branch-scoped one).
+      if (gen !== fetchGenRef.current) return
       setVisits((prev) =>
         preferLoadMore && page > 1 ? [...prev, ...response.data] : response.data
       )
@@ -357,10 +417,13 @@ export const PatientVisitList = ({
         pendingVisitNavRef.current = null
       }
     } catch (err) {
+      if (gen !== fetchGenRef.current) return
       setError(err instanceof Error ? err : new Error('Failed to fetch visits'))
     } finally {
-      setLoading(false)
-      setRefreshing(false)
+      if (gen === fetchGenRef.current) {
+        setLoading(false)
+        setRefreshing(false)
+      }
     }
   }
 
@@ -435,13 +498,15 @@ export const PatientVisitList = ({
     setDateFrom('')
     setDateTo('')
     setSelectedStatus('')
-    setFilterBranch(forceBranchFilter ? userCostCenter || '' : patient ? '' : userCostCenter || '')
+    setFilterBranch(showAllPatientVisits ? '' : userCostCenter || '')
     setVisitTypeFilter('')
     setReceptionistFilter('')
+    clearPersistedListFilters(filterStorageKey)
+    restoredFiltersRef.current = null
   }
 
   const hasActiveFilters = Boolean(
-    selectedStatus || practitionerFilter || dateFrom || dateTo || filterBranch || visitTypeFilter || receptionistFilter,
+    selectedStatus || practitionerFilter || dateFrom || dateTo || visitTypeFilter || receptionistFilter,
   )
   const statuses = ['Open', 'Ordered', 'Completed', 'Cancelled']
   const inputClass = 'w-full rounded-md border border-slate-300 px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-primary bg-white'
@@ -847,19 +912,6 @@ export const PatientVisitList = ({
         {/* Date From */}
 
         {/* Date To */}
-
-        {/* Branch */}
-        <div>
-          <label className="block text-xs font-medium text-slate-600 mb-1">Branch</label>
-          <select
-            value={filterBranch}
-            onChange={e => setFilterBranch(e.target.value)}
-            className={inputClass}
-          >
-            <option value="">Select All</option>
-            {branchOptions.map(b => <option key={b.name} value={b.name}>{b.label}</option>)}
-          </select>
-        </div>
 
         {/* Status */}
         <div>

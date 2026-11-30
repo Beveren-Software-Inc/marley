@@ -125,8 +125,8 @@ export function BranchSelector({ placement = 'header' }: BranchSelectorProps) {
         const label = branches.find((b) => b.name === value)?.label || value
         toast.success(`Branch set to ${label}`)
       }
-      // Reload lists so cost_center query filters pick up the new UI branch.
-      window.location.reload()
+      // Lists already re-fetch from CareContext.userCostCenter — do not full-reload
+      // the page or card filters (dates, status, doctor, …) get wiped back to defaults.
     } catch (err) {
       toast.error(err instanceof Error ? err.message : 'Failed to switch branch')
       setSelected(getPortalBranch())
