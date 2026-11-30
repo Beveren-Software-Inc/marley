@@ -35,6 +35,7 @@ fixtures = [
                 "name",
                 "in",
                 (
+                    "Retention Bonus-custom_employee_email",
                     "Contact-custom_mobile_owner",
                     "Contact-custom_whatsapp",
                     "Sales Invoice-promotion",
