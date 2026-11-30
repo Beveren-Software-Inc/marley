@@ -1,5 +1,5 @@
 // components/homicideRisk/CreateHomicideRiskAssessmentModal.tsx
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import {
   CM_BTN_CANCEL,
   CM_BTN_PRIMARY,
@@ -84,6 +84,12 @@ export const CreateHomicideRiskAssessmentModal = ({
   const [error, setError] = useState<string | null>(null)
   const [activeTab, setActiveTab] = useState<TabType>('basic')
   const [loadingRecord, setLoadingRecord] = useState(isEdit)
+  /** Tab panel only — keeps header/tabs pinned while content scrolls. */
+  const tabBodyRef = useRef<HTMLDivElement>(null)
+
+  useEffect(() => {
+    tabBodyRef.current?.scrollTo({ top: 0 })
+  }, [activeTab])
 
   const [patientId, setPatientId] = useState(resolvedPatient)
   const [patientName, setPatientName] = useState('')
@@ -534,8 +540,12 @@ export const CreateHomicideRiskAssessmentModal = ({
   ]
 
   return (
-    <div className={CREATE_MODAL_OVERLAY}>
-      <div className={createModalShellClass('max-w-4xl w-full max-h-[92vh] overflow-hidden')}>
+    <div className={`${CREATE_MODAL_OVERLAY} !overflow-hidden`}>
+      <div
+        className={createModalShellClass(
+          'max-w-4xl w-full h-[min(92dvh,calc(100vh-2rem))] max-h-[min(92dvh,calc(100vh-2rem))] overflow-hidden',
+        )}
+      >
 
         {/* Header */}
         <div className="relative shrink-0 border-b border-emerald-100/60 bg-gradient-to-r from-emerald-100 via-teal-50 to-sky-100 px-5 py-4 sm:px-6 flex flex-shrink-0 items-center justify-between">
@@ -557,7 +567,7 @@ export const CreateHomicideRiskAssessmentModal = ({
         ) : (
           <>
         {/* Patient and Date - Always visible */}
-        <div className="p-4 border-b border-slate-200 bg-slate-50">
+        <div className="shrink-0 p-4 border-b border-slate-200 bg-slate-50">
           <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
             <div className="relative">
               <label className="block text-sm font-medium text-slate-700 mb-1">Patient *</label>
@@ -687,8 +697,8 @@ export const CreateHomicideRiskAssessmentModal = ({
           </div>
         </div>
 
-        {/* Tabs */}
-        <div className="border-b border-slate-200 px-4 overflow-x-auto">
+        {/* Tabs — pinned; only the panel below scrolls */}
+        <div className="shrink-0 border-b border-slate-200 bg-white px-4 overflow-x-auto">
           <div className="flex gap-1">
             {tabs.map((tab) => {
               const Icon = tab.icon
@@ -711,8 +721,12 @@ export const CreateHomicideRiskAssessmentModal = ({
           </div>
         </div>
 
-        <form onSubmit={handleSubmit} className="flex flex-col flex-1 min-h-0">
-          <div className="flex-1 overflow-y-auto p-5 space-y-6">
+        <form onSubmit={handleSubmit} className="flex flex-col flex-1 min-h-0 overflow-hidden">
+          <div
+            ref={tabBodyRef}
+            className="flex-1 min-h-0 overflow-y-auto overscroll-contain p-5 space-y-6 bg-gradient-to-b from-emerald-50/40 via-white to-teal-50/30 [scrollbar-width:thin] [&::-webkit-scrollbar]:w-1.5 [&::-webkit-scrollbar-thumb]:rounded-full [&::-webkit-scrollbar-thumb]:bg-slate-300/80 [&::-webkit-scrollbar-track]:bg-transparent"
+            style={{ scrollbarWidth: 'thin' }}
+          >
             
             {/* Tab: Basic Info */}
             {activeTab === 'basic' && (
@@ -1338,8 +1352,8 @@ export const CreateHomicideRiskAssessmentModal = ({
             )}
           </div>
 
-          {/* Footer */}
-          <div className={`${CREATE_MODAL_FOOTER_STICKY} items-center justify-between gap-3`}>
+          {/* Footer — pinned under the scroll panel */}
+          <div className={`${CREATE_MODAL_FOOTER_STICKY} !static shrink-0 items-center justify-between gap-3`}>
             <div className="text-xs text-slate-400">
               Complete all relevant sections
             </div>
