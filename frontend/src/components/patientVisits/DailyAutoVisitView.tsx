@@ -1032,7 +1032,7 @@ export const DailyAutoVisitView = ({ patient }: DailyAutoVisitViewProps) => {
             refreshKey={refreshKey}
             visitType="Daily Auto Visit"
             hideLabPharmacyAmounts
-            forceBranchFilter
+            defaultShowFilters
           />
         </section>
       )}

@@ -44,3 +44,16 @@ export function admissionListFilterStorageKey(pathname: string): string {
   if (pathname.startsWith('/nutritionist')) return 'healthcare:admissionListFilters:nutritionist'
   return `healthcare:admissionListFilters:${pathname || 'default'}`
 }
+
+export function patientVisitListFilterStorageKey(pathname: string): string {
+  if (pathname.startsWith('/doctor')) return 'healthcare:patientVisitListFilters:doctor'
+  if (pathname.startsWith('/nurse')) return 'healthcare:patientVisitListFilters:nurse'
+  if (pathname.startsWith('/receptionist') || pathname.startsWith('/reception')) {
+    return 'healthcare:patientVisitListFilters:reception'
+  }
+  if (pathname.startsWith('/therapy')) return 'healthcare:patientVisitListFilters:therapy'
+  if (pathname.startsWith('/psychologist')) return 'healthcare:patientVisitListFilters:psychologist'
+  if (pathname.startsWith('/nutritionist')) return 'healthcare:patientVisitListFilters:nutritionist'
+  if (pathname.startsWith('/patient-visit')) return 'healthcare:patientVisitListFilters:patient-visit'
+  return `healthcare:patientVisitListFilters:${pathname || 'default'}`
+}
