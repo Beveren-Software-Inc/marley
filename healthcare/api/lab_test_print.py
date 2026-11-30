@@ -630,8 +630,14 @@ def _sections_html_from_legacy_lines(doc, cache) -> str:
 
 	buckets: OrderedDict[str, list] = OrderedDict()
 	for line in lines:
-		if hasattr(line, "as_dict"):
-			line = line.as_dict()
+		# Child rows from get_doc are Documents; get_all / print context often
+		# already hands frappe._dict. On _dict, hasattr(..., "as_dict") is True
+		# but as_dict is None — calling it raises TypeError.
+		as_dict = getattr(line, "as_dict", None)
+		if callable(as_dict):
+			line = as_dict()
+		else:
+			line = frappe._dict(line)
 		group_code = (line.get("lab_group_num") or doc.get("template") or doc.name or "").strip()
 		buckets.setdefault(group_code, []).append(line)
 
@@ -673,7 +679,8 @@ def render_lab_test_legacy_result_report(doc):
 		doc = frappe.get_doc("Lab Test", doc)
 
 	# Shallow copy so we do not mutate the live document when overriding print meta.
-	print_doc = frappe._dict(doc.as_dict() if hasattr(doc, "as_dict") else dict(doc))
+	as_dict = getattr(doc, "as_dict", None)
+	print_doc = frappe._dict(as_dict() if callable(as_dict) else dict(doc))
 	print_doc._legacy_print_user = "Administrator"
 	print_doc.lab_technician_name = ""
 	print_doc.approved_by_name = ""
