@@ -383,6 +383,7 @@ def create_package_change_quotation(
         )
         quotation.custom_include_therapy_sessions = cint(source.get("custom_include_therapy_sessions"))
         quotation.custom_include_consultations = cint(source.get("custom_include_consultations"))
+        quotation.custom_include_medical_supervision = cint(source.get("custom_include_medical_supervision"))
 
     elif package_name != "__custom__":
         from healthcare.api.inpatient_admission import is_enhanced_workflow_enabled
@@ -397,6 +398,7 @@ def create_package_change_quotation(
             )
             quotation.custom_include_therapy_sessions = cint(package.get("include_therapy_sessions"))
             quotation.custom_include_consultations = cint(package.get("include_consultations"))
+            quotation.custom_include_medical_supervision = cint(package.get("include_medical_supervision"))
 
     copied_items = list(quotation.get("items") or [])
     quotation.set("items", [])

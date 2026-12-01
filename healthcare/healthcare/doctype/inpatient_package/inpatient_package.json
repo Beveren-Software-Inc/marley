@@ -22,6 +22,7 @@
   "custom_include_observation",
   "include_therapy_sessions",
   "include_consultations",
+  "include_medical_supervision",
   "duration_section",
   "duration_pricing",
   "services_section",
@@ -144,6 +145,12 @@
    "fieldname": "include_consultations",
    "fieldtype": "Check",
    "label": "Include Consultations "
+  },
+  {
+   "default": "0",
+   "fieldname": "include_medical_supervision",
+   "fieldtype": "Check",
+   "label": "Include Medical Supervision"
   }
  ],
  "index_web_pages_for_search": 1,
@@ -155,7 +162,7 @@
    "link_fieldname": "package"
   }
  ],
- "modified": "2026-11-25 13:55:06.080542",
+ "modified": "2026-12-01 11:03:02.331793",
  "modified_by": "Administrator",
  "module": "Healthcare",
  "name": "Inpatient Package",

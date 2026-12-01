@@ -325,6 +325,7 @@ export const AdmissionFormModal = ({
     observation: boolean
     therapy: boolean
     consultations: boolean
+    medicalSupervision: boolean
   } | null>(null)
 
   useEffect(() => {
@@ -333,9 +334,9 @@ export const AdmissionFormModal = ({
     const params = new URLSearchParams({
       doctype: 'Inpatient Package',
       filters: JSON.stringify({ name: packageName }),
-      fieldname: JSON.stringify(['custom_include_lab_tests', 'custom_include_observation', 'include_therapy_sessions', 'include_consultations']),
+      fieldname: JSON.stringify(['custom_include_lab_tests', 'custom_include_observation', 'include_therapy_sessions', 'include_consultations', 'include_medical_supervision']),
     })
-    apiRequest<{ custom_include_lab_tests?: number; custom_include_observation?: number; include_therapy_sessions?: number; include_consultations?: number }>(
+    apiRequest<{ custom_include_lab_tests?: number; custom_include_observation?: number; include_therapy_sessions?: number; include_consultations?: number; include_medical_supervision?: number }>(
       `/api/method/frappe.client.get_value?${params.toString()}`,
     ).then((fields) => {
       if (!cancelled) setPackageInclusions({
@@ -344,6 +345,7 @@ export const AdmissionFormModal = ({
         observation: Number(fields.custom_include_observation) === 1,
         therapy: Number(fields.include_therapy_sessions) === 1,
         consultations: Number(fields.include_consultations) === 1,
+        medicalSupervision: Number(fields.include_medical_supervision) === 1,
       })
     }).catch(() => {
       if (!cancelled) setPackageInclusions(null)
@@ -391,6 +393,7 @@ export const AdmissionFormModal = ({
     observation: boolean
     therapy: boolean
     consultations: boolean
+    medicalSupervision: boolean
   } | null>(null)
   const onQuotationInclusionsChange = useCallback((quotation: Awaited<ReturnType<typeof checkAdmissionQuotation>>) => {
     quotationLookup.current = { identity: servicesIdentity, request: Promise.resolve(quotation) }
@@ -402,6 +405,7 @@ export const AdmissionFormModal = ({
       observation: Number(quotation.include_observation) === 1,
       therapy: quotation.exists && Number(quotation.include_therapy_sessions) === 1,
       consultations: quotation.exists && Number(quotation.include_consultations) === 1,
+      medicalSupervision: quotation.exists && Number(quotation.include_medical_supervision) === 1,
     })
   }, [servicesIdentity])
   const [inclusionOverrides, setInclusionOverrides] = useState<{
@@ -413,12 +417,13 @@ export const AdmissionFormModal = ({
   const savedInclusions = quotationInclusions?.identity === servicesIdentity && quotationInclusions.exists
     ? quotationInclusions
     : packageInclusions?.packageName === packageName ? packageInclusions
-    : packageName === '__custom__' ? { labTests: false, observation: false, therapy: false, consultations: false } : null
+    : packageName === '__custom__' ? { labTests: false, observation: false, therapy: false, consultations: false, medicalSupervision: false } : null
   const inclusionSettings: PackageInclusionSettings = {
     include_lab_tests: savedInclusions?.labTests ? 1 : 0,
     include_observation: savedInclusions?.observation ? 1 : 0,
     include_therapy_sessions: (quotationInclusions?.identity === servicesIdentity && quotationInclusions.exists || enhancedWorkflow) && savedInclusions?.therapy ? 1 : 0,
     include_consultations: (quotationInclusions?.identity === servicesIdentity && quotationInclusions.exists || enhancedWorkflow) && savedInclusions?.consultations ? 1 : 0,
+    include_medical_supervision: (quotationInclusions?.identity === servicesIdentity && quotationInclusions.exists || enhancedWorkflow) && savedInclusions?.medicalSupervision ? 1 : 0,
     ...(inclusionOverrides?.identity === servicesIdentity ? inclusionOverrides.settings : {}),
   }
   const changeInclusion = async (key: keyof PackageInclusionSettings, included: boolean) => {

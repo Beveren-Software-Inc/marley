@@ -185,6 +185,7 @@ const IP_SOA_CATEGORY_ORDER = [
   'Standard Admission Assessment Fee',
   'Room Charge',
   'Medical Supervision',
+  'Package Covered Medical Supervision',
   'Medicines',
   'Lab Tests',
   'Sessions',

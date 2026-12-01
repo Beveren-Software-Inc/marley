@@ -65,7 +65,7 @@ def applicable_quotation(admission):
     active = active_change_quotation(admission.name, package or "__custom__")
     if active:
         filters["name"] = active
-    rows = frappe.get_all("Quotation", filters=filters, fields=["name", *FLAGS.values()], limit_page_length=2)
+    rows = frappe.get_all("Quotation", filters=filters, fields=["name", "creation", *FLAGS.values(), "custom_include_medical_supervision"], limit_page_length=2)
     if len(rows) > 1:
         frappe.throw(_("Multiple active package quotations exist for admission {0}. Resolve the active quotation before billing.").format(admission.name))
     return rows[0] if rows else None
@@ -135,6 +135,8 @@ def _snapshot_matches(event, doc):
 
 def coverage_for(doc, template=None, category=None, item_code=None):
     from healthcare.api.inpatient_admission import is_enhanced_workflow_enabled
+    if category == "medical_supervision":
+        return None  # Dedicated daily Medical Supervision coverage owns this category.
     enhanced_workflow = is_enhanced_workflow_enabled()
     # Saved Therapy/Consultation benefits survive disabling the setting.
     # Lab/Observation retain their existing setting-dependent behavior.

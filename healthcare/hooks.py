@@ -73,6 +73,7 @@ fixtures = [
                     "Quotation-custom_include_observation",
                     "Quotation-custom_include_therapy_sessions",
                     "Quotation-custom_include_consultations",
+                    "Quotation-custom_include_medical_supervision",
                     "Sales Order-custom_healthcare_reference",
                     "Sales Order-custom_reference_type",
                     "Sales Order-custom_column_break_rq7zb",
@@ -822,3 +823,13 @@ for _coverage_dt in ("Session Schedule", "Lab Test", "Patient Appointment", "Obs
         _coverage_events[_coverage_event] = list(_previous_coverage) + [
             "healthcare.api.package_service_coverage.snapshot_clinical_coverage"
         ]
+
+
+# Persist dated Medical Supervision inclusion changes without additional schema.
+_ms_quote_events = doc_events.setdefault("Quotation", {})
+_ms_previous = _ms_quote_events.get("on_update", [])
+if isinstance(_ms_previous, str):
+    _ms_previous = [_ms_previous]
+_ms_quote_events["on_update"] = list(_ms_previous) + [
+    "healthcare.api.medical_supervision_coverage.sync_quotation_inclusion"
+]
