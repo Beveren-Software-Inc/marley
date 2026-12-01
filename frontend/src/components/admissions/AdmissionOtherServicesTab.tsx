@@ -12,7 +12,7 @@ import {
   type LinkFieldOption,
 } from '../../services/common'
 import { apiRequest } from '../../services/apiClient'
-import { Activity, Stethoscope } from 'lucide-react'
+import { Activity, Eye, FlaskConical, ShieldCheck, Stethoscope } from 'lucide-react'
 
 interface AdmissionOtherServicesTabProps {
   admissionName: string
@@ -403,8 +403,20 @@ export const AdmissionOtherServicesTab = ({
           </label>
         </div>
       )}
-      {requireExistingQuotation && quotationName && !loading && !error && (savedSettings.include_therapy_sessions === 1 || savedSettings.include_consultations === 1 || savedSettings.include_medical_supervision === 1) && (
+      {requireExistingQuotation && quotationName && !loading && !error && ((enhancedWorkflow && (savedSettings.include_lab_tests === 1 || savedSettings.include_observation === 1)) || savedSettings.include_therapy_sessions === 1 || savedSettings.include_consultations === 1 || savedSettings.include_medical_supervision === 1) && (
         <div className="flex flex-wrap gap-2">
+          {enhancedWorkflow && savedSettings.include_lab_tests === 1 && (
+            <span className="inline-flex items-center gap-1.5 rounded-full bg-emerald-50 px-2.5 py-1 text-xs font-medium text-emerald-700">
+              <FlaskConical className="h-3.5 w-3.5" aria-hidden />
+              Lab Tests Included
+            </span>
+          )}
+          {enhancedWorkflow && savedSettings.include_observation === 1 && (
+            <span className="inline-flex items-center gap-1.5 rounded-full bg-emerald-50 px-2.5 py-1 text-xs font-medium text-emerald-700">
+              <Eye className="h-3.5 w-3.5" aria-hidden />
+              Observation Included
+            </span>
+          )}
           {savedSettings.include_therapy_sessions === 1 && (
             <span className="inline-flex items-center gap-1.5 rounded-full bg-emerald-50 px-2.5 py-1 text-xs font-medium text-emerald-700">
               <Activity className="h-3.5 w-3.5" aria-hidden />
@@ -419,7 +431,7 @@ export const AdmissionOtherServicesTab = ({
           )}
           {savedSettings.include_medical_supervision === 1 && (
             <span className="inline-flex items-center gap-1.5 rounded-full bg-emerald-50 px-2.5 py-1 text-xs font-medium text-emerald-700">
-              <Stethoscope className="h-3.5 w-3.5" aria-hidden />
+              <ShieldCheck className="h-3.5 w-3.5" aria-hidden />
               Medical Supervision Included
             </span>
           )}
