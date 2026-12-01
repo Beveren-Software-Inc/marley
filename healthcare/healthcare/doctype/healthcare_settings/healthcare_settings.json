@@ -64,13 +64,17 @@
   "validate_dose_per_session_on_given_medicine",
   "validate_dose_per_day_on_prescription",
   "validate_dose_per_session_on_prescription",
-  "hide_deduplicate_prescription",
   "lock_doctors_name_choosing",
   "use_old_approach_soa",
   "validate_long_acting_dose_period_on_given_medicine",
   "validate_long_acting_dose_period_on_prescription",
   "hide_note_with_no_visit",
+  "data_migration_section",
   "hide_duplicate_notes",
+  "hide_deduplicate_prescription",
+  "column_break_xtad",
+  "hide_notes_where_reference_is_visit_00_01_history",
+  "hide_prescription_from_his",
   "discount_section",
   "discount_limit",
   "orders_tab",
@@ -1314,12 +1318,34 @@
    "fieldname": "hide_duplicate_notes",
    "fieldtype": "Check",
    "label": "Hide Duplicate Notes"
+  },
+  {
+   "fieldname": "data_migration_section",
+   "fieldtype": "Section Break",
+   "label": "Data Migration"
+  },
+  {
+   "fieldname": "column_break_xtad",
+   "fieldtype": "Column Break"
+  },
+  {
+   "default": "0",
+   "description": "When enabled, Clinical Notes whose reference is VISIT_00_01_HISTORY (Oracle visit diagnosis history) are hidden on Patient Progress Notes and other note lists. When disabled, those notes show in OP.",
+   "fieldname": "hide_notes_where_reference_is_visit_00_01_history",
+   "fieldtype": "Check",
+   "label": "Hide Notes where Reference is VISIT_00_01_HISTORY "
+  },
+  {
+   "default": "0",
+   "fieldname": "hide_prescription_from_his",
+   "fieldtype": "Check",
+   "label": "Hide Prescription from HIS"
   }
  ],
  "issingle": 1,
  "link_display_mode": "Search",
  "links": [],
- "modified": "2026-11-30 01:32:47.276037",
+ "modified": "2026-12-02 01:54:51.319476",
  "modified_by": "Administrator",
  "module": "Healthcare",
  "name": "Healthcare Settings",

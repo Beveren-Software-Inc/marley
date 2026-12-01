@@ -9,7 +9,11 @@ import frappe
 from frappe import _
 from frappe.utils import cint, cstr, getdate, strip_html
 
-from healthcare.api.clinical_note import _enrich_clinical_note_row
+from healthcare.api.clinical_note import (
+	_enrich_clinical_note_row,
+	_hide_visit_00_01_history_notes_enabled,
+	_note_references_visit_00_01_history,
+)
 from healthcare.api.patient_admission_clinical_bundle import _user_can_read_bundle
 from healthcare.api.patient_medication_order import get_medication_orders
 from healthcare.api.patient_visit_type_legacy import apply_legacy_visit_type_fallback
@@ -141,11 +145,14 @@ def _progress_notes_for_patient(patient: str, limit: int = 200) -> list[dict]:
 		limit_page_length=limit,
 	)
 	# Drop IP-admission scoped notes from OP timeline
+	hide_history = _hide_visit_00_01_history_notes_enabled()
 	out = []
 	for note in notes:
 		if note.get("inpatient_admission"):
 			continue
 		if note.get("reference_doctype") == "Inpatient Admission":
+			continue
+		if hide_history and _note_references_visit_00_01_history(note):
 			continue
 		_enrich_clinical_note_row(note)
 		out.append(note)
@@ -296,7 +303,11 @@ def get_op_clinical_timeline(patient=None, limit=100):
 	visits = _visits_for_patient(patient, limit=limit)
 	notes = _progress_notes_for_patient(patient, limit=max(limit * 2, 200))
 	prescriptions = _prescriptions_for_patient(patient, limit=max(limit * 2, 200))
-	history_rows = _visit_history_for_patient(patient, limit=max(limit * 3, 300))
+	history_rows = (
+		[]
+		if _hide_visit_00_01_history_notes_enabled()
+		else _visit_history_for_patient(patient, limit=max(limit * 3, 300))
+	)
 
 	visit_ids = {v["name"] for v in visits}
 	visit_date = {v["name"]: _date_key(v.get("encounter_date")) for v in visits}
