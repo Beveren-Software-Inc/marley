@@ -1,4 +1,4 @@
-import { useState, useEffect } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { useSearchParams } from 'react-router-dom'
 import { useCareContext } from '../providers/CareContextProvider'
 import { isAdmin } from '../config/permissions'
@@ -63,8 +63,8 @@ const ASSESSMENT_SCREENS: Record<string, { title: string; List: ComponentType<an
 
 export const PsychologistPage = () => {
   const {
-    selectedPatient: globalPatient,
-    setSelectedPatient: setGlobalPatient,
+    selectedPatient,
+    setSelectedPatient,
     guardClinicalCreate,
     activeAdmission,
     activeVisit,
@@ -75,9 +75,6 @@ export const PsychologistPage = () => {
   // F044: Physical Examination and Patient History are not readable by the
   // Psychologist role (backend DocPerms → 403). Only expose them to admins.
   const showRestricted = isAdmin(userRole ?? [])
-  const patientFromUrl = searchParams.get('patient') || ''
-
-  const [selectedPatient, setSelectedPatient] = useState<string | undefined>(() => patientFromUrl || globalPatient || undefined)
 
   const [showPsychNoteModal, setShowPsychNoteModal] = useState(false)
   const [showPsychOrderModal, setShowPsychOrderModal] = useState(false)
@@ -91,36 +88,29 @@ export const PsychologistPage = () => {
   const [therapyNotesRefreshKey, setTherapyNotesRefreshKey] = useState(0)
   const [sessionRefreshKey, setSessionRefreshKey] = useState(0)
 
+  // A shared link may name a patient before the navbar has one. Adopt that once.
+  // Do not keep copying the query back onto the navbar — that put a cleared
+  // patient straight back on Psychologist Notes.
+  const didAdoptUrlPatient = useRef(false)
   useEffect(() => {
+    if (didAdoptUrlPatient.current) return
+    didAdoptUrlPatient.current = true
     const patientParam = searchParams.get('patient')
     if (patientParam && patientParam !== selectedPatient) {
       setSelectedPatient(patientParam)
     }
-  }, [searchParams, selectedPatient])
-
-  // Restore patient in URL when sidebar navigation drops the query param
-  useEffect(() => {
-    const patient = selectedPatient || globalPatient
-    if (!patient) return
-    if (searchParams.get('patient')) return
-    const next = new URLSearchParams(searchParams)
-    next.set('patient', patient)
-    setSearchParams(next, { replace: true })
-  }, [screen, selectedPatient, globalPatient, searchParams, setSearchParams])
+  }, [searchParams, selectedPatient, setSelectedPatient])
 
   const handlePatientSelect = (patient: string | undefined) => {
     setSelectedPatient(patient)
-    setGlobalPatient(patient)
     const next = new URLSearchParams(searchParams)
     if (patient) next.set('patient', patient)
     else next.delete('patient')
     setSearchParams(next, { replace: true })
   }
 
-  const headerPatient = selectedPatient || globalPatient || ''
-
   const header = (
-    <PatientCareHeader selectedPatient={headerPatient} onPatientSelect={handlePatientSelect} patients={[]} />
+    <PatientCareHeader selectedPatient={selectedPatient || ''} onPatientSelect={handlePatientSelect} patients={[]} />
   )
 
   // ── Scales & Assessments ──────────────────────────────────────────────────────
@@ -206,6 +196,7 @@ export const PsychologistPage = () => {
             onAdd={() => guardClinicalCreate(() => setShowPsychNoteModal(true))}
             addButtonTitle="Add Psychologist Note"
             noHeightLimit
+            allowEditWithin24h
             viewStorageKey={DEFAULT_NOTES_VIEW_STORAGE_KEYS.psychologist}
           />
         </div>
@@ -475,6 +466,7 @@ export const PsychologistPage = () => {
           addButtonTitle="Add Psychologist Note"
           listingScreen="p-notes"
           fixedHeight
+          allowEditWithin24h
           viewStorageKey={DEFAULT_NOTES_VIEW_STORAGE_KEYS.psychologist}
         />
 

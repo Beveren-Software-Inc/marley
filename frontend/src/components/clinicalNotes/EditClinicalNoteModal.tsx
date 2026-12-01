@@ -102,10 +102,10 @@ export function EditClinicalNoteModal({
         note: noteText.trim(),
         posting_date: postingDate || undefined,
       })
-      toast.success('Therapy note updated')
+      toast.success(`${title.replace(/^Edit\s+/, '')} updated`)
       onSuccess()
     } catch (e) {
-      const message = e instanceof Error ? e.message : 'Failed to update therapy note'
+      const message = e instanceof Error ? e.message : `Failed to update ${title.replace(/^Edit\s+/, '').toLowerCase()}`
       setError(message)
       toast.error(message)
     } finally {
