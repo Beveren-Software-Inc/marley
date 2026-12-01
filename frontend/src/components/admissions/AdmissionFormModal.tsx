@@ -417,8 +417,8 @@ export const AdmissionFormModal = ({
   const inclusionSettings: PackageInclusionSettings = {
     include_lab_tests: savedInclusions?.labTests ? 1 : 0,
     include_observation: savedInclusions?.observation ? 1 : 0,
-    include_therapy_sessions: savedInclusions?.therapy ? 1 : 0,
-    include_consultations: savedInclusions?.consultations ? 1 : 0,
+    include_therapy_sessions: (quotationInclusions?.identity === servicesIdentity && quotationInclusions.exists || enhancedWorkflow) && savedInclusions?.therapy ? 1 : 0,
+    include_consultations: (quotationInclusions?.identity === servicesIdentity && quotationInclusions.exists || enhancedWorkflow) && savedInclusions?.consultations ? 1 : 0,
     ...(inclusionOverrides?.identity === servicesIdentity ? inclusionOverrides.settings : {}),
   }
   const changeInclusion = async (key: keyof PackageInclusionSettings, included: boolean) => {
@@ -1526,7 +1526,11 @@ export const AdmissionFormModal = ({
                       </div>
                     </div>
                   )}
-                  {(enhancedWorkflow || Object.values(inclusionSettings).some(Boolean)) && (
+                  {(enhancedWorkflow || (
+                    quotationInclusions?.identity === servicesIdentity
+                    && quotationInclusions.exists
+                    && Object.values(inclusionSettings).some(Boolean)
+                  )) && (
                     <PackageInclusionEditor
                       settings={inclusionSettings}
                       disabled={!enhancedWorkflow || savingInclusions || submitting || creatingSalesOrder || checkingQuotation || !quotationLookupReady

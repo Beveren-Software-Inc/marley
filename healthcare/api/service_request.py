@@ -2512,7 +2512,7 @@ def confirm_payment(service_request_name):
 		frappe.db.sql("select name from `tabService Request` where name=%s for update", (service_request_name,))
 	sr = frappe.get_doc("Service Request", service_request_name, for_update=is_lab)
 
-	if not is_lab and is_enhanced_workflow_enabled():
+	if not is_lab:
 		from healthcare.api.package_service_coverage import lock_service
 		lock_service(sr)
 

@@ -135,7 +135,12 @@ def _snapshot_matches(event, doc):
 
 def coverage_for(doc, template=None, category=None, item_code=None):
     from healthcare.api.inpatient_admission import is_enhanced_workflow_enabled
-    if not is_enhanced_workflow_enabled() or cint(doc.get("docstatus")) == 2 or (doc.get("transaction_status") or doc.get("status")) in INVALID:
+    enhanced_workflow = is_enhanced_workflow_enabled()
+    # Saved Therapy/Consultation benefits survive disabling the setting.
+    # Lab/Observation retain their existing setting-dependent behavior.
+    if not enhanced_workflow and category in ("lab", "observation"):
+        return None
+    if cint(doc.get("docstatus")) == 2 or (doc.get("transaction_status") or doc.get("status")) in INVALID:
         return None
     admission = admission_for(doc)
     if not admission:
@@ -145,7 +150,7 @@ def coverage_for(doc, template=None, category=None, item_code=None):
             "reference_name": doc.name, "subject": "Package coverage: " + admission.name}, fields=["content"], limit_page_length=0)
         for row in saved:
             event = _decode(row.content)
-            if event and _snapshot_matches(event, doc) and (not category or event.get("category") == category) and (not template or event.get("template") == template):
+            if event and (enhanced_workflow or event.get("category") in ("therapy", "consultation")) and _snapshot_matches(event, doc) and (not category or event.get("category") == category) and (not template or event.get("template") == template):
                 return {key: event.get(key) for key in ("admission", "quotation", "category", "template")}
     categories = []
     if category:
@@ -181,13 +186,13 @@ def coverage_for(doc, template=None, category=None, item_code=None):
             "subject": "Package coverage: " + admission.name}, fields=["content"], limit_page_length=0)
         for row in parent_rows:
             event = _decode(row.content)
-            if event and event.get("category") in categories:
+            if event and (enhanced_workflow or event.get("category") in ("therapy", "consultation")) and event.get("category") in categories:
                 return {key: event.get(key) for key in ("admission", "quotation", "category", "template")}
     quotation = applicable_quotation(admission)
     if not quotation:
         return None
     for kind in categories:
-        if cint(quotation.get(FLAGS[kind])):
+        if (enhanced_workflow or kind in ("therapy", "consultation")) and cint(quotation.get(FLAGS[kind])):
             return {"admission": admission.name, "quotation": quotation.name, "category": kind, "template": template}
     return None
 

@@ -150,6 +150,39 @@ class CoverageTest(unittest.TestCase):
         with patch.object(coverage, "admission_for", return_value=None):
             self.assertIsNone(coverage.coverage_for(self.doc, category="lab"))
 
+    def test_disabled_workflow_respects_saved_therapy_and_consultation_flags(self):
+        self.settings.is_enhanced_workflow_enabled = lambda: False
+        with (
+            patch.object(coverage, "admission_for", return_value=self.admission),
+            patch.object(coverage, "applicable_quotation", return_value=self.quote),
+        ):
+            for kind in ("therapy", "consultation"):
+                with self.subTest(category=kind):
+                    self.quote[coverage.FLAGS[kind]] = 1
+                    self.assertEqual(coverage.coverage_for(self.doc, category=kind)["quotation"], "CURRENT-Q")
+                    self.quote[coverage.FLAGS[kind]] = 0
+                    self.assertIsNone(coverage.coverage_for(self.doc, category=kind))
+            for kind in ("lab", "observation"):
+                self.assertIsNone(coverage.coverage_for(self.doc, category=kind))
+
+    def test_disabled_workflow_keeps_explicit_template_classification(self):
+        self.settings.is_enhanced_workflow_enabled = lambda: False
+        with (
+            patch.object(coverage, "admission_for", return_value=self.admission),
+            patch.object(coverage, "applicable_quotation", return_value=self.quote),
+        ):
+            for flag, kind in (("custom_therapy", "therapy"), ("custom_consultation", "consultation")):
+                self.get_doc.return_value = Record(**{flag: 1})
+                self.assertEqual(coverage.coverage_for(self.doc, template="T")["category"], kind)
+
+    def test_disabled_workflow_retains_saved_therapy_snapshot(self):
+        self.settings.is_enhanced_workflow_enabled = lambda: False
+        event = dict(event=coverage.EVENT, admission="ADM", quotation="PREVIOUS-Q", category="therapy", template="THERAPY")
+        self.get_all.return_value = [Record(content="<pre>" + html.escape(json.dumps(event)) + "</pre>")]
+        with patch.object(coverage, "admission_for", return_value=self.admission), patch.object(coverage, "applicable_quotation") as current:
+            self.assertEqual(coverage.coverage_for(self.doc, template="THERAPY")["quotation"], "PREVIOUS-Q")
+            current.assert_not_called()
+
     def test_applicable_quote_uses_change_history_not_last_modified(self):
         self.get_all.return_value = [self.quote]
         with patch.object(history, "active_change_quotation", return_value="CURRENT-Q"):
@@ -601,6 +634,16 @@ class BillingGuardTest(unittest.TestCase):
         self.cover.side_effect=None
         self.assertEqual(run(self.doc,42,"2026-11-20",setup),(0,True))
         self.assertEqual([r.amount for r in setup.services],[30,12])
+
+    def test_daily_saved_coverage_survives_disabled_workflow(self):
+        self.doc = Record(doctype="Patient Visit", name="VISIT", patient="PAT", inpatient_record="ADM")
+        setup = Record(services=[Record(session="THERAPY", amount=30)])
+        env = dict(self.env, _existing_visit_charge_sales_order=lambda *a: None,
+            _line_amount=lambda row: flt(row.get("amount")),
+            _setup_total_amount=lambda value: 30)
+        run = load_function("daily_patient_visit.py", "_covered_daily_amount", env)
+        with patch.object(sys.modules["healthcare.api.inpatient_admission"], "is_enhanced_workflow_enabled", return_value=False):
+            self.assertEqual(run(self.doc, 30, "2026-11-20", setup), (0, True))
 
     def test_daily_catch_up_skips_bill_but_retains_clinical_visit(self):
         self.doc=Record(doctype="Patient Visit",name="VISIT",patient="PAT",inpatient_record="ADM")

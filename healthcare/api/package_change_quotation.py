@@ -21,7 +21,15 @@ def _remaining_planned_days(admission, source, changes):
     else:
         row = _package_line_from_quotation(source) if source else None
         planned = cint(row.qty) if row else 0
-    remaining = planned - _days_already_billed(admission.name)
+    billed = _days_already_billed(admission.name)
+    if not end and start:
+        # An open-ended admission has no discharge-based quotation horizon.
+        # Estimate through today, retaining any longer existing plan. Keep one
+        # day available when fully billed; actual charging still uses elapsed
+        # unbilled days and can continue beyond this quotation's quantity.
+        elapsed = max((getdate(today()) - start).days + 1, 0)
+        planned = max(planned, elapsed, billed + 1)
+    remaining = planned - billed
     if remaining <= 0:
         frappe.throw(
             _(

@@ -797,7 +797,7 @@ def _soa_ip_service_category(row):
 	"""Classify after aggregation so existing quantities and frequencies stay intact."""
 	category = row.get("category")
 	if category in ("Services", "Other Services"):
-		return "Sessions" if row.get("item_code") in _soa_session_item_codes() else category
+		return "Sessions" if row.get("item_code") in _soa_session_item_codes() else ("Services" if category == "Other Services" else category)
 	return category
 
 
