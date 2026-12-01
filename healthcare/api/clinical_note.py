@@ -342,6 +342,35 @@ def _hide_duplicate_progress_notes_enabled() -> bool:
 	return bool(cint(frappe.db.get_single_value("Healthcare Settings", "hide_duplicate_notes")))
 
 
+VISIT_00_01_HISTORY_DOCTYPE = "VISIT_00_01_HISTORY"
+
+
+def _hide_visit_00_01_history_notes_enabled() -> bool:
+	"""Healthcare Settings → Hide Notes where Reference is VISIT_00_01_HISTORY."""
+	try:
+		meta = frappe.get_meta("Healthcare Settings")
+		if not meta.has_field("hide_notes_where_reference_is_visit_00_01_history"):
+			return False
+		return bool(
+			cint(
+				frappe.db.get_single_value(
+					"Healthcare Settings",
+					"hide_notes_where_reference_is_visit_00_01_history",
+				)
+			)
+		)
+	except Exception:
+		return False
+
+
+def _note_references_visit_00_01_history(note: dict) -> bool:
+	ref_dt = (
+		cstr(note.get("reference_doctype") or "")
+		or cstr(note.get("reference_doc") or "")
+	).strip()
+	return ref_dt == VISIT_00_01_HISTORY_DOCTYPE
+
+
 def _clinical_note_has_visit_reference(note: dict) -> bool:
 	return bool(
 		cstr(note.get("reference_document") or "").strip()
@@ -439,11 +468,13 @@ def _clinical_note_list_filters(kwargs: dict) -> tuple[list, list | None]:
 		include_unlinked_op_notes = True
 
 	elif reference_doctype == "Patient Visit":
-		# Patient-level OP: visit-linked notes OR notes with no care link.
+		# Patient-level OP: visit-linked notes, unlinked OP notes, or Oracle visit history.
 		or_filters = [
 			["reference_doctype", "=", "Patient Visit"],
 			["reference_document", "is", "not set"],
 		]
+		if not _hide_visit_00_01_history_notes_enabled():
+			or_filters.append(["reference_doctype", "=", VISIT_00_01_HISTORY_DOCTYPE])
 		filter_list.append(["inpatient_admission", "in", ["", None]])
 		include_unlinked_op_notes = True
 
@@ -562,6 +593,12 @@ def get_clinical_notes(**kwargs):
 		clinical_notes = [n for n in clinical_notes if _clinical_note_has_visit_reference(n)]
 		if not hide_dupes:
 			total_count = max(0, int(total_count or 0) - dropped)
+
+	if _hide_visit_00_01_history_notes_enabled():
+		dropped_history = sum(1 for n in clinical_notes if _note_references_visit_00_01_history(n))
+		clinical_notes = [n for n in clinical_notes if not _note_references_visit_00_01_history(n)]
+		if not hide_dupes:
+			total_count = max(0, int(total_count or 0) - dropped_history)
 
 	if hide_dupes:
 		from healthcare.api.op_clinical_timeline import _dedupe_progress_notes
