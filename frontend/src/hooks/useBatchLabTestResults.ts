@@ -132,7 +132,7 @@ export function useBatchLabTestResults(
       const existing = (labTest.lab_technician || '').trim()
       const orderingDoctor = (
         labTest.practitioner ||
-        (labTest as { assigned_healthcare_practioner?: string }).assigned_healthcare_practioner ||
+        labTest.assigned_healthcare_practioner ||
         ''
       ).trim()
       // Do not re-send ordering doctor stamped as Lab Technician — backend clears it too.

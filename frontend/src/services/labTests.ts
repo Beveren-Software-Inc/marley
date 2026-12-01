@@ -42,6 +42,9 @@ export interface LabTest {
   gender?: string
   practitioner?: string
   practitioner_name?: string
+  /** Assigned doctor from Service Request (typo fieldname matches DocType). */
+  assigned_healthcare_practioner?: string
+  assigned_practitioner_name?: string
   /** Legacy Oracle DOC_NUM (doctor id) — used as practitioner fallback when practitioner is missing */
   doc_no?: string
   lab_test_name?: string
