@@ -127,7 +127,6 @@ def _lab_test_fields() -> list[str]:
 		"fill_date",
 		"results_entered_datetime",
 		"lab_technician_name",
-		"employee_name",
 		"reviewed_by",
 		"doctor_reviewed_datetime",
 		"ap_id",
@@ -173,7 +172,7 @@ def _rows(date_from, date_to, cost_center=None):
 				"created_by": _short_name(row.get("cr_id") or row.get("owner")),
 				"created_date": _fmt_dt(row.get("cr_date") or row.get("creation")),
 				"entered_by": _short_name(
-					row.get("fill_id") or row.get("lab_technician_name") or row.get("employee_name")
+					row.get("fill_id") or row.get("lab_technician_name")
 				),
 				"entered_date": _fmt_dt(row.get("fill_date") or row.get("results_entered_datetime")),
 				"viewed_by": _short_name(row.get("ap_id") or row.get("reviewed_by")),

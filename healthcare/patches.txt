@@ -66,3 +66,4 @@ healthcare.patches.v16_0.ensure_quotation_package_pricing_fields
 
 healthcare.patches.v16_0.backfill_observation_package_coverage
 healthcare.patches.v16_0.move_sales_invoice_healthcare_fields_to_more_info
+healthcare.patches.v16_0.lab_test_history_use_lab_technician_name

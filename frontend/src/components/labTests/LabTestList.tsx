@@ -3401,11 +3401,13 @@ export const LabTestList = ({
         : [{ file_name: '', document_type: '', transaction_no: '', upload_remarks: '' }]
       setResultDocuments(docs)
       const existingTech = (doc.lab_technician || '').trim()
-      // Prefer signed-in lab tech when entering results (existing is often the ordering doctor).
+      const orderingDoctor = (doc.practitioner || doc.assigned_healthcare_practioner || '').trim()
+      // Prefer signed-in lab tech; skip ordering-doctor stamps (backend clears non-lab roles too).
+      const keepExisting = Boolean(existingTech) && existingTech !== orderingDoctor
       if (defaultLabTechnician?.name) {
         setLabTechnician(defaultLabTechnician.name)
         setLabTechnicianQuery(defaultLabTechnician.label || defaultLabTechnician.name)
-      } else if (existingTech) {
+      } else if (keepExisting) {
         setLabTechnician(existingTech)
         setLabTechnicianQuery((doc.lab_technician_name || '').trim() || existingTech)
       } else {

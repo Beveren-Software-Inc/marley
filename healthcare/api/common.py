@@ -799,31 +799,66 @@ def _practitioner_is_lab_technician(practitioner: str | None) -> bool:
 	return role in LAB_TECHNICIAN_MEDICAL_ROLES
 
 
+def _clear_lab_technician(doc) -> None:
+	"""Blank Lab Technician (+ display name) on a Lab Test doc."""
+	if not doc:
+		return
+	doc.lab_technician = None
+	if doc.meta.has_field("lab_technician_name"):
+		doc.lab_technician_name = None
+
+
+def clear_invalid_lab_technician(doc) -> bool:
+	"""Clear ``lab_technician`` when it is set to a non-lab medical role (e.g. ordering GP).
+
+	Returns True when a value was cleared. Does not assign a replacement.
+	"""
+	if not doc:
+		return False
+	existing = (getattr(doc, "lab_technician", None) or "").strip()
+	if not existing or _practitioner_is_lab_technician(existing):
+		return False
+	_clear_lab_technician(doc)
+	return True
+
+
 def apply_current_user_lab_technician_if_empty(doc, *, replace_invalid: bool = True) -> bool:
 	"""Stamp ``doc.lab_technician`` from the signed-in Lab Technician / Lab Technologist.
 
 	- Blank → fill from current user when they qualify.
 	- Existing value with a non-lab medical role (e.g. ordering GP) → replace when
-	  ``replace_invalid`` and current user qualifies (so result entry is not blocked).
+	  current user qualifies; otherwise clear the invalid stamp so result entry is
+	  not blocked (doctors/nurses may enter results without a lab-role stamp).
 	- Existing valid lab tech → leave alone.
 
 	Never assigns a non-lab practitioner.
 	"""
 	if not doc:
 		return False
+
+	existing = (getattr(doc, "lab_technician", None) or "").strip()
+	if existing and _practitioner_is_lab_technician(existing):
+		return False
+
 	opt = resolve_current_user_lab_technician()
+	if existing:
+		if not replace_invalid:
+			return False
+		if opt:
+			doc.lab_technician = opt["name"]
+			if doc.meta.has_field("lab_technician_name"):
+				doc.lab_technician_name = opt.get("label") or opt["name"]
+			return True
+		# Non-lab stamp (often requesting practitioner) and saver is not a lab tech —
+		# clear rather than keep a bad value that later throws on save/submit.
+		_clear_lab_technician(doc)
+		return True
+
 	if not opt:
 		return False
 
-	existing = (getattr(doc, "lab_technician", None) or "").strip()
-	if existing:
-		if _practitioner_is_lab_technician(existing):
-			return False
-		if not replace_invalid:
-			return False
-
 	doc.lab_technician = opt["name"]
-	if hasattr(doc, "lab_technician_name") and doc.meta.has_field("lab_technician_name"):
+	if doc.meta.has_field("lab_technician_name"):
 		doc.lab_technician_name = opt.get("label") or opt["name"]
 	return True
 

@@ -1127,7 +1127,7 @@ def get_patient_history_config():
 				{"label": "Test Template", "fieldname": "template", "fieldtype": "Link"},
 				{"label": "Requesting Practitioner", "fieldname": "practitioner", "fieldtype": "Link"},
 				{"label": "Test Name", "fieldname": "lab_test_name", "fieldtype": "Data"},
-				{"label": "Lab Technician Name", "fieldname": "employee_name", "fieldtype": "Data"},
+				{"label": "Lab Technician Name", "fieldname": "lab_technician_name", "fieldtype": "Data"},
 				{"label": "Sample ID", "fieldname": "sample", "fieldtype": "Link"},
 				{"label": "Normal Test Result", "fieldname": "normal_test_items", "fieldtype": "Table"},
 				{
