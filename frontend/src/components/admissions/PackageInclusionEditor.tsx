@@ -7,6 +7,7 @@ const icons = {
   include_observation: Eye,
   include_therapy_sessions: Activity,
   include_consultations: Stethoscope,
+  include_medical_supervision: Stethoscope,
 }
 
 export function PackageInclusionEditor({ settings, disabled, editable, onChange }: {

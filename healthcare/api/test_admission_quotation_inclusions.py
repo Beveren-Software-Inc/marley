@@ -165,6 +165,21 @@ class AdmissionQuotationInclusionsTest(unittest.TestCase):
         self.assertEqual(self.quotation.custom_include_consultations, 1)
         self.assertEqual(self.quotation.custom_additional_services[0].healthcare_service_template, "SERVICE-X")
 
+    def test_medical_supervision_defaults_overrides_and_workflow_gate(self):
+        self.package.include_medical_supervision = 1
+        self.create()
+        self.assertEqual(self.quotation.custom_include_medical_supervision, 1)
+        self.db.get_value.side_effect = None
+        self.db.get_value.return_value = "TEST-Q"
+        self.env["update_admission_quotation_other_services"](
+            "TEST-ADM", "TEST-PACKAGE", include_medical_supervision=0)
+        self.assertEqual(self.quotation.custom_include_medical_supervision, 0)
+        self.enabled = False
+        self.env["update_admission_quotation_other_services"](
+            "TEST-ADM", "TEST-PACKAGE", include_medical_supervision=1)
+        self.assertEqual(self.quotation.custom_include_medical_supervision, 0)
+        self.assertEqual(self.package.include_medical_supervision, 1)
+
     def test_legacy_creation_does_not_enable_inclusions(self):
         self.enabled = False
         self.package.include_therapy_sessions = self.package.include_consultations = 1

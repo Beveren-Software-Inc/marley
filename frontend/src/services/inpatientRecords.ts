@@ -644,6 +644,7 @@ export interface PackageInclusionSettings {
   include_observation: number
   include_therapy_sessions: number
   include_consultations: number
+  include_medical_supervision: number
 }
 
 export async function fetchAdmissionInclusionOptions(): Promise<Array<{ key: keyof PackageInclusionSettings; label: string }>> {
@@ -758,6 +759,7 @@ export async function checkAdmissionQuotation(
   include_observation?: number
   include_therapy_sessions?: number
   include_consultations?: number
+  include_medical_supervision?: number
 }> {
   const params = new URLSearchParams()
   params.append('admission_name', admissionName)

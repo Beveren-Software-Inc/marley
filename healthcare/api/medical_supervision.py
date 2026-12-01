@@ -31,6 +31,13 @@ def bill_medical_supervision_service_request(service_request_name, billing_date=
 	if not sr.template_dt or not sr.template_dn:
 		frappe.throw(_("Template is required on the Service Request"))
 
+	if sr.get("inpatient_record"):
+		from healthcare.api.medical_supervision_coverage import cover_day
+		covered = cover_day(sr.inpatient_record, sr.template_dn, billing_date, flt(sr.grand_total) or flt(sr.cost))
+		if covered:
+			sr.db_set("status", "active-Request Status")
+			return None
+
 	template_doc = frappe.get_doc(sr.template_dt, sr.template_dn)
 	item_code = getattr(template_doc, "item_code", None) or getattr(template_doc, "item", None)
 	if not item_code:
@@ -162,6 +169,7 @@ def bill_medical_supervision_days(
 	billing_date=None,
 	from_date=None,
 	to_date=None,
+	_coverage_checked=False,
 ) -> dict:
 	"""Create **one** Sales Order covering ``days`` of IP Medical Supervision at the daily rate.
 
@@ -194,6 +202,16 @@ def bill_medical_supervision_days(
 		frappe.throw(
 			_("Healthcare Service Template {0} has no Item Code for billing").format(template)
 		)
+
+	if not _coverage_checked:
+		from healthcare.api.medical_supervision_coverage import has_inclusion, process_window
+		if has_inclusion(admission_name):
+			end = getdate(to_date or billing_date or today())
+			start = getdate(from_date) if from_date else getdate(add_days(end, 1 - days))
+			if (end - start).days + 1 != days:
+				frappe.throw(_("Medical Supervision quantity must match its date range."))
+			return process_window(admission_name, template, start, end,
+				flt(rate) if rate is not None else _get_medical_supervision_ip_rate(template))
 
 	per_day = flt(rate) if rate is not None else _get_medical_supervision_ip_rate(template)
 	if per_day <= 0:
@@ -532,6 +550,19 @@ def preview_medical_supervision_catch_up(
 	if to_d < from_d:
 		from_d, to_d = to_d, from_d
 
+	from healthcare.api.medical_supervision_coverage import has_inclusion, plan
+	if has_inclusion(admission):
+		to_d = min(to_d, getdate(today()))
+		window = plan(admission, template, from_d, to_d)
+		return {"applicable": True, "template": template,
+			"days_to_charge": len(window["chargeable"]) + len(window["covered"]),
+			"days_already_billed": len(window["billed"]),
+			"days_elapsed": max((to_d - from_d).days + 1, 0),
+			"amount_per_day": rate, "amount": flt(rate) * len(window["chargeable"]),
+			"days_covered": len(window["covered"]),
+			"covered_amount": flt(rate) * len(window["covered"]),
+			"from_date": str(from_d), "to_date": str(to_d), "charge_from_date": str(from_d)}
+
 	days_elapsed = (to_d - from_d).days + 1
 	already = cint(_ms_qty_already_billed(admission, template))
 	days_to_charge = max(days_elapsed - already, 0)
@@ -597,6 +628,13 @@ def catch_up_medical_supervision_charges(
 	preview = preview_medical_supervision_catch_up(
 		admission, from_date=from_date, to_date=to_date, template=template, amount=rate
 	)
+	from healthcare.api.medical_supervision_coverage import has_inclusion, process_window
+	if has_inclusion(admission):
+		result = process_window(admission, template, preview["from_date"], preview["to_date"], rate)
+		if commit:
+			frappe.db.commit()
+		return result
+
 	days_to_charge = cint(preview.get("days_to_charge") or 0)
 	already = cint(preview.get("days_already_billed") or 0)
 
@@ -710,6 +748,10 @@ def process_daily_medical_supervision(billing_date=None):
 		template = row.template_dn
 		if not template:
 			skipped.append({"service_request": row.name, "reason": "no_template"})
+			continue
+		from healthcare.api.medical_supervision_coverage import day_records
+		if billing_date in day_records(admission, template):
+			skipped.append({"service_request": row.name, "reason": "already_package_covered"})
 			continue
 		existing = _existing_ms_charge_for_date(admission, template, billing_date)
 		if existing:
