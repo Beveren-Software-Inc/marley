@@ -158,6 +158,8 @@ class PackageQuotationCopyTest(unittest.TestCase):
             patch.object(
                 copies, "_already_billed_items", return_value={"ASSESSMENT": 1}
             ),
+            # These tests use in-memory documents, never create schema fields.
+            patch.object(pricing, "ensure_quotation_pricing_fields"),
             patch.object(pricing, "preserve_room_rate_precision"),
             patch.dict(sys.modules, {"healthcare.api.inpatient_admission": stub}),
         ]
@@ -299,6 +301,8 @@ class PackageQuotationCopyTest(unittest.TestCase):
         new_doc.assert_called_once_with("Quotation")
 
     def test_second_change_does_not_subtract_billed_days_twice(self):
+        # Stay within the saved seven-day estimate for this arithmetic check.
+        self.enterContext(patch.object(copies, "today", return_value="2026-11-05"))
         self.admission.expected_discharge = None
         self.source.get("items")[0].qty = 5
         self.source.custom_package = "Double"
@@ -309,6 +313,58 @@ class PackageQuotationCopyTest(unittest.TestCase):
         )
         self.assertEqual(result["quotation_days"], 3)
         self.assertEqual(self.copy.get("items")[0].amount, 287)
+
+    def test_first_package_without_discharge_or_quote_creates_elapsed_day_draft(self):
+        self.admission.expected_discharge = None
+        self.billed_days = 0
+        fresh = Doc(items=[])
+        with (
+            patch.object(copies, "_select_change_quotation", return_value=None),
+            patch.object(frappe, "new_doc", return_value=fresh),
+        ):
+            result = copies.create_package_change_quotation(
+                self.admission, None, "Triple", "Weekly", 970 / 7
+            )
+        self.assertEqual(result["quotation_days"], 24)
+        self.assertEqual(fresh.docstatus, 0)
+        self.assertTrue(fresh.inserted)
+        self.assertEqual(fresh.custom_inpatient_admission, self.admission.name)
+        self.assertEqual(fresh.custom_package, "Triple")
+        self.assertEqual(fresh.custom_package_daily_rate, 970 / 7)
+        self.assertEqual(fresh["items"][0].qty, 24)
+        self.assertEqual(fresh["items"][0].amount, 3325.71)
+        self.assertIsNone(self.admission.expected_discharge)
+
+    def test_open_ended_change_counts_only_elapsed_unbilled_days(self):
+        self.admission.expected_discharge = None
+        self.billed_days = 20
+        self.changes = [{"planned_days": 7}]
+        result = copies.create_package_change_quotation(
+            self.admission, "Triple", "Double", "Monthly", 3110 / 30
+        )
+        self.assertEqual(result["planned_days"], 24)
+        self.assertEqual(result["quotation_days"], 4)
+        self.assertEqual(self.source.as_dict(), self.original)
+
+    def test_open_ended_fully_billed_stay_can_still_change_package(self):
+        self.admission.expected_discharge = None
+        self.billed_days = 24
+        result = copies.create_package_change_quotation(
+            self.admission, "Triple", "Double", "Daily", 110
+        )
+        self.assertEqual(result["quotation_days"], 1)
+        self.assertEqual(result["planned_days"], 25)
+        self.assertIsNone(self.admission.expected_discharge)
+        self.assertEqual(self.source.as_dict(), self.original)
+
+    def test_open_ended_change_keeps_longer_existing_estimate(self):
+        self.admission.expected_discharge = None
+        self.billed_days = 2
+        self.changes = [{"planned_days": 30}]
+        self.assertEqual(
+            copies._remaining_planned_days(self.admission, self.source, self.changes),
+            (30, 28),
+        )
 
     def test_exhausted_plan_rejected_without_creating_quote(self):
         self.billed_days = 7

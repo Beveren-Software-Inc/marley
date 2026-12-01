@@ -4768,14 +4768,16 @@ def update_admission_quotation_other_services(admission_name, package_name, othe
     if other_services is not None:
         services = _parse_admission_other_services(other_services, package=package)
         _set_quotation_additional_services(quotation, services)
-    if include_lab_tests is not None:
-        quotation.custom_include_lab_tests = 1 if cint(include_lab_tests) else 0
-    if include_observation is not None:
-        quotation.custom_include_observation = 1 if cint(include_observation) else 0
-    if include_therapy_sessions is not None:
-        quotation.custom_include_therapy_sessions = 1 if cint(include_therapy_sessions) else 0
-    if include_consultations is not None:
-        quotation.custom_include_consultations = 1 if cint(include_consultations) else 0
+    # Disabling Enhanced Workflow must not add or erase saved patient benefits.
+    if is_enhanced_workflow_enabled():
+        if include_lab_tests is not None:
+            quotation.custom_include_lab_tests = 1 if cint(include_lab_tests) else 0
+        if include_observation is not None:
+            quotation.custom_include_observation = 1 if cint(include_observation) else 0
+        if include_therapy_sessions is not None:
+            quotation.custom_include_therapy_sessions = 1 if cint(include_therapy_sessions) else 0
+        if include_consultations is not None:
+            quotation.custom_include_consultations = 1 if cint(include_consultations) else 0
     quotation.save()
 
     return {

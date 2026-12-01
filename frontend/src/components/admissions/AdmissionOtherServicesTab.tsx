@@ -2,6 +2,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
   checkAdmissionQuotation,
+  fetchAdmissionBillingSettings,
   updateAdmissionQuotationOtherServices,
   fetchAdmissionPackageDetails,
   type AdmissionPackageDetailsResponse,
@@ -47,6 +48,14 @@ export const AdmissionOtherServicesTab = ({
   const [packageData, setPackageData] =
     useState<AdmissionPackageDetailsResponse | null>(null)
   const [submitted, setSubmitted] = useState(false)
+  const [enhancedWorkflow, setEnhancedWorkflow] = useState(false)
+  useEffect(() => {
+    let cancelled = false
+    fetchAdmissionBillingSettings().then((settings) => {
+      if (!cancelled) setEnhancedWorkflow(settings.enable_enhanced_workflow)
+    }).catch(() => { /* Keep inclusion editing disabled if settings are unavailable. */ })
+    return () => { cancelled = true }
+  }, [])
   const [quotationSettings, setQuotationSettings] = useState({ include_lab_tests: 0, include_observation: 0, include_therapy_sessions: 0, include_consultations: 0 })
   const [savedSettings, setSavedSettings] = useState({ include_lab_tests: 0, include_observation: 0, include_therapy_sessions: 0, include_consultations: 0 })
   const settingsIdentityRef = useRef<string | null>(null)
@@ -353,7 +362,7 @@ export const AdmissionOtherServicesTab = ({
         </p>
       )}
 
-      {requireExistingQuotation && (
+      {requireExistingQuotation && enhancedWorkflow && (
         <div className="flex flex-wrap gap-4 text-sm text-slate-700">
           <label className="inline-flex items-center gap-2">
             <input type="checkbox" disabled={!selectionReady || submitted || updating}
@@ -369,20 +378,20 @@ export const AdmissionOtherServicesTab = ({
               className="h-4 w-4 rounded border-slate-300" />
             Include Observation
           </label>
-          <label className="inline-flex items-center gap-2">
+          {enhancedWorkflow && <label className="inline-flex items-center gap-2">
             <input type="checkbox" disabled={!selectionReady || submitted || updating}
               checked={quotationSettings.include_therapy_sessions === 1}
               onChange={(event) => setQuotationSettings((current) => ({ ...current, include_therapy_sessions: event.target.checked ? 1 : 0 }))}
               className="h-4 w-4 rounded border-slate-300" />
             Include Therapy Sessions
-          </label>
-          <label className="inline-flex items-center gap-2">
+          </label>}
+          {enhancedWorkflow && <label className="inline-flex items-center gap-2">
             <input type="checkbox" disabled={!selectionReady || submitted || updating}
               checked={quotationSettings.include_consultations === 1}
               onChange={(event) => setQuotationSettings((current) => ({ ...current, include_consultations: event.target.checked ? 1 : 0 }))}
               className="h-4 w-4 rounded border-slate-300" />
             Include Consultations
-          </label>
+          </label>}
         </div>
       )}
       {requireExistingQuotation && quotationName && !loading && !error && (savedSettings.include_therapy_sessions === 1 || savedSettings.include_consultations === 1) && (
