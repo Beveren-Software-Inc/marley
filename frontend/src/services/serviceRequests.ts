@@ -472,12 +472,18 @@ export interface MultiLabRequestPricing {
 export async function getMultiLabRequestPricing(
   items: LabRequestItem[],
   patient: string,
-  patientCareType?: 'OP' | 'IP'
+  patientCareType?: 'OP' | 'IP',
+  costCenter?: string,
+  patientVisit?: string,
+  inpatientRecord?: string,
 ): Promise<MultiLabRequestPricing> {
   const params = new URLSearchParams()
   params.append('items', JSON.stringify(items))
   params.append('patient', patient)
   if (patientCareType) params.append('patient_care_type', patientCareType)
+  if (costCenter) params.append('cost_center', costCenter)
+  if (patientVisit) params.append('patient_visit', patientVisit)
+  if (inpatientRecord) params.append('inpatient_record', inpatientRecord)
   const response = await fetch(
     `/api/method/healthcare.api.service_request.get_multi_lab_request_pricing?${params.toString()}`
   )

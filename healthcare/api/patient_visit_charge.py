@@ -11,7 +11,7 @@ from frappe.utils import cint, flt, nowdate
 from healthcare.api.patient_file_no_charge import _ensure_patient_customer
 from healthcare.api.sales_order_cost_center import apply_cost_center_to_sales_order
 from healthcare.healthcare.doctype.healthcare_service_template.healthcare_service_template import (
-	get_healthcare_service_template_rate,
+	get_healthcare_service_charge_base,
 )
 
 
@@ -47,7 +47,11 @@ def _template_to_config(
 
 	tpl = frappe.get_doc("Healthcare Service Template", template_name)
 	item_code = (tpl.item_code or "").strip()
-	base_rate = get_healthcare_service_template_rate(template_doc=tpl, patient_care_type=patient_care_type)
+	base_rate, skip_mult = get_healthcare_service_charge_base(
+		template_doc=tpl,
+		patient_care_type=patient_care_type,
+		patient=patient,
+	)
 	charged = resolve_charge(
 		patient=patient,
 		base_rate=base_rate,
@@ -55,6 +59,7 @@ def _template_to_config(
 		template_dt="Healthcare Service Template",
 		template_dn=template_name,
 		service_type="OP",
+		multiplier=1.0 if skip_mult else None,
 	)
 	parts = charge_list_and_discount(charged)
 	item_name = frappe.db.get_value("Item", item_code, "item_name") if item_code else None

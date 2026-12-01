@@ -2336,6 +2336,42 @@ def _build_op_soa(
 		**pay_block,
 	}
 
+def _lab_template_sort_key(row):
+    name = row.get("name") or ""
+    parts = []
+    for part in re.split(r"(\d+)", name):
+        if not part:
+            continue
+        parts.append((1, int(part)) if part.isdigit() else (0, part.lower()))
+    return (tuple(parts), (row.get("lab_test_name") or "").lower())
+
+
+def _sort_lab_tests_by_group(lab_tests):
+    """Group template, then its children, then ungrouped tests."""
+    groups = [row for row in lab_tests if cint(row.get("is_group"))]
+    groups.sort(key=_lab_template_sort_key)
+    group_names = {row.name for row in groups}
+    children_by_group = {}
+    ungrouped = []
+    for row in lab_tests:
+        if cint(row.get("is_group")):
+            continue
+        parent = (row.get("lab_group") or "").strip()
+        if parent and parent in group_names:
+            children_by_group.setdefault(parent, []).append(row)
+        else:
+            ungrouped.append(row)
+    ordered = []
+    for group in groups:
+        ordered.append(group)
+        children = children_by_group.get(group.name) or []
+        children.sort(key=_lab_template_sort_key)
+        ordered.extend(children)
+    ungrouped.sort(key=_lab_template_sort_key)
+    ordered.extend(ungrouped)
+    return ordered
+
+
 @frappe.whitelist()
 def get_price_report(report_type="lab"):
     """Return pricing data for the selected report type."""
@@ -2351,12 +2387,31 @@ def get_price_report(report_type="lab"):
                 "op_rate",
                 "price",
                 "item",
+                "is_group",
+                "lab_group",
             ],
-            order_by="lab_test_name asc",
+            order_by="name asc",
             limit_page_length=0,
         )
+        branch_by_parent = {}
+        if frappe.db.exists("DocType", "Lab Test Branch Rate"):
+            for row in frappe.get_all(
+                "Lab Test Branch Rate",
+                fields=["name", "parent", "branch", "op_rate", "ip_rate"],
+                limit_page_length=0,
+            ):
+                branch_by_parent.setdefault(row.parent, []).append(
+                    {
+                        "name": row.name,
+                        "branch": row.branch,
+                        "op_rate": row.op_rate,
+                        "ip_rate": row.ip_rate,
+                    }
+                )
+        for template in lab_tests:
+            template["branch_rates"] = branch_by_parent.get(template.name) or []
 
-        return {"lab_tests": lab_tests}
+        return {"lab_tests": _sort_lab_tests_by_group(lab_tests)}
 
     elif report_type == "services":
         services = frappe.get_all(
@@ -2368,10 +2423,31 @@ def get_price_report(report_type="lab"):
                 "rate",
                 "op_rate",
                 "item_code",
+                "cost_center",
+                "department",
             ],
             order_by="service_name asc",
             limit_page_length=0,
         )
+        category_by_parent = {}
+        for row in frappe.get_all(
+            "Service Pricing",
+            filters={"parenttype": "Healthcare Service Template"},
+            fields=["name", "parent", "patient_category", "price"],
+            order_by="idx asc",
+            limit_page_length=0,
+        ):
+            if not row.patient_category:
+                continue
+            category_by_parent.setdefault(row.parent, []).append(
+                {
+                    "name": row.name,
+                    "patient_category": row.patient_category,
+                    "price": row.price,
+                }
+            )
+        for template in services:
+            template["category_rates"] = category_by_parent.get(template.name) or []
 
         return {"services": services}
 
@@ -2453,7 +2529,9 @@ def get_price_report(report_type="lab"):
         frappe.throw("Invalid report type.")
 
 @frappe.whitelist()
-def update_price_report_rate(doctype, name, fieldname, value):
+def update_price_report_rate(
+    doctype, name, fieldname, value, patient_category=None, branch=None
+):
     """Update only an allowed price field from the Price Report."""
 
     allowed_fields = {
@@ -2461,10 +2539,13 @@ def update_price_report_rate(doctype, name, fieldname, value):
             "lab_test_rate",
             "op_rate",
             "price",
+            "branch_op_rate",
+            "branch_ip_rate",
         ],
         "Healthcare Service Template": [
             "rate",
             "op_rate",
+            "category_price",
         ],
         "Inpatient Package": [
             "package_rate",
@@ -2475,6 +2556,9 @@ def update_price_report_rate(doctype, name, fieldname, value):
         ],
 		"Insurance Item Detail": [
 			"price",
+			"outpatient_discount",
+			"inpatient_discount",
+			"discount_apply",
 		],
     }
 
@@ -2484,8 +2568,67 @@ def update_price_report_rate(doctype, name, fieldname, value):
     if fieldname not in allowed_fields[doctype]:
         frappe.throw("This field cannot be updated.")
 
+    if doctype == "Healthcare Service Template" and fieldname == "category_price":
+        category = (patient_category or "").strip()
+        if not category:
+            frappe.throw(_("Patient category is required."))
+        if not frappe.db.exists("Healthcare Service Template", name):
+            frappe.throw(_("Healthcare Service Template not found."))
+        template = frappe.get_doc("Healthcare Service Template", name)
+        template.check_permission("write")
+        existing = None
+        for row in template.get("pricing") or []:
+            if (row.patient_category or "").strip() == category:
+                existing = row
+                break
+        if existing:
+            existing.price = flt(value)
+        else:
+            template.append(
+                "pricing",
+                {"patient_category": category, "price": flt(value), "multiplier": 0},
+            )
+        template.flags.ignore_permissions = True
+        template.flags.skip_item_sync = True
+        template.save(ignore_permissions=True)
+        return {"success": True}
+
+    if doctype == "Lab Test Template" and fieldname in ("branch_op_rate", "branch_ip_rate"):
+        cost_center = (branch or "").strip()
+        if not cost_center:
+            frappe.throw(_("Branch is required."))
+        if not frappe.db.exists("Lab Test Template", name):
+            frappe.throw(_("Lab Test Template not found."))
+        if not frappe.db.exists("DocType", "Lab Test Branch Rate"):
+            frappe.throw(_("Branch rates are not installed."))
+        template = frappe.get_doc("Lab Test Template", name)
+        template.check_permission("write")
+        existing = None
+        for row in template.get("branch_rates") or []:
+            if (row.branch or "").strip() == cost_center:
+                existing = row
+                break
+        rate_field = "op_rate" if fieldname == "branch_op_rate" else "ip_rate"
+        if existing:
+            existing.set(rate_field, flt(value))
+        else:
+            template.append(
+                "branch_rates",
+                {
+                    "branch": cost_center,
+                    "op_rate": flt(value) if rate_field == "op_rate" else 0,
+                    "ip_rate": flt(value) if rate_field == "ip_rate" else 0,
+                },
+            )
+        template.flags.ignore_permissions = True
+        template.save(ignore_permissions=True)
+        return {"success": True}
+
     doc = frappe.get_doc(doctype, name)
     doc.check_permission("write")
+
+    if fieldname == "discount_apply":
+        value = 1 if cint(value) else 0
 
     doc.db_set(fieldname, value, update_modified=True)
 

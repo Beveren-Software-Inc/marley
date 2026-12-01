@@ -57,6 +57,8 @@
   "block_new_patient_visit_if_open_exist",
   "close_all_cost_before_patient_transfer",
   "apply_multiplier_on_insurance",
+  "apply_multiplier_on_lab_test",
+  "apply_multiplier_on_healthcare_service",
   "allow_doctors_to_create_patient_visit",
   "validate_dose_per_day_on_given_medicine",
   "validate_dose_per_session_on_given_medicine",
@@ -813,6 +815,20 @@
    "fieldname": "apply_multiplier_on_insurance",
    "fieldtype": "Check",
    "label": "Apply Multiplier on Insurance"
+  },
+  {
+   "default": "1",
+   "description": "When checked, Healthcare Settings patient-category multipliers apply to lab test charges. When unchecked, lab tests use the branch or template OP/IP rate only.",
+   "fieldname": "apply_multiplier_on_lab_test",
+   "fieldtype": "Check",
+   "label": "Apply Multiplier on Lab Test"
+  },
+  {
+   "default": "1",
+   "description": "When checked, Healthcare Settings patient-category multipliers apply to healthcare service charges. When unchecked, services use the template rate only.",
+   "fieldname": "apply_multiplier_on_healthcare_service",
+   "fieldtype": "Check",
+   "label": "Apply Multiplier on Healthcare Service"
   },
   {
    "default": "0",

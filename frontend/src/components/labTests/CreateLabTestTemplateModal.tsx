@@ -12,8 +12,15 @@ import {
   fetchNextLabTestCode,
   fetchUoms,
   fetchServiceRequestTemplates,
+  fetchBranchOptions,
   type LinkFieldOption,
 } from '../../services/common'
+
+interface BranchRateRow {
+  branch: string
+  op_rate: string
+  ip_rate: string
+}
 
 interface MultipleResultRow {
   test_unit: string
@@ -366,6 +373,20 @@ export function CreateLabTestTemplateModal({
 
   const [ipRate, setIpRate] = useState('')
   const [opRate, setOpRate] = useState('')
+  const [branchRates, setBranchRates] = useState<BranchRateRow[]>([])
+  const [branchOptions, setBranchOptions] = useState<LinkFieldOption[]>([])
+
+  useEffect(() => {
+    let cancelled = false
+    fetchBranchOptions()
+      .then((opts) => {
+        if (!cancelled) setBranchOptions(opts)
+      })
+      .catch(() => {})
+    return () => {
+      cancelled = true
+    }
+  }, [])
 
   const [multipleRows, setMultipleRows] = useState<MultipleResultRow[]>([emptyMultipleRow()])
   const [showCreateUom, setShowCreateUom] = useState(false)
@@ -402,6 +423,14 @@ export function CreateLabTestTemplateModal({
         )
         setIpRate(doc.lab_test_rate != null && doc.lab_test_rate !== '' ? String(doc.lab_test_rate) : '')
         setOpRate(doc.op_rate != null && doc.op_rate !== '' ? String(doc.op_rate) : '')
+        const rates = (doc.branch_rates as Array<Record<string, unknown>>) || []
+        setBranchRates(
+          rates.map((r) => ({
+            branch: String(r.branch || ''),
+            op_rate: r.op_rate != null && r.op_rate !== '' ? String(r.op_rate) : '',
+            ip_rate: r.ip_rate != null && r.ip_rate !== '' ? String(r.ip_rate) : '',
+          })),
+        )
         const rows = (doc.multiple_result_type as Array<Record<string, unknown>>) || []
         setMultipleRows(
           rows.length
@@ -521,6 +550,13 @@ export function CreateLabTestTemplateModal({
       female_max_range: femaleMaxRange.trim() || null,
       lab_test_rate: ipRate.trim() === '' ? null : parseFloat(ipRate),
       op_rate: opRate.trim() === '' ? null : parseFloat(opRate),
+      branch_rates: branchRates
+        .filter((r) => r.branch.trim())
+        .map((r) => ({
+          branch: r.branch.trim(),
+          op_rate: r.op_rate.trim() === '' ? 0 : parseFloat(r.op_rate),
+          ip_rate: r.ip_rate.trim() === '' ? 0 : parseFloat(r.ip_rate),
+        })),
       // Keep a sensible default; Result Format UI was removed.
       lab_test_template_type: isGroup ? 'Grouped' : 'Single',
     }
@@ -751,6 +787,74 @@ export function CreateLabTestTemplateModal({
                         className="w-full rounded border border-slate-300 px-2.5 py-1.5 text-sm focus:outline-none focus:ring-2 focus:ring-primary"
                       />
                     </div>
+                  </div>
+                  <div className="space-y-2">
+                    <div className="flex items-center justify-between">
+                      <FieldLabel>Branch rates</FieldLabel>
+                      <button
+                        type="button"
+                        onClick={() => setBranchRates((prev) => [...prev, { branch: '', op_rate: '', ip_rate: '' }])}
+                        className="inline-flex items-center gap-1 text-xs font-medium text-primary hover:underline"
+                      >
+                        <Plus className="h-3.5 w-3.5" />
+                        Add branch
+                      </button>
+                    </div>
+                    <p className="text-[11px] text-slate-500">
+                      Used when that branch is selected. Other branches keep the IP and OP rates above.
+                    </p>
+                    {branchRates.map((row, idx) => (
+                      <div key={idx} className="grid grid-cols-1 gap-2 sm:grid-cols-[1fr_7rem_7rem_auto]">
+                        <select
+                          value={row.branch}
+                          onChange={(e) =>
+                            setBranchRates((prev) =>
+                              prev.map((r, i) => (i === idx ? { ...r, branch: e.target.value } : r)),
+                            )
+                          }
+                          className="w-full rounded border border-slate-300 px-2 py-1.5 text-sm"
+                        >
+                          <option value="">Select branch</option>
+                          {branchOptions.map((b) => (
+                            <option key={b.name} value={b.name}>
+                              {b.label || b.name}
+                            </option>
+                          ))}
+                        </select>
+                        <input
+                          type="number"
+                          step="any"
+                          value={row.op_rate}
+                          placeholder="OP"
+                          onChange={(e) =>
+                            setBranchRates((prev) =>
+                              prev.map((r, i) => (i === idx ? { ...r, op_rate: e.target.value } : r)),
+                            )
+                          }
+                          className="w-full rounded border border-slate-300 px-2 py-1.5 text-sm"
+                        />
+                        <input
+                          type="number"
+                          step="any"
+                          value={row.ip_rate}
+                          placeholder="IP"
+                          onChange={(e) =>
+                            setBranchRates((prev) =>
+                              prev.map((r, i) => (i === idx ? { ...r, ip_rate: e.target.value } : r)),
+                            )
+                          }
+                          className="w-full rounded border border-slate-300 px-2 py-1.5 text-sm"
+                        />
+                        <button
+                          type="button"
+                          onClick={() => setBranchRates((prev) => prev.filter((_, i) => i !== idx))}
+                          className="rounded border border-slate-200 p-1.5 text-slate-500 hover:bg-slate-50"
+                          aria-label="Remove branch rate"
+                        >
+                          <Trash2 className="h-4 w-4" />
+                        </button>
+                      </div>
+                    ))}
                   </div>
                 </section>
 

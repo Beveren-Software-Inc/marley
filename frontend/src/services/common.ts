@@ -2071,6 +2071,7 @@ export interface LabTestTemplateListRow {
   lab_test_uom:string
   lab_test_rate: number
   op_rate?: number
+  branch_rates?: Array<{ branch?: string; op_rate?: number; ip_rate?: number }>
   outpatient_rate?: number
   inpatient_rate?: number
   result_type?: string

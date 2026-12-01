@@ -188,7 +188,9 @@ export const LabTestTemplateList = ({ refreshKey = 0, onEditClick, selectedPatie
                 <th className="px-3 py-2 font-semibold text-slate-600 text-xs">Unit</th>
                 <th className="px-3 py-2 font-semibold text-slate-600 text-xs">G-Min</th>
                 <th className="px-3 py-2 font-semibold text-slate-600 text-xs">G-Max</th>
-                <th className="px-3 py-2 font-semibold text-slate-600 text-xs">Rate</th>
+                <th className="px-3 py-2 font-semibold text-slate-600 text-xs">OP Rate</th>
+                <th className="px-3 py-2 font-semibold text-slate-600 text-xs">IP Rate</th>
+                <th className="px-3 py-2 font-semibold text-slate-600 text-xs">Branch Rates</th>
                 <th className="px-3 py-2 font-semibold text-slate-600 text-xs">Group</th>
                 <th className="px-2 py-2 w-8">Actions</th>
               </tr>
@@ -196,7 +198,7 @@ export const LabTestTemplateList = ({ refreshKey = 0, onEditClick, selectedPatie
             <tbody>
               {rows.length === 0 && (
                 <tr>
-                  <td colSpan={15} className="text-center text-slate-400 py-6">
+                  <td colSpan={17} className="text-center text-slate-400 py-6">
                     {searchQuery
                       ? 'No templates match your search'
                       : statusFilter === 'Inactive'
@@ -229,7 +231,19 @@ export const LabTestTemplateList = ({ refreshKey = 0, onEditClick, selectedPatie
                   <td className="px-3 py-2 text-slate-600">{row.lab_test_uom || '—'}</td>
                   <td className="px-3 py-2 text-slate-600">{row.min_range || '—'}</td>
                   <td className="px-3 py-2 text-slate-600">{row.max_range || '—'}</td>
-                  <td className="px-3 py-2 text-slate-600">{row.lab_test_rate || '—'}</td>
+                  <td className="px-3 py-2 text-slate-600">{row.op_rate || row.outpatient_rate || '—'}</td>
+                  <td className="px-3 py-2 text-slate-600">{row.lab_test_rate || row.inpatient_rate || '—'}</td>
+                  <td className="px-3 py-2 text-slate-600">
+                    {(row.branch_rates || []).length === 0 ? (
+                      '—'
+                    ) : (
+                      <span title={(row.branch_rates || []).map((b) => `${b.branch}: OP ${b.op_rate ?? 0} / IP ${b.ip_rate ?? 0}`).join('\n')}>
+                        {(row.branch_rates || [])
+                          .map((b) => `${(b.branch || '').replace(' W.L.L - SPH', '')} OP ${b.op_rate ?? 0}`)
+                          .join(', ')}
+                      </span>
+                    )}
+                  </td>
 
                   <td className="px-3 py-2">
                     {row.is_group ? (

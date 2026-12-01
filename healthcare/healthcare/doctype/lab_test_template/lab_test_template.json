@@ -33,7 +33,7 @@
   "is_billable",
   "lab_test_rate",
   "op_rate",
-  "pricing",
+  "branch_rates",
   "price",
   "price_included_in_group",
   "inventory_section",
@@ -105,8 +105,6 @@
   "staff_role",
   "column_break_34",
   "change_in_item",
-  "service_pricing_section",
-  "service_pricing",
   "enable_external_lab_print"
  ],
  "fields": [
@@ -482,21 +480,11 @@
    "label": "Is Group"
   },
   {
-   "fieldname": "pricing",
+   "description": "When the selected branch is listed here, lab charges use this row's OP or IP rate. Branches not listed use the template OP Rate and IP Rate above.",
+   "fieldname": "branch_rates",
    "fieldtype": "Table",
-   "label": "Pricing",
-   "options": "Service Pricing"
-  },
-  {
-   "fieldname": "service_pricing_section",
-   "fieldtype": "Section Break",
-   "label": "Service Pricing"
-  },
-  {
-   "fieldname": "service_pricing",
-   "fieldtype": "Table",
-   "label": "Service Pricing",
-   "options": "Service Pricing"
+   "label": "Branch Rates",
+   "options": "Lab Test Branch Rate"
   },
   {
    "default": "0",

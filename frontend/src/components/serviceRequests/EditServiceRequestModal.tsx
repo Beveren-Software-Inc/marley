@@ -35,6 +35,7 @@ import {
   type LabLineDiscount,
 } from '../../utils/labTestDiscounts'
 import { toast } from '../../hooks/useToast'
+import { useCareContext } from '../../providers/CareContextProvider'
 import { ChevronDown, Trash2, X } from 'lucide-react'
 import { DateFilterInput } from '../ui/DateFilterInput'
 
@@ -112,6 +113,8 @@ export const EditServiceRequestModal = ({
   onClose,
   onSuccess
 }: EditServiceRequestModalProps) => {
+  const { userCostCenter } = useCareContext()
+  const [requestBranch, setRequestBranch] = useState('')
   const [activeTab, setActiveTab] = useState<SRTab>('patient_order')
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState<string | null>(null)
@@ -319,6 +322,7 @@ export const EditServiceRequestModal = ({
           discount_amount: (doc.discount_amount as number) || 0,
           grand_total: (doc.grand_total as number) ?? (doc.cost as number) ?? 0
         })
+        setRequestBranch((doc.cost_center as string) || '')
         
         setPractQuery((doc.practitioner_name as string) || (doc.practitioner as string) || '')
         setReferringQuery((doc.referring_practitioner as string) || '')
@@ -411,7 +415,14 @@ export const EditServiceRequestModal = ({
       return
     }
     const careType = formData.patient_visit ? 'OP' : formData.inpatient_record ? 'IP' : undefined
-    getMultiLabRequestPricing(basketWithDiscounts, selectedPatient.name, careType)
+    getMultiLabRequestPricing(
+      basketWithDiscounts,
+      selectedPatient.name,
+      careType,
+      requestBranch || userCostCenter || undefined,
+      formData.patient_visit || undefined,
+      formData.inpatient_record || undefined,
+    )
       .then((pricing) => {
         setBasketPricing(pricing)
         setLineDiscounts((prev) => {
@@ -433,7 +444,7 @@ export const EditServiceRequestModal = ({
         })
       })
       .catch(() => setBasketPricing({ lines: [], subtotal: 0 }))
-  }, [hasMultiLabItems, selectedPatient, basketWithDiscounts, formData.patient_visit, formData.inpatient_record])
+  }, [hasMultiLabItems, selectedPatient, basketWithDiscounts, formData.patient_visit, formData.inpatient_record, requestBranch, userCostCenter])
 
   /* ────────────── TEMPLATE CHANGE ────────────── */
 
@@ -481,6 +492,10 @@ export const EditServiceRequestModal = ({
     if (selectedPatient?.name) {
       params.set('patient', selectedPatient.name)
     }
+    const pendingBranch = requestBranch || userCostCenter
+    if (pendingBranch) params.set('cost_center', pendingBranch)
+    if (formData.patient_visit) params.set('patient_visit', formData.patient_visit)
+    if (formData.inpatient_record) params.set('inpatient_record', formData.inpatient_record)
     fetch(
       `/api/method/healthcare.api.service_request.get_service_request_template_pricing?${params}`
     )
@@ -534,6 +549,10 @@ export const EditServiceRequestModal = ({
         if (selectedPatient?.name) {
           params.set('patient', selectedPatient.name)
         }
+        const branch = requestBranch || userCostCenter
+        if (branch) params.set('cost_center', branch)
+        if (formData.patient_visit) params.set('patient_visit', formData.patient_visit)
+        if (formData.inpatient_record) params.set('inpatient_record', formData.inpatient_record)
         const res = await fetch(
           `/api/method/healthcare.api.service_request.get_service_request_template_pricing?${params}`
         )

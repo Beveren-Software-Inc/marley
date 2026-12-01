@@ -87,13 +87,17 @@ def _collect_lab_template_names_for_permission(
 	return {n for n in names if n}
 
 
-def _get_template_base_rate(template_dt: str, template_dn: str, patient_care_type: str | None = None) -> float:
+def _get_template_base_rate(
+	template_dt: str,
+	template_dn: str,
+	patient_care_type: str | None = None,
+	cost_center: str | None = None,
+) -> float:
     """Resolve base rate from template document safely.
 
     Healthcare Service Template (OP): ``op_rate`` when > 0, else ``rate``.
     Healthcare Service Template (IP): ``rate``.
-    Lab Test Template (OP): ``op_rate`` when > 0, else ``lab_test_rate`` / ``rate`` / ``amount``.
-    Lab Test Template (IP): ``lab_test_rate`` / ``rate`` / ``amount``.
+    Lab Test Template: branch OP/IP rate when that branch is configured, else header OP/IP.
     """
 
     if template_dt == "Healthcare Service Template":
@@ -106,8 +110,13 @@ def _get_template_base_rate(template_dt: str, template_dn: str, patient_care_typ
             patient_care_type=patient_care_type,
         )
 
+    if template_dt == "Lab Test Template":
+        from healthcare.healthcare.lab_request_items import resolve_lab_template_rate
+
+        return resolve_lab_template_rate(template_dn, patient_care_type, cost_center)
+
     meta = frappe.get_meta(template_dt)
-    is_op_lab = template_dt == "Lab Test Template" and (patient_care_type or "").strip().upper() == "OP"
+    is_op_lab = False
 
     possible_fields = (["op_rate"] if is_op_lab else []) + ["lab_test_rate", "rate", "amount"]
     existing_fields = [f for f in possible_fields if meta.has_field(f)]
@@ -142,6 +151,28 @@ def _get_template_base_rate(template_dt: str, template_dn: str, patient_care_typ
     return 0.0
 
 
+def _resolve_lab_cost_center(
+	cost_center: str | None = None,
+	patient_visit: str | None = None,
+	inpatient_record: str | None = None,
+) -> str | None:
+	"""Prefer the explicit branch, else the visit/admission cost center."""
+	cc = (cost_center or "").strip()
+	if cc:
+		return cc
+	visit = (patient_visit or "").strip()
+	if visit and frappe.db.exists("Patient Visit", visit):
+		cc = (frappe.db.get_value("Patient Visit", visit, "cost_center") or "").strip()
+		if cc:
+			return cc
+	admission = (inpatient_record or "").strip()
+	if admission and frappe.db.exists("Inpatient Admission", admission):
+		cc = (frappe.db.get_value("Inpatient Admission", admission, "cost_center") or "").strip()
+		if cc:
+			return cc
+	return None
+
+
 def _resolve_patient_care_type(
 	patient_care_type: str | None = None,
 	patient_visit: str | None = None,
@@ -168,14 +199,21 @@ def _service_request_care_type_link(value) -> str | None:
 	return None
 
 
-def _lab_template_list_rate(row: dict, patient_care_type: str | None = None) -> float:
-	"""Pick OP (op_rate) or IP (lab_test_rate) list price for a Lab Test Template row."""
-	care = (patient_care_type or "").strip().upper()
-	op = flt(row.get("op_rate") or 0)
-	ip = flt(row.get("lab_test_rate") or 0)
-	if care == "OP":
-		return op if op > 0 else ip
-	return ip if ip > 0 else op
+def _lab_template_list_rate(
+	row: dict,
+	patient_care_type: str | None = None,
+	cost_center: str | None = None,
+) -> float:
+	"""Pick branch OP/IP when configured, else header OP (op_rate) or IP (lab_test_rate)."""
+	from healthcare.healthcare.lab_request_items import resolve_lab_template_rate
+
+	return resolve_lab_template_rate(
+		row.get("name") or row.get("template") or "",
+		patient_care_type,
+		cost_center,
+		op_rate=row.get("op_rate"),
+		ip_rate=row.get("lab_test_rate"),
+	)
 # def _get_template_base_rate(template_dt: str, template_dn: str) -> float:
 # 	"""Resolve base rate from template document."""
 # 	base = frappe.db.get_value(
@@ -228,25 +266,51 @@ def _build_pricing_rows_for_template(
 	template_dn: str,
 	patient_care_type: str | None = None,
 	patient: str | None = None,
+	cost_center: str | None = None,
 ):
-	from healthcare.controllers.insurance_pricing import resolve_charge, should_apply_category_multiplier
+	from healthcare.controllers.insurance_pricing import (
+		category_multiplier_applies_to_template,
+		resolve_charge,
+		should_apply_category_multiplier,
+	)
 
-	base_rate = _get_template_base_rate(template_dt, template_dn, patient_care_type)
+	base_rate = _get_template_base_rate(template_dt, template_dn, patient_care_type, cost_center)
 	apply_mult = should_apply_category_multiplier(patient) if patient else True
+	if not category_multiplier_applies_to_template(template_dt):
+		apply_mult = False
+	service_doc = None
+	if template_dt == "Healthcare Service Template" and frappe.db.exists(template_dt, template_dn):
+		from healthcare.healthcare.doctype.healthcare_service_template.healthcare_service_template import (
+			get_service_template_category_price,
+		)
+
+		service_doc = frappe.get_doc(template_dt, template_dn)
 	rows = []
 	for row in _get_patient_category_multipliers():
-		mult = row["multiplier"] if apply_mult else 1.0
-		charged = resolve_charge(
-			patient=patient,
-			base_rate=base_rate,
-			patient_care_type=patient_care_type,
-			template_dt=template_dt,
-			template_dn=template_dn,
-			multiplier=mult,
-		)
+		explicit = get_service_template_category_price(service_doc, row["patient_category"]) if service_doc else None
+		if explicit is not None:
+			charged = resolve_charge(
+				patient=patient,
+				base_rate=explicit,
+				patient_care_type=patient_care_type,
+				template_dt=template_dt,
+				template_dn=template_dn,
+				multiplier=1.0,
+			)
+			mult = 1.0
+		else:
+			mult = row["multiplier"] if apply_mult else 1.0
+			charged = resolve_charge(
+				patient=patient,
+				base_rate=base_rate,
+				patient_care_type=patient_care_type,
+				template_dt=template_dt,
+				template_dn=template_dn,
+				multiplier=mult,
+			)
 		list_price = (
 			charged["rate_before_discount"]
-			if base_rate or charged["used_insurance_price"]
+			if explicit is not None or base_rate or charged["used_insurance_price"]
 			else 0.0
 		)
 		rows.append(
@@ -382,7 +446,14 @@ def get_lab_test_template_info(template):
 
 
 @frappe.whitelist(allow_guest=False)
-def get_multi_lab_request_pricing(items, patient=None, patient_care_type=None):
+def get_multi_lab_request_pricing(
+	items,
+	patient=None,
+	patient_care_type=None,
+	cost_center=None,
+	patient_visit=None,
+	inpatient_record=None,
+):
 	"""Return pricing breakdown for a multi-line lab basket."""
 	from healthcare.healthcare.lab_request_items import (
 		apply_discounts_to_specs,
@@ -401,7 +472,10 @@ def get_multi_lab_request_pricing(items, patient=None, patient_care_type=None):
 	if not patient:
 		return {"lines": [], "subtotal": 0, "summary": ""}
 
-	specs = expand_lab_test_specs(items, patient, patient_care_type=patient_care_type)
+	cost_center = _resolve_lab_cost_center(cost_center, patient_visit, inpatient_record)
+	specs = expand_lab_test_specs(
+		items, patient, patient_care_type=patient_care_type, cost_center=cost_center
+	)
 	specs = apply_discounts_to_specs(specs, items)
 	lines = []
 	subtotal = 0.0
@@ -512,7 +586,15 @@ def get_multi_lab_request_pricing(items, patient=None, patient_care_type=None):
 # 	return {'is_group': False, 'pricing': pricing, 'group_templates': []}
 
 @frappe.whitelist(allow_guest=False)
-def get_service_request_template_pricing(template_dt, template_dn, patient_care_type=None, patient=None):
+def get_service_request_template_pricing(
+	template_dt,
+	template_dn,
+	patient_care_type=None,
+	patient=None,
+	cost_center=None,
+	patient_visit=None,
+	inpatient_record=None,
+):
 	"""
 	Return computed pricing rows for any service request template type.
 
@@ -526,6 +608,8 @@ def get_service_request_template_pricing(template_dt, template_dn, patient_care_
 
 	if not frappe.db.exists(template_dt, template_dn):
 		return {'is_group': False, 'pricing': [], 'group_templates': []}
+
+	cost_center = _resolve_lab_cost_center(cost_center, patient_visit, inpatient_record)
 
 	# Lab Test Template — handle group templates specially
 	if template_dt == 'Lab Test Template':
@@ -550,7 +634,11 @@ def get_service_request_template_pricing(template_dt, template_dn, patient_care_
 				label = child.lab_test_name or child.name
 				included = cint(child.get('price_included_in_group'))
 				child_pricing = _build_pricing_rows_for_template(
-					'Lab Test Template', child.name, patient_care_type, patient=patient
+					'Lab Test Template',
+					child.name,
+					patient_care_type,
+					patient=patient,
+					cost_center=cost_center,
 				)
 				# Included-in-group children show 0 for basket UI (covered by parent).
 				if included:
@@ -566,7 +654,11 @@ def get_service_request_template_pricing(template_dt, template_dn, patient_care_
 				})
 			# Parent group rate — always included in the group total.
 			parent_pricing = _build_pricing_rows_for_template(
-				'Lab Test Template', template_dn, patient_care_type, patient=patient
+				'Lab Test Template',
+				template_dn,
+				patient_care_type,
+				patient=patient,
+				cost_center=cost_center,
 			)
 			return {
 				'is_group': True,
@@ -577,13 +669,21 @@ def get_service_request_template_pricing(template_dt, template_dn, patient_care_
 		else:
 			# Regular lab test template (not a group)
 			pricing = _build_pricing_rows_for_template(
-				template_dt, template_dn, patient_care_type, patient=patient
+				template_dt,
+				template_dn,
+				patient_care_type,
+				patient=patient,
+				cost_center=cost_center,
 			)
 			return {'is_group': False, 'pricing': pricing, 'group_templates': []}
 
 	# Regular / all other template types
 	pricing = _build_pricing_rows_for_template(
-		template_dt, template_dn, patient_care_type, patient=patient
+		template_dt,
+		template_dn,
+		patient_care_type,
+		patient=patient,
+		cost_center=cost_center,
 	)
 	return {'is_group': False, 'pricing': pricing, 'group_templates': []}
 
@@ -1059,7 +1159,7 @@ def _resolve_multiple_use_status_flag(template, result_value, patient_sex=None):
 	)
 
 
-def _template_review_fields(template_names, patient_sex=None, patient_care_type=None):
+def _template_review_fields(template_names, patient_sex=None, patient_care_type=None, cost_center=None):
 	"""Map template name → display fields for lab request review modal."""
 	names = [n for n in {(n or "").strip() for n in (template_names or [])} if n]
 	if not names:
@@ -1126,7 +1226,7 @@ def _template_review_fields(template_names, patient_sex=None, patient_care_type=
 			),
 			"template_type": row.get("lab_test_template_type") or "",
 			"price_included_in_group": included,
-			"list_rate": _lab_template_list_rate(row, patient_care_type),
+			"list_rate": _lab_template_list_rate(row, patient_care_type, cost_center),
 			"enable_external_lab_print": cint(row.get("enable_external_lab_print")),
 			"allow_specimen_type": cint(row.get("allow_specimen_type")),
 		}
@@ -1170,7 +1270,12 @@ def get_lab_request_review(name):
 		getattr(doc, "patient_visit", None),
 		getattr(doc, "inpatient_record", None),
 	)
-	specs = expand_lab_test_specs(items, doc.patient, patient_care_type=patient_care_type)
+	specs = expand_lab_test_specs(
+		items,
+		doc.patient,
+		patient_care_type=patient_care_type,
+		cost_center=getattr(doc, "cost_center", None),
+	)
 	price_by_template = {s.get("template"): flt(s.get("amount") or 0) for s in specs if s.get("template")}
 
 	# Resolve child lists the same way as list enrichment (legacy groups may omit children).
@@ -1204,7 +1309,10 @@ def get_lab_request_review(name):
 	patient_label = _lab_sample_patient_label_fields(doc.patient, patient_sex)
 
 	meta = _template_review_fields(
-		all_child_names, patient_sex=patient_sex, patient_care_type=patient_care_type
+		all_child_names,
+		patient_sex=patient_sex,
+		patient_care_type=patient_care_type,
+		cost_center=getattr(doc, "cost_center", None),
 	)
 	group_rows = []
 	for g in groups:
@@ -1662,10 +1770,18 @@ def create_service_request(data):
 
 	if lab_request_items and data.get("template_dt") == "Lab Test Template":
 		data["template_dn"] = primary_template_dn_for_items(lab_request_items) or data.get("template_dn")
+		resolved_cc = _resolve_lab_cost_center(
+			data.get("cost_center"),
+			data.get("patient_visit"),
+			data.get("inpatient_record"),
+		)
+		if resolved_cc:
+			data["cost_center"] = resolved_cc
 		specs = expand_lab_test_specs(
 			lab_request_items,
 			data.get("patient"),
 			patient_care_type=patient_care_type,
+			cost_center=resolved_cc,
 		)
 		specs = apply_discounts_to_specs(specs, lab_request_items)
 		totals = totals_from_specs(specs)
@@ -1703,8 +1819,14 @@ def create_service_request(data):
 				data["discount"] = data.get("discount") or 0
 				data["discount_margin"] = "Amount"
 		else:
-			base = _get_template_base_rate(
-				data["template_dt"], data["template_dn"], patient_care_type
+			from healthcare.healthcare.doctype.healthcare_service_template.healthcare_service_template import (
+				get_healthcare_service_charge_base,
+			)
+
+			base, skip_mult = get_healthcare_service_charge_base(
+				template_name=data["template_dn"],
+				patient_care_type=patient_care_type,
+				patient=data.get("patient"),
 			)
 			charged = resolve_charge(
 				patient=data.get("patient"),
@@ -1713,6 +1835,7 @@ def create_service_request(data):
 				template_dt=data["template_dt"],
 				template_dn=data["template_dn"],
 				service_type=patient_care_type,
+				multiplier=1.0 if skip_mult else None,
 			)
 			parts = charge_list_and_discount(charged)
 			list_unit = flt(parts["list_rate"])
@@ -1924,7 +2047,12 @@ def _get_general_lab_discount(doc, request_items=None):
 		getattr(doc, "patient_visit", None),
 		getattr(doc, "inpatient_record", None),
 	)
-	specs = expand_lab_test_specs(items, doc.patient, patient_care_type=patient_care_type)
+	specs = expand_lab_test_specs(
+		items,
+		doc.patient,
+		patient_care_type=patient_care_type,
+		cost_center=getattr(doc, "cost_center", None),
+	)
 	specs = apply_discounts_to_specs(specs, items)
 	line_totals = totals_from_specs(specs)
 	return flt(doc.discount_amount) - flt(line_totals["discount_amount"])
@@ -2088,7 +2216,12 @@ def update_service_request(name, data):
 			getattr(doc, "patient_visit", None),
 			getattr(doc, "inpatient_record", None),
 		)
-		specs = expand_lab_test_specs(request_items, doc.patient, patient_care_type=patient_care_type)
+		specs = expand_lab_test_specs(
+			request_items,
+			doc.patient,
+			patient_care_type=patient_care_type,
+			cost_center=getattr(doc, "cost_center", None),
+		)
 		specs = apply_discounts_to_specs(specs, request_items)
 		totals = totals_from_specs(specs)
 		line_grand_total = flt(totals["grand_total"])
@@ -2459,7 +2592,10 @@ def _lab_request_sales_order_specs(sr):
 		getattr(sr, "inpatient_record", None),
 	)
 	specs = expand_lab_test_specs(
-		request_items, sr.patient, patient_care_type=patient_care_type
+		request_items,
+		sr.patient,
+		patient_care_type=patient_care_type,
+		cost_center=getattr(sr, "cost_center", None),
 	)
 	specs = apply_discounts_to_specs(specs, request_items)
 	general_discount = _get_general_lab_discount(sr, request_items)

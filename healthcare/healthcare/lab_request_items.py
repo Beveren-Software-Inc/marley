@@ -92,12 +92,76 @@ def _get_patient_category_multiplier(patient: str) -> tuple[float, str | None]:
 	return _sr_multiplier(patient)
 
 
-def _get_lab_template_base_rate(template_dn: str, patient_care_type: str | None = None) -> float:
-	from healthcare.healthcare.doctype.service_request.service_request import (
-		_get_lab_template_base_rate as _sr_rate,
-	)
+def resolve_lab_template_rate(
+	template_name: str,
+	patient_care_type: str | None = None,
+	cost_center: str | None = None,
+	op_rate: float | None = None,
+	ip_rate: float | None = None,
+) -> float:
+	"""OP/IP list price for a lab template.
 
-	return _sr_rate(template_dn, patient_care_type)
+	A Branch Rates row for ``cost_center`` wins when that care-type rate is set.
+	Otherwise the template header OP Rate / IP Rate is used.
+	"""
+	care = (patient_care_type or "").strip().upper()
+	header_op = flt(op_rate)
+	header_ip = flt(ip_rate)
+	if op_rate is None or ip_rate is None:
+		header = frappe.db.get_value(
+			"Lab Test Template",
+			template_name,
+			["op_rate", "lab_test_rate"],
+			as_dict=True,
+		) or {}
+		if op_rate is None:
+			header_op = flt(header.get("op_rate"))
+		if ip_rate is None:
+			header_ip = flt(header.get("lab_test_rate"))
+
+	branch = (cost_center or "").strip()
+	if branch and frappe.db.exists("DocType", "Lab Test Branch Rate"):
+		row = frappe.db.get_value(
+			"Lab Test Branch Rate",
+			{"parent": template_name, "parenttype": "Lab Test Template", "branch": branch},
+			["op_rate", "ip_rate"],
+			as_dict=True,
+		)
+		if row:
+			branch_op = flt(row.get("op_rate"))
+			branch_ip = flt(row.get("ip_rate"))
+			if care == "OP" and branch_op > 0:
+				return branch_op
+			if care == "IP" and branch_ip > 0:
+				return branch_ip
+
+	if care == "OP":
+		return header_op if header_op > 0 else header_ip
+	if care == "IP":
+		return header_ip if header_ip > 0 else header_op
+	return header_ip if header_ip > 0 else header_op
+
+
+def _get_lab_template_base_rate(
+	template_dn: str,
+	patient_care_type: str | None = None,
+	cost_center: str | None = None,
+) -> float:
+	rate = resolve_lab_template_rate(template_dn, patient_care_type, cost_center)
+	if rate > 0:
+		return rate
+	# Legacy rows that only stored a Service Pricing price.
+	first = frappe.get_all(
+		"Service Pricing",
+		filters={"parent": template_dn, "parenttype": "Lab Test Template"},
+		fields=["price"],
+		order_by="idx asc",
+		limit=1,
+		ignore_permissions=True,
+	)
+	if first and flt(first[0].get("price")) > 0:
+		return flt(first[0]["price"])
+	return 0.0
 
 
 def parse_lab_request_items(doc) -> list[dict[str, Any]]:
@@ -305,20 +369,26 @@ def expand_lab_test_specs(
 	items: list[dict[str, Any]],
 	patient: str,
 	patient_care_type: str | None = None,
+	cost_center: str | None = None,
 ) -> list[dict[str, Any]]:
 	"""Expand basket lines into concrete lab tests to create.
 
 	Uses TRICARE/insurance inclusive price + OP/IP discount when the patient is insured.
 	Category multiplier is skipped for insurance when Apply Multiplier on Insurance is off.
 	"""
-	from healthcare.controllers.insurance_pricing import resolve_charge
+	from healthcare.controllers.insurance_pricing import (
+		category_multiplier_applies_to_template,
+		resolve_charge,
+	)
 
 	multiplier, _ = _get_patient_category_multiplier(patient)
+	if not category_multiplier_applies_to_template("Lab Test Template"):
+		multiplier = 1.0
 	specs: list[dict[str, Any]] = []
 	seen_templates: set[str] = set()
 
 	def _priced_row(template: str) -> dict[str, Any]:
-		base_rate = _get_lab_template_base_rate(template, patient_care_type)
+		base_rate = _get_lab_template_base_rate(template, patient_care_type, cost_center)
 		charged = resolve_charge(
 			patient=patient,
 			base_rate=base_rate,
