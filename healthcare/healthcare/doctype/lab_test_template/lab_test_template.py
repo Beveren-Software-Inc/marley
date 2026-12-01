@@ -51,7 +51,20 @@ class LabTestTemplate(Document):
 		# 	frappe.throw(_("Sample Quantity cannot be negative or 0"), title=_("Invalid Quantity"))
 
 		self.validate_conversion_factor()
+		self.validate_branch_rates()
 		self.enable_disable_item()
+
+	def validate_branch_rates(self):
+		seen = set()
+		for row in self.get("branch_rates") or []:
+			branch = (row.branch or "").strip()
+			if not branch:
+				continue
+			if branch in seen:
+				frappe.throw(
+					_("Branch {0} is listed more than once in Branch Rates.").format(frappe.bold(branch))
+				)
+			seen.add(branch)
 
 	def on_update(self):
 		# If change_in_item update Item and Price List

@@ -117,7 +117,13 @@ export const CreateServiceRequestModal = ({
   initialInpatientRecord,
   initialPatientVisit,
 }: CreateServiceRequestModalProps) => {
-  const { mode: contextMode, activeVisit, activeAdmission, selectedPatient: contextPatient } = useCareContext()
+  const {
+    mode: contextMode,
+    activeVisit,
+    activeAdmission,
+    selectedPatient: contextPatient,
+    userCostCenter,
+  } = useCareContext()
   const mode = forcedMode || contextMode
   const blockIfActiveCareClosed = useBlockIfActiveCareClosed()
   const formatMoney = useFormatMoney()
@@ -149,7 +155,7 @@ export const CreateServiceRequestModal = ({
     loaded: boolean
   }>({ gp_doctor: false, consultants: false, loaded: false })
   const [costCenterOptions, setCostCenterOptions] = useState<LinkFieldOption[]>([])
-  const [costCenterSearchQuery, setCostCenterSearchQuery] = useState('')
+  const [costCenterSearchQuery, setCostCenterSearchQuery] = useState(userCostCenter || '')
   const [costCenterDropdownOpen, setCostCenterDropdownOpen] = useState(false)
   const [patientVisits, setPatientVisits] = useState<LinkFieldOption[]>([])
   const [admissions, setAdmissions] = useState<LinkFieldOption[]>([])
@@ -186,7 +192,7 @@ export const CreateServiceRequestModal = ({
       mode === 'OP' ? (initialPatientVisit || activeVisit || '') : '',
     inpatient_record:
       mode === 'IP' ? (initialInpatientRecord || activeAdmission || '') : '',
-    cost_center: '',
+    cost_center: userCostCenter || '',
     order_date: new Date().toISOString().slice(0, 10),
     order_time: new Date().toTimeString().slice(0, 5),
   })
@@ -313,7 +319,14 @@ export const CreateServiceRequestModal = ({
       setBasketPricing({ lines: [], subtotal: 0 })
       return
     }
-    getMultiLabRequestPricing(basketWithDiscounts, form.patient, mode === 'OP' ? 'OP' : mode === 'IP' ? 'IP' : undefined)
+    getMultiLabRequestPricing(
+      basketWithDiscounts,
+      form.patient,
+      mode === 'OP' ? 'OP' : mode === 'IP' ? 'IP' : undefined,
+      form.cost_center || userCostCenter || undefined,
+      form.patient_visit || undefined,
+      form.inpatient_record || undefined,
+    )
       .then((pricing) => {
         setBasketPricing(pricing)
         // Prefill per-test discount amounts from insurance so they are visible/editable.
@@ -336,7 +349,17 @@ export const CreateServiceRequestModal = ({
         })
       })
       .catch(() => setBasketPricing({ lines: [], subtotal: 0 }))
-  }, [useLabBasket, form.patient, labBasket.length, basketWithDiscounts, mode])
+  }, [
+    useLabBasket,
+    form.patient,
+    form.cost_center,
+    form.patient_visit,
+    form.inpatient_record,
+    userCostCenter,
+    labBasket.length,
+    basketWithDiscounts,
+    mode,
+  ])
 
   useEffect(() => {
     const load = async () => {
@@ -489,18 +512,17 @@ export const CreateServiceRequestModal = ({
   useEffect(() => {
     if (mode !== 'OP' || !form.patient || patientVisits.length === 0) return
     setForm((prev) => {
-      if (
-        initialPatientVisit &&
-        patientVisits.some((v) => v.name === initialPatientVisit)
-      ) {
-        return { ...prev, patient_visit: initialPatientVisit }
-      }
-      if (activeVisit && patientVisits.some((v) => v.name === activeVisit))
-        return { ...prev, patient_visit: activeVisit }
-      const first = patientVisits[0]?.name
-      if (!first) return prev
-      const currentOk = prev.patient_visit && patientVisits.some((v) => v.name === prev.patient_visit)
-      return currentOk ? prev : { ...prev, patient_visit: first }
+      const chosen =
+        (initialPatientVisit && patientVisits.some((v) => v.name === initialPatientVisit) && initialPatientVisit)
+        || (activeVisit && patientVisits.some((v) => v.name === activeVisit) && activeVisit)
+        || (prev.patient_visit && patientVisits.some((v) => v.name === prev.patient_visit) && prev.patient_visit)
+        || patientVisits[0]?.name
+        || ''
+      if (!chosen) return prev
+      const cc = patientVisits.find((v) => v.name === chosen)?.cost_center?.trim() || ''
+      if (prev.patient_visit === chosen && (!cc || prev.cost_center === cc)) return prev
+      if (cc) setCostCenterSearchQuery(cc)
+      return { ...prev, patient_visit: chosen, cost_center: cc || prev.cost_center }
     })
   }, [mode, form.patient, activeVisit, patientVisits, initialPatientVisit])
 
@@ -577,6 +599,16 @@ export const CreateServiceRequestModal = ({
     if (form.patient) {
       params.set('patient', form.patient)
     }
+    const branch = form.cost_center || userCostCenter
+    if (branch) {
+      params.set('cost_center', branch)
+    }
+    if (form.patient_visit) {
+      params.set('patient_visit', form.patient_visit)
+    }
+    if (form.inpatient_record) {
+      params.set('inpatient_record', form.inpatient_record)
+    }
     fetch(`/api/method/healthcare.api.service_request.get_service_request_template_pricing?${params}`)
       .then((res) => res.json())
       .then((data) => {
@@ -620,7 +652,19 @@ export const CreateServiceRequestModal = ({
         setDiscountPct(0)
         setManualCost(0)
       })
-  }, [form.template_dt, form.template_dn, pendingTemplateDn, patientCategory, useLabBasket, mode, form.patient])
+  }, [
+    form.template_dt,
+    form.template_dn,
+    pendingTemplateDn,
+    patientCategory,
+    useLabBasket,
+    mode,
+    form.patient,
+    form.cost_center,
+    form.patient_visit,
+    form.inpatient_record,
+    userCostCenter,
+  ])
 
   useEffect(() => {
     if (!patientOpen) return
@@ -1216,7 +1260,16 @@ export const CreateServiceRequestModal = ({
                     <label className={labelClass}>Patient visit (OP)</label>
                     <select
                       value={form.patient_visit}
-                      onChange={(e) => setForm((prev) => ({ ...prev, patient_visit: e.target.value }))}
+                      onChange={(e) => {
+                        const name = e.target.value
+                        const cc = patientVisits.find((v) => v.name === name)?.cost_center?.trim() || ''
+                        setForm((prev) => ({
+                          ...prev,
+                          patient_visit: name,
+                          cost_center: cc || prev.cost_center,
+                        }))
+                        if (cc) setCostCenterSearchQuery(cc)
+                      }}
                       className={selectClass}
                     >
                       <option value="">None / select visit…</option>
@@ -1233,7 +1286,16 @@ export const CreateServiceRequestModal = ({
                     <label className={labelClass}>Inpatient admission (IP)</label>
                     <select
                       value={form.inpatient_record}
-                      onChange={(e) => setForm((prev) => ({ ...prev, inpatient_record: e.target.value }))}
+                      onChange={(e) => {
+                        const name = e.target.value
+                        const cc = admissions.find((a) => a.name === name)?.cost_center?.trim() || ''
+                        setForm((prev) => ({
+                          ...prev,
+                          inpatient_record: name,
+                          cost_center: cc || prev.cost_center,
+                        }))
+                        if (cc) setCostCenterSearchQuery(cc)
+                      }}
                       className={selectClass}
                     >
                       <option value="">None / select admission…</option>
@@ -1249,7 +1311,7 @@ export const CreateServiceRequestModal = ({
                   <label className={labelClass}>Branch</label>
                   <input
                     type="text"
-                    value={costCenterSearchQuery}
+                    value={costCenterSearchQuery || form.cost_center}
                     onChange={(e) => {
                       setCostCenterSearchQuery(e.target.value)
                       setForm((prev) => ({ ...prev, cost_center: '' }))

@@ -248,10 +248,22 @@ def get_sales_item_pricing_for_billing(
 
 	template_dt, template_dn = _resolve_healthcare_service_template_for_item(item_code)
 	template_base = None
+	skip_category_multiplier = False
 	if template_dt and template_dn:
-		from healthcare.api.service_request import _get_template_base_rate
+		if template_dt == "Healthcare Service Template":
+			from healthcare.healthcare.doctype.healthcare_service_template.healthcare_service_template import (
+				get_healthcare_service_charge_base,
+			)
 
-		template_base = flt(_get_template_base_rate(template_dt, template_dn))
+			template_base, skip_category_multiplier = get_healthcare_service_charge_base(
+				template_name=template_dn,
+				patient=patient,
+			)
+			template_base = flt(template_base)
+		else:
+			from healthcare.api.service_request import _get_template_base_rate
+
+			template_base = flt(_get_template_base_rate(template_dt, template_dn))
 
 	from erpnext.stock.get_item_details import get_item_details, get_valuation_rate
 
@@ -336,6 +348,10 @@ def get_sales_item_pricing_for_billing(
 		)
 
 		multiplier, patient_category = _get_patient_category_multiplier(patient)
+		from healthcare.controllers.insurance_pricing import category_multiplier_applies_to_template
+
+		if not category_multiplier_applies_to_template(template_dt) or skip_category_multiplier:
+			multiplier = 1.0
 		# Infer OP/IP when caller didn't pass a care type — admission refs are IP.
 		patient_care_type = None
 		charged = resolve_charge(

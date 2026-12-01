@@ -51,6 +51,23 @@ def get_patient_insurance(patient: str | None) -> tuple[Any | None, Any | None]:
 	return patient_doc, frappe.get_cached_doc("Health Insurance", patient_doc.insurance)
 
 
+def category_multiplier_applies_to_template(template_dt: str | None) -> bool:
+	"""Healthcare Settings gates: lab tests and healthcare services can skip the category multiplier."""
+	dt = (template_dt or "").strip()
+	if dt == "Lab Test Template":
+		field = "apply_multiplier_on_lab_test"
+	elif dt == "Healthcare Service Template":
+		field = "apply_multiplier_on_healthcare_service"
+	else:
+		return True
+	try:
+		if not frappe.get_meta("Healthcare Settings").has_field(field):
+			return True
+		return bool(cint(frappe.db.get_single_value("Healthcare Settings", field) or 0))
+	except Exception:
+		return True
+
+
 def should_apply_category_multiplier(patient: str | None) -> bool:
 	"""Non-insurance patients always get multiplier; insurance only when setting is on."""
 	if not patient:
@@ -206,7 +223,7 @@ def resolve_charge(
 		# when the visit type / patient category priced the line.
 		multiplier = 1.0
 	elif multiplier is None:
-		if should_apply_category_multiplier(patient):
+		if should_apply_category_multiplier(patient) and category_multiplier_applies_to_template(template_dt):
 			mult, _ = get_category_multiplier(patient) if patient else (1.0, None)
 			multiplier = mult
 		else:

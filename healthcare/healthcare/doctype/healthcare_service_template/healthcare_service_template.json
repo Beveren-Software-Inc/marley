@@ -10,12 +10,19 @@
   "service_id",
   "service_name",
   "description",
+  "notes",
   "category",
+  "department",
   "service_group",
+  "item_group",
   "column_break_1",
   "item_code",
   "rate",
   "op_rate",
+  "duration",
+  "cost_center",
+  "is_doc_income",
+  "service_income_gl_code",
   "disabled",
   "pricing",
   "is_ect",
@@ -28,10 +35,8 @@
   "display_name",
   "sg_no",
   "sbg_no",
-  "service_income_gl_code",
   "column_break_fokq",
   "sta_flg",
-  "is_doc_income",
   "is_open",
   "is_auto",
   "inv_type",
@@ -49,6 +54,40 @@
    "fieldname": "description",
    "fieldtype": "Small Text",
    "label": "Description"
+  },
+  {
+   "fieldname": "notes",
+   "fieldtype": "Small Text",
+   "label": "Notes"
+  },
+  {
+   "description": "IP, OP or IOP from the service price list",
+   "fieldname": "department",
+   "fieldtype": "Select",
+   "in_list_view": 1,
+   "in_standard_filter": 1,
+   "label": "Department",
+   "options": "\nIP\nOP\nIOP"
+  },
+  {
+   "description": "Item group on the linked Item (Accommodation, Diagnostics, …)",
+   "fieldname": "item_group",
+   "fieldtype": "Link",
+   "in_standard_filter": 1,
+   "label": "Item Group",
+   "options": "Item Group"
+  },
+  {
+   "fieldname": "duration",
+   "fieldtype": "Int",
+   "label": "Duration (mins)"
+  },
+  {
+   "fieldname": "cost_center",
+   "fieldtype": "Link",
+   "in_standard_filter": 1,
+   "label": "Cost Center",
+   "options": "Cost Center"
   },
   {
    "description": "e.g. Transport, External, Other",
@@ -83,9 +122,10 @@
    "label": "Disabled"
   },
   {
+   "description": "Patient-category rates. Regular = NORMAL-REGULAR, VIP = ROYAL/VIP-REGULAR. When a category has a price here, that price is used instead of multiplying the header rate.",
    "fieldname": "pricing",
    "fieldtype": "Table",
-   "label": "Pricing",
+   "label": "Category Rates",
    "options": "Service Pricing"
   },
   {
@@ -130,9 +170,11 @@
   },
   {
    "default": "0",
+   "description": "Yes or No from the service price list Doctor Income column",
    "fieldname": "is_doc_income",
    "fieldtype": "Check",
-   "label": "Is Doc Income"
+   "in_list_view": 1,
+   "label": "Doctor Income"
   },
   {
    "default": "0",
@@ -204,7 +246,7 @@
   }
  ],
  "links": [],
- "modified": "2026-09-09 11:19:30.320568",
+ "modified": "2026-12-01 23:30:00.000000",
  "modified_by": "Administrator",
  "module": "Healthcare",
  "name": "Healthcare Service Template",

@@ -2515,6 +2515,166 @@ frappe.ui.form.on('Healthcare Settings', {
 			});
 		}, __('Direct Upload'));
 
+		frm.add_custom_button(__('Lab Price List (OP / IP / BRMC)'), () => {
+			open_direct_sync_excel_upload({
+				dialog_title: __('Lab Price List (OP / IP / BRMC)'),
+				preview_method: 'healthcare.api.lab_test_template_price_update.preview_lab_price_list_update',
+				import_method: 'healthcare.api.lab_test_template_price_update.update_lab_price_list_from_excel',
+				build_confirm_message: (counts) => {
+					const updateSample = (counts.samples_updates || []).join('\n') || __('None');
+					const missingSample = (counts.samples_missing || []).join('\n') || __('None');
+					return __(
+						'Update lab prices from this sheet?\n\n'
+							+ 'Child test OP Price → template OP rate\n'
+							+ 'Child test IP Price → template IP rate\n'
+							+ 'Group line OP → group template OP rate\n'
+							+ 'Group line IP Total → group template IP rate\n'
+							+ 'BrMC → British Medical Center branch OP rate ({0})\n'
+							+ 'A BrMC of 0 clears that branch rate so the group OP rate is used.\n\n'
+							+ 'Excel rows: {1}\n'
+							+ 'Matched groups: {2}\n'
+							+ 'Matched tests: {3}\n'
+							+ 'Templates to change: {4}\n'
+							+ 'OP changes: {5}\n'
+							+ 'IP changes: {6}\n'
+							+ 'BRMC branch changes: {7}\n'
+							+ 'Already matching: {8}\n'
+							+ 'Missing templates: {9}\n\n'
+							+ 'Sample updates:\n{10}\n\n'
+							+ 'Sample missing:\n{11}',
+						[
+							counts.branch || 'British Medical Center W.L.L - SPH',
+							counts.excel_rows || 0,
+							counts.matched_groups || 0,
+							counts.matched_tests || 0,
+							counts.templates_needing_update || 0,
+							counts.would_update_op || 0,
+							counts.would_update_ip || 0,
+							counts.would_update_brmc || 0,
+							counts.unchanged || 0,
+							counts.missing || 0,
+							updateSample,
+							missingSample,
+						]
+					);
+				},
+				build_result_message: (result) => {
+					const updateSample = (result.samples_updates || []).join('\n') || __('None');
+					const missingSample = (result.samples_missing || []).join('\n') || __('None');
+					return __(
+						'Lab price list finished.\n\n'
+							+ 'Updated: {0}\n'
+							+ 'OP: {1}\n'
+							+ 'IP: {2}\n'
+							+ 'BRMC branch: {3}\n'
+							+ 'Unchanged: {4}\n'
+							+ 'Missing: {5}\n'
+							+ 'Errors: {6}\n\n'
+							+ 'Sample updates:\n{7}\n\n'
+							+ 'Sample missing:\n{8}',
+						[
+							result.updated || 0,
+							result.updated_op || 0,
+							result.updated_ip || 0,
+							result.updated_brmc || 0,
+							result.unchanged || 0,
+							result.missing || 0,
+							result.errors || 0,
+							updateSample,
+							missingSample,
+						]
+					);
+				},
+			});
+		}, __('Price Lists'));
+
+		frm.add_custom_button(__('Healthcare Service Prices'), () => {
+			open_direct_sync_excel_upload({
+				dialog_title: __('Healthcare Service Prices'),
+				preview_method:
+					'healthcare.api.healthcare_service_price_update.preview_healthcare_service_price_update',
+				import_method:
+					'healthcare.api.healthcare_service_price_update.update_healthcare_service_prices_from_excel',
+				build_confirm_message: (counts) => {
+					const updateSample = (counts.samples_updates || []).join('\n') || __('None');
+					const missingSample = (counts.samples_missing || []).join('\n') || __('None');
+					return __(
+						'Update Healthcare Service Templates from this price list?\n\n'
+							+ 'Department → IP / OP / IOP\n'
+							+ 'Item Group → template and linked Item\n'
+							+ 'GL Code → Service Income GL Code\n'
+							+ 'Branch Juffair → Serene Hospital - SPH\n'
+							+ 'Branch Jau → Jau Hospital - SPH\n'
+							+ 'Branch All → no cost center\n'
+							+ 'Duration (mins) → Duration, including values stored as text (e.g. IP-0084 = 60)\n'
+							+ 'Doctor Income (Y/N) → Doctor Income\n'
+							+ 'Notes → Notes\n'
+							+ 'NORMAL-REGULAR → IP Rate and Regular category rate\n'
+							+ 'ROYAL/VIP-REGULAR → VIP category rate\n'
+							+ 'OP-STANDARD → OP Rate\n'
+							+ 'JAU HOSPITAL-PATIENTS → IP Rate when NORMAL-REGULAR is empty\n\n'
+							+ 'Excel rows: {0}\n'
+							+ 'Matched templates: {1}\n'
+							+ 'Missing templates: {2}\n'
+							+ 'Templates to change: {3}\n'
+							+ 'IP changes: {4}\n'
+							+ 'OP changes: {5}\n'
+							+ 'Category rate changes: {6}\n'
+							+ 'Item group changes: {7}\n'
+							+ 'Duration changes: {8}\n'
+							+ 'Already matching: {9}\n\n'
+							+ 'Sample updates:\n{10}\n\n'
+							+ 'Sample missing:\n{11}',
+						[
+							counts.excel_rows || 0,
+							counts.matched || 0,
+							counts.missing || 0,
+							counts.templates_needing_update || 0,
+							counts.would_update_ip || 0,
+							counts.would_update_op || 0,
+							counts.would_update_category || 0,
+							counts.would_update_group || 0,
+							counts.would_update_duration || 0,
+							counts.unchanged || 0,
+							updateSample,
+							missingSample,
+						]
+					);
+				},
+				build_result_message: (result) => {
+					const updateSample = (result.samples_updates || []).join('\n') || __('None');
+					const missingSample = (result.samples_missing || []).join('\n') || __('None');
+					return __(
+						'Healthcare service price list finished.\n\n'
+							+ 'Updated: {0}\n'
+							+ 'IP: {1}\n'
+							+ 'OP: {2}\n'
+							+ 'Category rates: {3}\n'
+							+ 'Item groups: {4}\n'
+							+ 'Duration: {5}\n'
+							+ 'Unchanged: {6}\n'
+							+ 'Missing: {7}\n'
+							+ 'Errors: {8}\n\n'
+							+ 'Sample updates:\n{9}\n\n'
+							+ 'Sample missing:\n{10}',
+						[
+							result.updated || 0,
+							result.updated_ip || 0,
+							result.updated_op || 0,
+							result.updated_category || 0,
+							result.updated_group || 0,
+							result.updated_duration || 0,
+							result.unchanged || 0,
+							result.missing || 0,
+							result.errors || 0,
+							updateSample,
+							missingSample,
+						]
+					);
+				},
+			});
+		}, __('Price Lists'));
+
 		frm.add_custom_button(__('Admission Transfer - IP_ADMISSION_TRANSFER'), () => {
 			open_direct_excel_upload({
 				dialog_title: __('Admission Transfer (IP_ADMISSION_TRANSFER)'),

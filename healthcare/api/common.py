@@ -4195,7 +4195,9 @@ def get_lab_test_template_detail(name):
 		"legend_print_position": doc.legend_print_position,
 		"result_legend": doc.result_legend,
 		# Child tables — full rows
-		"pricing": rows(doc.get("pricing"), ["patient_category", "price"]),
+		"branch_rates": rows(doc.get("branch_rates"), ["branch", "op_rate", "ip_rate"]),
+		"op_rate": getattr(doc, "op_rate", None),
+		"lab_test_rate": getattr(doc, "lab_test_rate", None),
 		"lab_test_groups": rows(doc.get("lab_test_groups"), [
 			"lab_test_template", "lab_test_description", "group_event",
 			"group_test_uom", "secondary_uom",
@@ -4249,10 +4251,25 @@ def get_lab_test_templates_admin_list(search=None):
 		query_kwargs["or_filters"] = or_filters
 
 	templates = frappe.get_all(**query_kwargs)
+	branch_by_parent = {}
+	if frappe.db.exists("DocType", "Lab Test Branch Rate"):
+		for row in frappe.get_all(
+			"Lab Test Branch Rate",
+			fields=["parent", "branch", "op_rate", "ip_rate"],
+			limit_page_length=0,
+		):
+			branch_by_parent.setdefault(row.parent, []).append(
+				{
+					"branch": row.branch,
+					"op_rate": row.op_rate,
+					"ip_rate": row.ip_rate,
+				}
+			)
 	# Expose OP/IP aliases used by older list UIs.
 	for t in templates:
 		t["outpatient_rate"] = flt(t.get("op_rate") or 0)
 		t["inpatient_rate"] = flt(t.get("lab_test_rate") or 0)
+		t["branch_rates"] = branch_by_parent.get(t.name) or []
 	return templates
 
 

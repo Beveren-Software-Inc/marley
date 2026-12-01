@@ -29,26 +29,12 @@ from healthcare.healthcare.lab_request_items import (
 from healthcare.healthcare.care_episode_guard import resolve_inpatient_admission_name
 
 
-def _get_lab_template_base_rate(template_name, patient_care_type=None):
-	template_doc = frappe.get_doc("Lab Test Template", template_name)
-	base = None
-	if (patient_care_type or "").strip().upper() == "OP":
-		op_rate = getattr(template_doc, "op_rate", None)
-		if flt(op_rate) > 0:
-			base = op_rate
-	if base in (None, ""):
-		base = (
-			getattr(template_doc, "lab_test_rate", None)
-			or getattr(template_doc, "rate", None)
-			or getattr(template_doc, "amount", None)
-		)
-	if base:
-		return flt(base)
+def _get_lab_template_base_rate(template_name, patient_care_type=None, cost_center=None):
+	from healthcare.healthcare.lab_request_items import resolve_lab_template_rate
 
-	# Fallback for legacy rows where only service_pricing exists.
-	first_pricing = (getattr(template_doc, "service_pricing", None) or [None])[0]
-	if first_pricing and getattr(first_pricing, "price", None):
-		return flt(first_pricing.price)
+	rate = resolve_lab_template_rate(template_name, patient_care_type, cost_center)
+	if rate > 0:
+		return flt(rate)
 	return 0
 
 
@@ -642,7 +628,10 @@ def book_lab_and_forward(service_request_name):
 		"OP" if sr.patient_visit else "IP" if sr.inpatient_record else None
 	)
 	specs = expand_lab_test_specs(
-		request_items, sr.patient, patient_care_type=patient_care_type
+		request_items,
+		sr.patient,
+		patient_care_type=patient_care_type,
+		cost_center=getattr(sr, "cost_center", None),
 	)
 	specs = apply_discounts_to_specs(specs, request_items)
 	if not specs:
@@ -809,7 +798,10 @@ def create_missing_lab_tests_for_booked_request(service_request_name):
 		"OP" if sr.patient_visit else "IP" if sr.inpatient_record else None
 	)
 	specs = expand_lab_test_specs(
-		request_items, sr.patient, patient_care_type=patient_care_type
+		request_items,
+		sr.patient,
+		patient_care_type=patient_care_type,
+		cost_center=getattr(sr, "cost_center", None),
 	)
 	specs = apply_discounts_to_specs(specs, request_items)
 

@@ -3,7 +3,7 @@ import { Pencil, FlaskConical, X, ExternalLink } from 'lucide-react'
 
 // ─── Types ───────────────────────────────────────────────────────────────────
 
-interface PricingRow        { patient_category: string; price: number }
+interface BranchRateRow { branch: string; op_rate?: number | null; ip_rate?: number | null }
 interface GroupRow          { lab_test_template: string; lab_test_description: string; group_event: string; group_test_uom: string; secondary_uom: string }
 interface NormalRow         { lab_test_event: string; lab_test_uom: string; normal_range: string; secondary_uom: string; conversion_factor: string }
 interface DescriptiveRow    { particulars: string }
@@ -29,7 +29,9 @@ interface TemplateDetail {
   worksheet_instructions: string
   legend_print_position: string
   result_legend: string
-  pricing: PricingRow[]
+  branch_rates?: BranchRateRow[]
+  op_rate?: number | null
+  lab_test_rate?: number | null
   lab_test_groups: GroupRow[]
   normal_test_templates: NormalRow[]
   descriptive_test_templates: DescriptiveRow[]
@@ -167,27 +169,30 @@ export const LabTestTemplateDetailPanel = ({
                 <InfoRow label="Item Group" value={detail.lab_test_group} />
               </SectionCard>
 
-              {/* Pricing tiers */}
-              {detail.pricing?.length > 0 && (
-                <SectionCard title={`Pricing (${detail.pricing.length} tier${detail.pricing.length !== 1 ? 's' : ''})`}>
+              <SectionCard title="Rates">
+                <InfoRow label="OP Rate" value={detail.op_rate != null ? String(detail.op_rate) : ''} />
+                <InfoRow label="IP Rate" value={detail.lab_test_rate != null ? String(detail.lab_test_rate) : ''} />
+                {detail.branch_rates && detail.branch_rates.length > 0 && (
                   <table className="min-w-full text-sm my-2">
                     <thead>
                       <tr className="text-left">
-                        <th className="text-xs font-semibold text-slate-500 pb-1 pr-6">Patient Category</th>
-                        <th className="text-xs font-semibold text-slate-500 pb-1 text-right">Price</th>
+                        <th className="text-xs font-semibold text-slate-500 pb-1 pr-4">Branch</th>
+                        <th className="text-xs font-semibold text-slate-500 pb-1 pr-4 text-right">OP</th>
+                        <th className="text-xs font-semibold text-slate-500 pb-1 text-right">IP</th>
                       </tr>
                     </thead>
                     <tbody>
-                      {detail.pricing.map((r, i) => (
+                      {detail.branch_rates.map((r, i) => (
                         <tr key={i} className="border-t border-slate-100">
-                          <td className="py-1.5 pr-6 text-slate-700">{r.patient_category || '—'}</td>
-                          <td className="py-1.5 text-slate-800 font-medium text-right">{r.price != null ? r.price.toLocaleString(undefined, { minimumFractionDigits: 2 }) : '—'}</td>
+                          <td className="py-1.5 pr-4 text-slate-700">{r.branch || '—'}</td>
+                          <td className="py-1.5 pr-4 text-right">{r.op_rate ?? '—'}</td>
+                          <td className="py-1.5 text-right">{r.ip_rate ?? '—'}</td>
                         </tr>
                       ))}
                     </tbody>
                   </table>
-                </SectionCard>
-              )}
+                )}
+              </SectionCard>
 
               {/* Normal test items (Single / Compound) */}
               {detail.normal_test_templates?.length > 0 && (
