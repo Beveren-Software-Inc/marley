@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react'
-import { Activity, Eye, FlaskConical, Plus, Stethoscope, X } from 'lucide-react'
+import { Activity, Eye, FlaskConical, Plus, ShieldCheck, Stethoscope, X } from 'lucide-react'
 import { fetchAdmissionInclusionOptions, type PackageInclusionSettings } from '../../services/inpatientRecords'
 
 const icons = {
@@ -7,7 +7,7 @@ const icons = {
   include_observation: Eye,
   include_therapy_sessions: Activity,
   include_consultations: Stethoscope,
-  include_medical_supervision: Stethoscope,
+  include_medical_supervision: ShieldCheck,
 }
 
 export function PackageInclusionEditor({ settings, disabled, editable, onChange }: {

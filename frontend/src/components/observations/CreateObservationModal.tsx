@@ -12,7 +12,7 @@ import { createObservation, fetchObservationLevelDetails } from '../../services/
 import { fetchHealthcarePractitioners, fetchMedicalDepartments, type LinkFieldOption, fetchPatientVisits, fetchObservationLevels } from '../../services/common'
 import { searchPatients, fetchPatients, type PatientListItem } from '../../services/patients'
 import { toast } from '../../hooks/useToast'
-import { fetchInpatientRecords } from '../../services/inpatientRecords'
+import { fetchInpatientRecord, fetchInpatientRecords } from '../../services/inpatientRecords'
 import { useCareContext } from '../../providers/CareContextProvider'
 import { toDatetimeLocalValue } from '../../utils/datetimeLocal'
 import { localDateInputValue } from '../../utils/formatDate'
@@ -42,7 +42,7 @@ export const CreateObservationModal = ({ onClose, onSuccess, initialPatient }: C
     start_date: localDateInputValue(),
     practitioner: '',
     department: '',
-    admission_no: (isIPMode && activeAdmission) ? activeAdmission : '',
+    admission_no: '',
     patient_visit: (isOPMode && activeVisit) ? activeVisit : '',
     observation_level: '',
     note: '',
@@ -101,6 +101,55 @@ export const CreateObservationModal = ({ onClose, onSuccess, initialPatient }: C
   const [admissionQuery, setAdmissionQuery] = useState('')
   const [admissionLoading, setAdmissionLoading] = useState(false)
   const [selectedAdmissionLabel, setSelectedAdmissionLabel] = useState('')
+  const [admissionResolving, setAdmissionResolving] = useState(isIPMode)
+  const [admissionLookupError, setAdmissionLookupError] = useState(false)
+
+  // Resolve only this patient's selected case or a single active admission.
+  useEffect(() => {
+    let cancelled = false
+    setFormData(prev => ({ ...prev, admission_no: '' }))
+    setSelectedAdmissionLabel('')
+    setAdmissionQuery('')
+    setAdmissionLookupError(false)
+    if (!isIPMode || !formData.patient) {
+      setAdmissionResolving(false)
+      return
+    }
+    const patient = formData.patient
+    setAdmissionResolving(true)
+    const resolveAdmission = async () => {
+      try {
+        const activeStatuses = ['Admitted', 'Discharge Scheduled', 'Discharge in Progress']
+        const response = activeAdmission
+          ? null
+          : await fetchInpatientRecords(undefined, undefined, patient, undefined, undefined, undefined, 1000)
+        const selected = activeAdmission ? await fetchInpatientRecord(activeAdmission) : null
+        const candidates = (selected ? [selected] : response?.data || [])
+          .filter(record => record.patient === patient && activeStatuses.includes(record.status))
+        if (cancelled) return
+        // Never choose a latest case when several admissions could apply.
+        const admission = candidates.length === 1 &&
+          (selected || response?.total_count === response?.data.length) ? candidates[0] : null
+        if (admission) {
+          setFormData(prev => prev.patient === patient && !prev.admission_no
+            ? { ...prev, admission_no: admission.name } : prev)
+          setSelectedAdmissionLabel(
+            admission.name + (admission.patient_name ? ' — ' + admission.patient_name : ''),
+          )
+        }
+      } catch (err) {
+        if (!cancelled) {
+          setAdmissionLookupError(true)
+          console.error('Failed to resolve observation admission:', err)
+        }
+      } finally {
+        if (!cancelled) setAdmissionResolving(false)
+      }
+    }
+    void resolveAdmission()
+    return () => { cancelled = true }
+  }, [isIPMode, activeAdmission, formData.patient])
+
 
   // Visit dropdown state (OP mode) - filtered by selected patient
   const [visitOptions, setVisitOptions] = useState<LinkFieldOption[]>([])
@@ -123,6 +172,11 @@ export const CreateObservationModal = ({ onClose, onSuccess, initialPatient }: C
 
     if (!formData.practitioner) {
       setError('Please select a doctor')
+      return
+    }
+
+    if (isIPMode && (admissionResolving || !formData.admission_no)) {
+      setError(admissionResolving ? 'Please wait while admissions load' : 'Please select an admission (IP mode active)')
       return
     }
 
@@ -643,14 +697,17 @@ export const CreateObservationModal = ({ onClose, onSuccess, initialPatient }: C
             {isIPMode && (
               <div>
                 <label className="block text-sm font-medium text-slate-700 mb-1 uppercase">
-                  Admission No
+                  Admission No <span className="text-red-500">*</span>
                 </label>
+                {admissionLookupError && !formData.admission_no && (
+                  <p className="mb-1 text-xs text-red-600">Admission lookup failed. Open the dropdown to search and select the admission.</p>
+                )}
                 <div className="relative" data-filter-dropdown>
-                  {activeAdmission ? (
+                  {activeAdmission && formData.admission_no === activeAdmission ? (
                     <div>
                       <input
                         type="text"
-                        value={formData.admission_no}
+                        value={selectedAdmissionLabel || formData.admission_no}
                         readOnly
                         className="w-full rounded-md border border-slate-300 px-3 py-2 text-sm bg-slate-100 cursor-not-allowed"
                       />
@@ -675,9 +732,9 @@ export const CreateObservationModal = ({ onClose, onSuccess, initialPatient }: C
                           }
                         }}
                         onBlur={() => setTimeout(() => setAdmissionOpen(false), 200)}
-                        placeholder={formData.patient ? 'SEARCH OR CHOOSE ADMISSION' : 'SELECT PATIENT FIRST'}
+                        placeholder={admissionResolving ? 'Loading admissions...' : formData.patient ? 'SEARCH OR CHOOSE ADMISSION' : 'SELECT PATIENT FIRST'}
                         className="w-full rounded-md border border-slate-300 px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-primary disabled:bg-slate-100"
-                        disabled={!formData.patient}
+                        disabled={!formData.patient || admissionResolving}
                         autoComplete="off"
                       />
                       {admissionOpen && formData.patient && (
@@ -691,6 +748,7 @@ export const CreateObservationModal = ({ onClose, onSuccess, initialPatient }: C
                               <button
                                 key={opt.value}
                                 type="button"
+                                onMouseDown={(event) => event.preventDefault()}
                                 onClick={() => handleAdmissionSelect(opt.value, opt.label)}
                                 className="w-full text-left px-3 py-2 text-sm hover:bg-slate-100 focus:bg-slate-100 focus:outline-none border-b border-slate-100 last:border-0"
                               >
@@ -819,7 +877,7 @@ export const CreateObservationModal = ({ onClose, onSuccess, initialPatient }: C
             </button>
             <button
               type="submit"
-              disabled={loading || (!isIPMode && !isOPMode) || (isOPMode && !formData.patient_visit)}
+              disabled={loading || (!isIPMode && !isOPMode) || (isIPMode && (admissionResolving || !formData.admission_no)) || (isOPMode && !formData.patient_visit)}
               className={CM_BTN_OUTLINE_SAVE}
             >
               {loading ? 'Creating...' : 'Create Observation'}
