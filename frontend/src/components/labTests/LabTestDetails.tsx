@@ -743,11 +743,9 @@ export const LabTestDetails = ({ labTestName, onUpdate }: LabTestDetailsProps) =
             <SectionTitle title="Lab Technician" />
             <div className="space-y-1">
               <Field
-                label="Doctor Name"
+                label="Lab Technician"
                 value={labTest.lab_technician_name || labTest.lab_technician}
               />
-              <Field label="Employee (legacy)" value={labTest.employee_name || labTest.employee} />
-              <Field label="Designation" value={labTest.employee_designation} />
             </div>
           </div>
 

@@ -55,6 +55,10 @@ class LabTest(Document):
 	def validate(self):
 		sync_inpatient_admission_fields(self)
 		self._copy_assigned_practitioner_from_service_request()
+		# Ordering doctor was sometimes stamped into Lab Technician — drop non-lab roles quietly.
+		from healthcare.api.common import clear_invalid_lab_technician
+
+		clear_invalid_lab_technician(self)
 		if self.template and not self.get("sample_instances"):
 			populate_sample_instances_from_template(self)
 
@@ -77,6 +81,16 @@ class LabTest(Document):
 		if self.get("is_legacy_import"):
 			return
 
+		from healthcare.api.common import (
+			apply_current_user_lab_technician_if_empty,
+			clear_invalid_lab_technician,
+		)
+
+		# Drop non-lab stamps (e.g. ordering GP wrongly stored as Lab Technician)
+		# and prefer the signed-in lab tech when available — never block submit.
+		clear_invalid_lab_technician(self)
+		apply_current_user_lab_technician_if_empty(self, replace_invalid=True)
+
 		if getattr(self.flags, "via_doctor_review", False):
 			# Doctor review may submit draft results the lab saved without a per-row technician.
 			# Inherit from a grouped sibling when possible; do not block the doctor review step.
@@ -84,26 +98,10 @@ class LabTest(Document):
 				_inherit_lab_technician_from_group(self)
 			return
 
-		allowed = self._lab_technician_allowed_roles()
+		# Soft repair only — missing / non-lab technician must not stop submit or result entry.
 		if not self.get("lab_technician"):
-			frappe.throw(
-				_(
-					"Lab Technician is required before submit. Choose an active Healthcare Practitioner "
-					"with Medical Role Lab Technologist or Lab Technician."
-				),
-				title=_("Missing Lab Technician"),
-			)
-		role = frappe.db.get_value("Healthcare Practitioner", self.lab_technician, "medical_role")
-		if role not in allowed:
-			frappe.throw(
-				_(
-					"Lab Technician must have Medical Role {0} or {1} (selected practitioner does not qualify)."
-				).format(
-					frappe.bold(allowed[0]),
-					frappe.bold(allowed[1]),
-				),
-				title=_("Invalid Lab Technician"),
-			)
+			_inherit_lab_technician_from_group(self)
+		clear_invalid_lab_technician(self)
 
 	def on_submit(self):
 		if self.get("is_legacy_import"):

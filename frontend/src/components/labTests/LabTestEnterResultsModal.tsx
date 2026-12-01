@@ -375,12 +375,15 @@ export function LabTestEnterResultsModal({
           : [{ file_name: '', document_type: '', transaction_no: '', upload_remarks: '' }]
         setResultDocuments(docs)
         const existingTech = (doc.lab_technician || '').trim()
+        const orderingDoctor = (doc.practitioner || doc.assigned_healthcare_practioner || '').trim()
         // Prefer the signed-in Lab Technician / Technologist when entering results.
-        // Existing values are often the ordering doctor (wrong field) and must not stick.
+        // Skip stamps that are clearly the ordering doctor — backend also clears non-lab roles.
+        const keepExisting =
+          Boolean(existingTech) && existingTech !== orderingDoctor
         if (defaultTech?.name) {
           setLabTechnician(defaultTech.name)
           setLabTechnicianQuery(defaultTech.label || defaultTech.name)
-        } else if (existingTech) {
+        } else if (keepExisting) {
           setLabTechnician(existingTech)
           setLabTechnicianQuery((doc.lab_technician_name || '').trim() || existingTech)
         } else {

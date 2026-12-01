@@ -2956,26 +2956,11 @@ def save_and_submit_lab_test(
         doc.lab_technician = lab_technician or None
 
     # Stamp / repair Lab Technician from the signed-in lab tech.
-    # Ordering doctors (or other non-lab roles) must not block result entry when a
-    # Lab Technician / Lab Technologist is the one saving results.
-    from healthcare.api.common import (
-        LAB_TECHNICIAN_MEDICAL_ROLES,
-        apply_current_user_lab_technician_if_empty,
-        _practitioner_is_lab_technician,
-    )
+    # Non-lab stamps (often the ordering GP) are replaced when the saver is a lab
+    # tech, otherwise cleared — never block result entry for doctors/nurses.
+    from healthcare.api.common import apply_current_user_lab_technician_if_empty
 
     apply_current_user_lab_technician_if_empty(doc, replace_invalid=True)
-    tech = (doc.get("lab_technician") or "").strip()
-    if tech and not _practitioner_is_lab_technician(tech):
-        # Clear invalid stamp so the clearer "required" path can apply on submit;
-        # for draft result save, reject with an actionable message.
-        frappe.throw(
-            _(
-                "Lab Technician must have Medical Role Lab Technologist or Lab Technician. "
-                "The value on this Lab Test ({0}) is not a lab role — clear it or pick a Lab Technician."
-            ).format(tech),
-            title=_("Invalid Lab Technician"),
-        )
 
     if custom_result is not None:
         doc.custom_result = custom_result

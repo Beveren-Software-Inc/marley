@@ -91,9 +91,6 @@ export interface LabTest {
   lab_test_group_name?: string
   is_group_lab_test?: number
   reference_document?: string
-  employee_name?: string
-  employee?: string
-  employee_designation?: string
   reviewed_by?: string
   reviewed_by_name?: string
   results_entered_datetime?: string

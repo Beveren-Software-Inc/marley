@@ -126,11 +126,20 @@ export function useBatchLabTestResults(
   )
 
   const resolveLabTechnicianId = useCallback(
-    (labTest: LabTest) =>
-      pendingLabTech[labTest.name]?.trim() ||
-      (labTest.lab_technician || '').trim() ||
-      (labTest.name in pendingResults ? defaultLabTechId : '') ||
-      '',
+    (labTest: LabTest) => {
+      const pending = pendingLabTech[labTest.name]?.trim() || ''
+      if (pending) return pending
+      const existing = (labTest.lab_technician || '').trim()
+      const orderingDoctor = (
+        labTest.practitioner ||
+        (labTest as { assigned_healthcare_practioner?: string }).assigned_healthcare_practioner ||
+        ''
+      ).trim()
+      // Do not re-send ordering doctor stamped as Lab Technician — backend clears it too.
+      if (existing && existing !== orderingDoctor) return existing
+      if (labTest.name in pendingResults && defaultLabTechId) return defaultLabTechId
+      return ''
+    },
     [pendingLabTech, pendingResults, defaultLabTechId]
   )
 
