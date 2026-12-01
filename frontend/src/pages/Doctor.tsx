@@ -971,13 +971,13 @@ export const DoctorPage = () => {
     )
   }
 
-  // Show Therapist Notes (read-only for doctors)
+  // Occupational Therapy Notes — same 24h edit/delete menu as Patient Progress Notes
   if (screen === 'ther') {
     return (
       <div className="flex flex-col">
         <PatientCareHeader selectedPatient={selectedPatient || ''} onPatientSelect={handlePatientSelect} patients={[]} />
         <div className="p-4">
-          <DashboardCard title="Occupational Therapy Notes">
+          <DashboardCard title="Occupational Therapy Notes" noHeightLimit>
             <ClinicalNotesList 
               patient={selectedPatient} 
               clinicalNoteType="Therapist Note"
@@ -985,6 +985,7 @@ export const DoctorPage = () => {
               scopeToCareContext={false}
               key={clinicalNotesRefreshKey}
               onPatientClick={handlePatientSelect}
+              allowEditWithin24h
             />
           </DashboardCard>
         </div>

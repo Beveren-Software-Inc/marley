@@ -1120,6 +1120,7 @@ export const NursePage = () => {
               key={clinicalNotesRefreshKey}
               onPatientClick={handlePatientSelect}
               onAdd={() => setShowTherapistNoteModal(true)}
+              allowEditWithin24h
             />
           </section>
         </div>

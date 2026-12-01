@@ -584,6 +584,11 @@ export const ClinicalNotesList = ({
             <th className="px-3 py-2 text-left text-xs font-semibold text-slate-600 uppercase">
               Note
             </th>
+            {allowEditWithin24h ? (
+              <th className="px-3 py-2 text-center text-xs font-semibold text-slate-600 uppercase w-16">
+                Actions
+              </th>
+            ) : null}
           </tr>
         </thead>
         <tbody className="divide-y divide-slate-200">
@@ -614,6 +619,14 @@ export const ClinicalNotesList = ({
                     {notePreview(note, 280)}
                   </div>
                 </td>
+                {allowEditWithin24h ? (
+                  <td
+                    className="px-2 py-2.5 text-center align-top"
+                    onClick={(e) => e.stopPropagation()}
+                  >
+                    {renderNoteActions(note)}
+                  </td>
+                ) : null}
               </tr>
             )
           })}
@@ -998,9 +1011,7 @@ export const ClinicalNotesList = ({
       {editNote ? (
         <EditClinicalNoteModal
           note={editNote}
-          title={
-            clinicalNoteType === 'Therapist Note' ? 'Edit Therapy Note' : 'Edit Clinical Note'
-          }
+          title={`Edit ${clinicalNoteTypeDisplayLabel(clinicalNoteType)}`}
           onClose={() => setEditNote(null)}
           onSuccess={() => {
             setEditNote(null)
