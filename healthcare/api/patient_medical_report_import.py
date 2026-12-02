@@ -169,6 +169,7 @@ def _parse_excel_rows(file_url: str) -> tuple[list[dict], dict[str, int]]:
 
 def _build_fields(row: dict) -> dict[str, Any]:
 	fields: dict[str, Any] = {
+		"patient_medical_report_01": 1,
 		"trans_no": row["trans_no"],
 		"ip_op_source": _cell_text(row.get("ip_op_source")) or None,
 		"reference_no": _cell_text(row.get("reference_no")) or None,

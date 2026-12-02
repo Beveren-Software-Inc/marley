@@ -7,6 +7,7 @@
  "doctype": "DocType",
  "engine": "InnoDB",
  "field_order": [
+  "visit_positive_finding_01",
   "sr_num",
   "code_num",
   "visit_num",
@@ -21,6 +22,12 @@
   "up_date"
  ],
  "fields": [
+  {
+   "default": "0",
+   "fieldname": "visit_positive_finding_01",
+   "fieldtype": "Check",
+   "label": "VISIT_POSITIVE_FINDING_01"
+  },
   {
    "fieldname": "visit_num",
    "fieldtype": "Link",

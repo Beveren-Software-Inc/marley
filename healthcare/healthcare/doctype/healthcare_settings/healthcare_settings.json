@@ -1119,7 +1119,7 @@
   },
   {
    "default": "0",
-   "description": "When enabled, Patient Medication Order lines marked Is Deduplicate (HIS re-prescription repeats that also exist on PATIENT_VISIT_PRESCRIPTION) are hidden on the form. Stored records are unchanged.",
+   "description": "When enabled, duplicate prescription lines are collapsed to the latest CR_DATE. That includes HIS vs OP PRESCIP_ID matches, same-PRESCIP_ID rewrites on the same day, and the same medicine+frequency written again the same day under a new PRESCIP_ID (another HIS script). Unique lines stay. Stored records are unchanged.",
    "fieldname": "hide_deduplicate_prescription",
    "fieldtype": "Check",
    "label": "Hide Deduplicate Prescription"
@@ -1314,7 +1314,7 @@
   },
   {
    "default": "0",
-   "description": "When enabled, Clinical Notes / Patient Progress Notes that share the same calendar day and the same text (including nested Oracle history versions) are collapsed to one row in lists and the OP clinical timeline. Stored records are unchanged.",
+   "description": "When enabled, Clinical Notes / Patient Progress Notes that share the same calendar day and the same text (including nested Oracle history versions) are collapsed to one row in lists and the OP clinical timeline. The kept row is the Patient Visit note if one exists, otherwise a blank-reference note, otherwise the latest VISIT_00_01_HISTORY copy. Stored records are unchanged.",
    "fieldname": "hide_duplicate_notes",
    "fieldtype": "Check",
    "label": "Hide Duplicate Notes"
@@ -1330,13 +1330,14 @@
   },
   {
    "default": "0",
-   "description": "When enabled, Clinical Notes whose reference is VISIT_00_01_HISTORY (Oracle visit diagnosis history) are hidden on Patient Progress Notes and other note lists. When disabled, those notes show in OP.",
+   "description": "When enabled, Clinical Notes whose reference is VISIT_00_01_HISTORY are hidden when a Patient Visit or blank-reference copy of the same day/text exists. If every copy is VISIT_00_01_HISTORY, only the latest one is shown. Unique history notes with no duplicate are hidden. Stored records are unchanged.",
    "fieldname": "hide_notes_where_reference_is_visit_00_01_history",
    "fieldtype": "Check",
    "label": "Hide Notes where Reference is VISIT_00_01_HISTORY "
   },
   {
    "default": "0",
+   "description": "When enabled, Patient Medication Orders imported from Oracle PATIENT_VISIT_PRESCRIPTION_HIS are hidden on prescription lists and the OP clinical timeline. Stored records are unchanged.",
    "fieldname": "hide_prescription_from_his",
    "fieldtype": "Check",
    "label": "Hide Prescription from HIS"

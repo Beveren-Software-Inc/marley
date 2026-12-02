@@ -74,20 +74,60 @@ def _apply_pmo_practitioner_display(doc_or_row) -> None:
 		set_val("healthcare_practitioner_name", None)
 
 
+def _fill_legacy_practitioner_on_entries(entries) -> None:
+	"""Legacy lines: if no Healthcare Practitioner, show Oracle User for ``cr_id``.
+
+	Display-only. ``CR_ID`` is USR_00_01.USR_NUM on Oracle User.
+	"""
+	if not entries:
+		return
+	from healthcare.api.usr_00_01_import import add_user_names, get_user_name
+
+	dicts = [e for e in entries if isinstance(e, dict)]
+	if dicts:
+		add_user_names(dicts, ("cr_id",))
+
+	for entry in entries:
+		is_dict = isinstance(entry, dict)
+		get = entry.get if is_dict else lambda k, d=None: getattr(entry, k, d)
+
+		def set_val(key, value, _entry=entry, _is_dict=is_dict):
+			if _is_dict:
+				_entry[key] = value
+			else:
+				try:
+					setattr(_entry, key, value)
+				except Exception:
+					pass
+
+		cr_id = get("cr_id") or get("username")
+		if not cr_id:
+			continue
+		label = cstr(get("cr_id_name") or "").strip() or cstr(get_user_name(cr_id) or "").strip()
+		if label:
+			set_val("cr_id_name", label)
+		else:
+			label = cstr(cr_id or "").strip()
+		if not label:
+			continue
+		# Prefer Oracle User for CR_ID over a visit-header practitioner copied
+		# onto the line (e.g. Healthcare Practitioner 93 "GM . .").
+		set_val("healthcare_practitioner_name", label)
+
+
 def _enrich_entry_practitioners_for_display(doc) -> None:
 	"""For older lines with no child doctor, expose the parent PMO doctor on the row for UI.
 
 	Does not write to the database — only enriches the in-memory / API payload.
+	Legacy HIS lines with no parent doctor use Oracle User for ``cr_id``.
 	"""
 	if not doc:
 		return
 	parent_hp = cstr(
 		getattr(doc, "practitioner", None) or getattr(doc, "healthcare_practitioner", None) or ""
 	).strip()
-	if not parent_hp:
-		return
 	parent_name = cstr(getattr(doc, "healthcare_practitioner_name", None) or "").strip()
-	if not parent_name:
+	if parent_hp and not parent_name:
 		parent_name = frappe.db.get_value("Healthcare Practitioner", parent_hp, "practitioner_name") or parent_hp
 	for row in doc.get("medication_orders") or []:
 		if not hasattr(row, "healthcare_practitioner"):
@@ -103,9 +143,11 @@ def _enrich_entry_practitioners_for_display(doc) -> None:
 					or row.healthcare_practitioner
 				)
 			continue
-		row.healthcare_practitioner = parent_hp
-		if hasattr(row, "healthcare_practitioner_name"):
-			row.healthcare_practitioner_name = parent_name
+		if parent_hp and not cstr(getattr(row, "cr_id", None) or getattr(row, "username", None) or "").strip():
+			row.healthcare_practitioner = parent_hp
+			if hasattr(row, "healthcare_practitioner_name"):
+				row.healthcare_practitioner_name = parent_name
+	_fill_legacy_practitioner_on_entries(doc.get("medication_orders") or [])
 
 
 def _hide_deduplicate_prescription_enabled() -> bool:
@@ -113,16 +155,136 @@ def _hide_deduplicate_prescription_enabled() -> bool:
 	return bool(cint(frappe.db.get_single_value("Healthcare Settings", "hide_deduplicate_prescription")))
 
 
-def _filter_deduplicate_medication_entries(entries):
-	"""Drop HIS re-prescription lines flagged ``is_deduplicate`` when the setting is on."""
+def _hide_prescription_from_his_enabled() -> bool:
+	"""Healthcare Settings → Hide Prescription from HIS (Oracle PATIENT_VISIT_PRESCRIPTION_HIS)."""
+	try:
+		meta = frappe.get_meta("Healthcare Settings")
+		if not meta.has_field("hide_prescription_from_his"):
+			return False
+		return bool(cint(frappe.db.get_single_value("Healthcare Settings", "hide_prescription_from_his")))
+	except Exception:
+		return False
+
+
+def _pmo_has_his_flag() -> bool:
+	return bool(frappe.get_meta("Patient Medication Order").has_field("patient_visit_prescription_his"))
+
+
+def _medication_entry_value(entry, field):
+	if isinstance(entry, dict):
+		return entry.get(field)
+	return getattr(entry, field, None)
+
+
+def _medication_entry_recency_key(entry) -> tuple:
+	"""Latest HIS/OP copy: Oracle CR_DATE, then trans_date, then creation."""
+	return (
+		cstr(_medication_entry_value(entry, "cr_date") or ""),
+		cstr(_medication_entry_value(entry, "trans_date") or ""),
+		cstr(_medication_entry_value(entry, "creation") or ""),
+		cstr(_medication_entry_value(entry, "name") or ""),
+	)
+
+
+def _medication_entry_day(entry) -> str:
+	day = cstr(_medication_entry_value(entry, "date") or "")[:10]
+	if day:
+		return day
+	return cstr(_medication_entry_value(entry, "cr_date") or "")[:10]
+
+
+def _medication_same_day_item_key(entry) -> tuple[str, str, str]:
+	"""Same calendar day + same medicine (+ frequency) — HIS rewrites often get new PRESCIP_IDs."""
+	day = _medication_entry_day(entry)
+	raw = cstr(
+		_medication_entry_value(entry, "old_medicine_code")
+		or _medication_entry_value(entry, "medicine_no")
+		or _medication_entry_value(entry, "drug")
+		or ""
+	).strip()
+	code = raw.lstrip("0") or raw
+	if not code:
+		code = cstr(
+			_medication_entry_value(entry, "old_medicine_name")
+			or _medication_entry_value(entry, "medication")
+			or _medication_entry_value(entry, "drug_name")
+			or ""
+		).strip().lower()
+	freq = cstr(
+		_medication_entry_value(entry, "written_frequency")
+		or _medication_entry_value(entry, "patient_frequency")
+		or ""
+	).strip().lower()
+	return (day, code, freq)
+
+
+def _keep_latest_medication_entries(keep: list[bool], entries, idxs: list[int]) -> None:
+	live = [i for i in idxs if keep[i]]
+	if len(live) <= 1:
+		return
+	winner = max(live, key=lambda i: _medication_entry_recency_key(entries[i]))
+	for i in live:
+		keep[i] = i == winner
+
+
+def _collapse_duplicate_medication_entries(entries):
+	"""When Hide Deduplicate Prescription is on, keep one line per duplicate group.
+
+	Groups:
+	- Same ``prescrip_id`` with an ``is_deduplicate`` HIS copy of an OP line
+	- Same ``prescrip_id`` repeated on the same calendar day inside HIS
+	- Same medicine + frequency on the same day across HIS scripts (new PRESCIP_IDs)
+
+	Unique lines stay. A group keeps only the latest ``cr_date``.
+	"""
 	if not entries or not _hide_deduplicate_prescription_enabled():
 		return entries
-	filtered = []
-	for e in entries:
-		flag = e.get("is_deduplicate") if isinstance(e, dict) else getattr(e, "is_deduplicate", 0)
-		if not cint(flag):
-			filtered.append(e)
-	return filtered
+
+	keep = [True] * len(entries)
+	by_pid: dict[str, list[int]] = {}
+	for i, entry in enumerate(entries):
+		pid = cstr(_medication_entry_value(entry, "prescrip_id") or "").strip()
+		flagged = bool(cint(_medication_entry_value(entry, "is_deduplicate")))
+		if pid:
+			by_pid.setdefault(pid, []).append(i)
+		elif flagged:
+			keep[i] = False
+
+	for idxs in by_pid.values():
+		has_flag = any(
+			cint(_medication_entry_value(entries[i], "is_deduplicate")) for i in idxs
+		)
+		if has_flag:
+			if len(idxs) == 1:
+				keep[idxs[0]] = False
+				continue
+			_keep_latest_medication_entries(keep, entries, idxs)
+			continue
+		by_day: dict[str, list[int]] = {}
+		for i in idxs:
+			by_day.setdefault(_medication_entry_day(entries[i]), []).append(i)
+		for day_idxs in by_day.values():
+			if len(day_idxs) > 1:
+				_keep_latest_medication_entries(keep, entries, day_idxs)
+
+	by_item: dict[tuple[str, str, str], list[int]] = {}
+	for i, entry in enumerate(entries):
+		if not keep[i]:
+			continue
+		key = _medication_same_day_item_key(entry)
+		if not key[0] or not key[1]:
+			continue
+		by_item.setdefault(key, []).append(i)
+	for idxs in by_item.values():
+		if len(idxs) > 1:
+			_keep_latest_medication_entries(keep, entries, idxs)
+
+	return [entry for i, entry in enumerate(entries) if keep[i]]
+
+
+def _filter_deduplicate_medication_entries(entries):
+	"""Display-only collapse of HIS/OP duplicate prescription lines."""
+	return _collapse_duplicate_medication_entries(entries)
 
 
 @frappe.whitelist()
@@ -186,6 +348,8 @@ def get_medication_orders(
 			conditions.append("IFNULL(nursing_pharmacy_giveout, 0) = 0")
 		if frappe.get_meta("Patient Medication Order").has_field("is_pharmacy_give_out"):
 			conditions.append("IFNULL(is_pharmacy_give_out, 0) = 0")
+		if _hide_prescription_from_his_enabled() and _pmo_has_his_flag():
+			conditions.append("IFNULL(patient_visit_prescription_his, 0) = 0")
 		if search:
 			conditions.append(
 				"(name LIKE %(search)s OR patient_name LIKE %(search)s OR patient LIKE %(search)s)"
@@ -287,6 +451,8 @@ def get_medication_orders(
 			filters.append(['nursing_pharmacy_giveout', '!=', 1])
 		if frappe.get_meta("Patient Medication Order").has_field("is_pharmacy_give_out"):
 			filters.append(['is_pharmacy_give_out', '!=', 1])
+		if _hide_prescription_from_his_enabled() and _pmo_has_his_flag():
+			filters.append(['patient_visit_prescription_his', '!=', 1])
 		if care_context in ('Patient Visit', 'Inpatient Admission'):
 			filters.append(['care_context', '=', care_context])
 		if patient_encounter:
@@ -323,6 +489,8 @@ def get_medication_orders(
 			'written_frequency', 'old_medicine_code', 'old_medicine_name',
 			'no_of_days', 'time', 'is_pink', 'reference_no',
 			'is_long_acting_medicine', 'modified',
+			# Oracle CR_ID → Oracle User name when the line has no practitioner.
+			'cr_id', 'username',
 		]
 		if frappe.db.has_column('Inpatient Medication Order Entry', 'healthcare_practitioner'):
 			entry_fields.append('healthcare_practitioner')
@@ -347,6 +515,8 @@ def get_medication_orders(
 			entry_fields.append('stopped_by_name')
 		if frappe.db.has_column('Inpatient Medication Order Entry', 'is_deduplicate'):
 			entry_fields.append('is_deduplicate')
+		if frappe.db.has_column('Inpatient Medication Order Entry', 'prescrip_id'):
+			entry_fields.append('prescrip_id')
 		entries = frappe.get_all(
 			'Inpatient Medication Order Entry',
 			filters={
@@ -475,9 +645,7 @@ def get_medication_orders(
 		if owner and owner not in fullname_cache:
 			fullname_cache[owner] = frappe.utils.get_fullname(owner)
 		o['owner_full_name'] = fullname_cache.get(owner)
-		o['medication_orders'] = _filter_deduplicate_medication_entries(
-			entries_by_parent.get(o['name'], [])
-		)
+		o['medication_orders'] = entries_by_parent.get(o['name'], [])
 		parent_is_legacy = bool(
 			cint(o.get("legacy"))
 			or cint(o.get("patient_visit_prescription"))
@@ -490,7 +658,8 @@ def get_medication_orders(
 			if parent_is_legacy:
 				e['is_legacy'] = 1
 				e['is_legacy_line'] = 1
-			if parent_hp:
+			line_cr_id = cstr(e.get('cr_id') or e.get('username') or '').strip()
+			if parent_hp and not line_cr_id:
 				if not cstr(e.get('healthcare_practitioner') or '').strip():
 					e['healthcare_practitioner'] = parent_hp
 					e['healthcare_practitioner_name'] = parent_name or parent_hp
@@ -501,11 +670,26 @@ def get_medication_orders(
 						)
 						or e['healthcare_practitioner']
 					)
+		_fill_legacy_practitioner_on_entries(o['medication_orders'])
 
-	# HIS-only re-prescription docs can end up with no visible lines — drop them
-	# from the list so visit / prescription panels do not show empty duplicates.
+	# Collapse HIS/OP repeats across the loaded prescriptions, then drop empty
+	# parents so visit / prescription panels do not show leftover shells.
 	if _hide_deduplicate_prescription_enabled():
-		orders = [o for o in orders if o.get('medication_orders')]
+		flat = [e for o in orders for e in (o.get("medication_orders") or [])]
+		kept_names = {
+			cstr(_medication_entry_value(e, "name") or "")
+			for e in _collapse_duplicate_medication_entries(flat)
+		}
+		for o in orders:
+			o["medication_orders"] = [
+				e
+				for e in (o.get("medication_orders") or [])
+				if cstr(e.get("name") or "") in kept_names
+			]
+		orders = [o for o in orders if o.get("medication_orders")]
+
+	if _hide_prescription_from_his_enabled():
+		orders = [o for o in orders if not cint(o.get("patient_visit_prescription_his"))]
 
 	# Display name of whoever stopped / held each line — older rows only carry the
 	# ``stoped_by`` link, so resolve the practitioner name in one batched query.
@@ -1513,6 +1697,7 @@ def get_medication_order_by_id(name):
 	payload["medication_orders"] = _filter_deduplicate_medication_entries(
 		payload.get("medication_orders") or []
 	)
+	_fill_legacy_practitioner_on_entries(payload.get("medication_orders") or [])
 	apply_resolved_prescription_type(payload.get("medication_orders") or [])
 
 	return payload
@@ -2013,6 +2198,7 @@ def get_medication_order_by_inpatient_or_encounter(inpatient_record=None, patien
 	from healthcare.api.prescription_type_mapping import apply_resolved_prescription_type
 
 	merged_entries = _filter_deduplicate_medication_entries(merged_entries)
+	_fill_legacy_practitioner_on_entries(merged_entries)
 	apply_resolved_prescription_type(merged_entries)
 
 	result = primary.as_dict()

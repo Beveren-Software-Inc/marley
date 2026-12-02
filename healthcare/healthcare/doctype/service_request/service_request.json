@@ -19,6 +19,7 @@
   "cost_center",
   "expected_date",
   "legacy",
+  "visit_00_02",
   "hide_from_ui",
   "patient_detail_section",
   "patient",
@@ -667,6 +668,12 @@
    "fieldname": "legacy",
    "fieldtype": "Check",
    "label": "Legacy"
+  },
+  {
+   "default": "0",
+   "fieldname": "visit_00_02",
+   "fieldtype": "Check",
+   "label": "VISIT_00_02"
   },
   {
    "fieldname": "section_break_gemj",

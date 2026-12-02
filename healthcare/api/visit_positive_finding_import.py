@@ -140,6 +140,7 @@ def _parse_excel_rows(file_url: str) -> tuple[list[dict], dict[str, int]]:
 
 def _build_visit_positive_finding_fields(row: dict) -> dict[str, Any]:
 	fields: dict[str, Any] = {
+		"visit_positive_finding_01": 1,
 		"visit_num": row["visit_num"],
 		"sr_num": row.get("sr_num"),
 		"code_num": row["code_num"],

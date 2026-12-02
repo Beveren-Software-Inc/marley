@@ -6,6 +6,7 @@
  "editable_grid": 1,
  "engine": "InnoDB",
  "field_order": [
+  "medical_report",
   "transaction_no",
   "letter_issue_date",
   "source",
@@ -20,16 +21,35 @@
   "admission_date",
   "discharge_date",
   "practitioner",
+  "age",
+  "visit_regularity",
+  "given",
+  "prepared_by_id",
+  "psy_dr_id",
+  "branch_num",
   "sb_report_body",
   "reason_for_admission",
+  "details_notes",
   "diagnosis",
   "clinical_course",
   "treatment_given",
   "condition_on_discharge",
   "recommendations",
-  "report_status"
+  "report_status",
+  "section_break_oracle_audit",
+  "cr_id",
+  "cr_date",
+  "column_break_oracle_audit",
+  "up_id",
+  "up_date"
  ],
  "fields": [
+  {
+   "default": "0",
+   "fieldname": "medical_report",
+   "fieldtype": "Check",
+   "label": "MEDICAL_REPORT"
+  },
   {
    "fieldname": "transaction_no",
    "fieldtype": "Data",
@@ -121,6 +141,36 @@
    "options": "Healthcare Practitioner"
   },
   {
+   "fieldname": "age",
+   "fieldtype": "Data",
+   "label": "Age"
+  },
+  {
+   "fieldname": "visit_regularity",
+   "fieldtype": "Data",
+   "label": "Visit Regularity"
+  },
+  {
+   "fieldname": "given",
+   "fieldtype": "Data",
+   "label": "Given"
+  },
+  {
+   "fieldname": "prepared_by_id",
+   "fieldtype": "Data",
+   "label": "Prepared By ID"
+  },
+  {
+   "fieldname": "psy_dr_id",
+   "fieldtype": "Data",
+   "label": "PSY DR ID"
+  },
+  {
+   "fieldname": "branch_num",
+   "fieldtype": "Data",
+   "label": "Branch Num"
+  },
+  {
    "fieldname": "sb_report_body",
    "fieldtype": "Section Break",
    "label": "Report"
@@ -129,6 +179,11 @@
    "fieldname": "reason_for_admission",
    "fieldtype": "Small Text",
    "label": "Reason for Admission"
+  },
+  {
+   "fieldname": "details_notes",
+   "fieldtype": "Small Text",
+   "label": "Details Notes"
   },
   {
    "fieldname": "diagnosis",
@@ -162,6 +217,35 @@
    "label": "Status",
    "options": "Draft\nIssued\nCancelled",
    "in_list_view": 1
+  },
+  {
+   "fieldname": "section_break_oracle_audit",
+   "fieldtype": "Section Break",
+   "label": "Oracle Audit"
+  },
+  {
+   "fieldname": "cr_id",
+   "fieldtype": "Data",
+   "label": "CR ID"
+  },
+  {
+   "fieldname": "cr_date",
+   "fieldtype": "Data",
+   "label": "CR Date"
+  },
+  {
+   "fieldname": "column_break_oracle_audit",
+   "fieldtype": "Column Break"
+  },
+  {
+   "fieldname": "up_id",
+   "fieldtype": "Data",
+   "label": "UP ID"
+  },
+  {
+   "fieldname": "up_date",
+   "fieldtype": "Data",
+   "label": "UP Date"
   }
  ],
  "grid_page_length": 50,

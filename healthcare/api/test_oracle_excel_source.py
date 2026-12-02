@@ -74,6 +74,19 @@ class TestOracleExcelSourceRegistry(UnitTestCase):
 		self.assertEqual(tables[0]["required"], ["TRANS_NUM", "SUB_DR_GL_CODE"])
 		self.assertEqual(tables[1]["required"], ["TRANS_NUM", "LAB_SUB_NUM"])
 
+	def test_new_visit_line_buttons_point_at_oracle_tables(self):
+		self.assertEqual(ORACLE_SOURCES["service_request"]["tables"][0]["table"], "VISIT_00_02")
+		self.assertEqual(ORACLE_SOURCES["lab_test_visit"]["tables"][0]["table"], "VISIT_00_03")
+		self.assertEqual(ORACLE_SOURCES["visit_complain"]["tables"][0]["table"], "VISIT_COMPLAIN_01")
+		self.assertEqual(
+			ORACLE_SOURCES["visit_positive_finding"]["tables"][0]["table"], "VISIT_POSITIVE_FINDING_01"
+		)
+		self.assertEqual(
+			ORACLE_SOURCES["patient_medical_report"]["tables"][0]["table"], "PATIENT_MEDICAL_REPORT_01"
+		)
+		self.assertEqual(ORACLE_SOURCES["ip_medical_report"]["tables"][0]["table"], "MEDICAL_REPORT")
+		self.assertEqual(ORACLE_SOURCES["ip_medical_report"]["doctype"], "IP Medical Report")
+
 	def test_session_schedule_button_points_at_visit_00_05(self):
 		tables = ORACLE_SOURCES["session_schedule"]["tables"]
 
@@ -137,6 +150,32 @@ class TestOracleExcelSourceFiles(UnitTestCase):
 
 class TestOracleExcelSheetMatching(UnitTestCase):
 	"""Named sheets win over the chooser's declared table."""
+
+	def test_patient_medical_report_is_not_medical_report(self):
+		columns = [
+			"TRANS_NUM",
+			"PATIENT_NUM",
+			"IP_OP_SOURCE",
+			"REPORT_DATA_1_EN",
+		]
+		self.assertEqual(
+			_match_table("PATIENT_MEDICAL_REPORT_01", "PATIENT_MEDICAL_REPORT_01", columns),
+			"PATIENT_MEDICAL_REPORT_01",
+		)
+		self.assertEqual(
+			_match_table(
+				"PATIENT_MEDICAL_REPORT_01",
+				"Sheet1",
+				columns,
+				alone=True,
+				file_url="/private/files/PATIENT_MEDICAL_REPORT_01.xlsx",
+			),
+			"PATIENT_MEDICAL_REPORT_01",
+		)
+		self.assertEqual(
+			_match_table("MEDICAL_REPORT", "MEDICAL_REPORT", ["TRANS_NUM", "PATIENT_NUM", "VISIT_REGULARITY"]),
+			"MEDICAL_REPORT",
+		)
 
 	def test_sheet_name_beats_declared_table(self):
 		self.assertEqual(

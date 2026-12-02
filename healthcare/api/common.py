@@ -546,24 +546,31 @@ def fill_missing_practitioner_names(rows, field_map):
 	``{"admission_by_doctor": "admission_doctor_name"}``.
 
 	Legacy/imported rows often keep the practitioner id without the fetched name,
-	which makes the UI show a number. When the master has a practitioner_name we
-	return it; otherwise the row is left untouched so the UI can fall back to the id.
+	or copy the id into the name field (``practitioner_name`` = ``21``). When the
+	master has a practitioner_name we return it; otherwise the row is left
+	untouched so the UI can fall back to the id.
 	"""
 	if not rows:
 		return rows
 	mappings = [(pract, name) for pract, name in field_map.items() if pract and name]
+
+	def _name_is_placeholder(row, practitioner_field, name_field):
+		link = cstr(row.get(practitioner_field)).strip()
+		stored = cstr(row.get(name_field)).strip()
+		return bool(link) and (not stored or stored == link)
+
 	links = {
 		row.get(practitioner_field)
 		for row in rows
 		for practitioner_field, name_field in mappings
-		if row.get(practitioner_field) and not cstr(row.get(name_field)).strip()
+		if _name_is_placeholder(row, practitioner_field, name_field)
 	}
 	name_map = get_practitioner_name_map(links)
 	if not name_map:
 		return rows
 	for row in rows:
 		for practitioner_field, name_field in mappings:
-			if cstr(row.get(name_field)).strip():
+			if not _name_is_placeholder(row, practitioner_field, name_field):
 				continue
 			link = row.get(practitioner_field)
 			if link and link in name_map:

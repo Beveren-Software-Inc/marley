@@ -19,6 +19,9 @@ export type MedicationOrderLike = {
   written_frequency?: string | null
   date?: string | null
   start_date?: string | null
+  no_of_days?: string | number | null
+  duration?: string | number | null
+  time?: string | number | null
   /** Oracle CREATE_DATE — when the line was written on the visit / admission */
   trans_date?: string | null
   /** Oracle CR_DATE (often same as CREATE_DATE) */
@@ -40,6 +43,9 @@ export type MedicationOrderLike = {
   /** Doctor who prescribed / added this line */
   healthcare_practitioner?: string | null
   healthcare_practitioner_name?: string | null
+  /** Oracle CR_ID (USR_00_01.USR_NUM) on legacy lines */
+  cr_id?: string | number | null
+  cr_id_name?: string | null
 }
 
 export type PrescriptionPractitionerLike = {
@@ -223,15 +229,17 @@ export function displayMedicationRoute(order: MedicationOrderLike): string {
 }
 
 /**
- * Practitioner column: prefer the doctor on the medication line, then parent Rx doctor, else user_name.
- *
- * Parent PMOs store the doctor on `practitioner` (and sometimes `healthcare_practitioner`).
- * Older lines may have neither set — fall back to the header doctor name/link.
+ * Practitioner column: Oracle CR_ID (Oracle User name) first, then the doctor
+ * on the medication line, then the parent Rx doctor.
  */
 export function displayPrescriptionPractitioner(
   prescription: PrescriptionPractitionerLike,
   order?: MedicationOrderLike | null
 ): string {
+  const fromCrId =
+    text(order?.cr_id_name) || text(order?.cr_id) || text(order?.username)
+  if (fromCrId) return fromCrId
+
   const lineHp = text(order?.healthcare_practitioner)
   if (lineHp) {
     return text(order?.healthcare_practitioner_name) || lineHp
@@ -244,16 +252,36 @@ export function displayPrescriptionPractitioner(
   if (parentHp) {
     return text(prescription.healthcare_practitioner_name) || parentHp
   }
-  return (
-    text(prescription.healthcare_practitioner_name) ||
-    text(prescription.user_name) ||
-    text(order?.username) ||
-    '-'
-  )
+  return text(prescription.healthcare_practitioner_name) || text(prescription.user_name) || '-'
 }
 
 export function displayMedicationInstructions(order: MedicationOrderLike): string {
   return text(order.instructions)
+}
+
+/** Days for display: skip HIS placeholder 0 and use Oracle ``duration`` when needed. */
+export function displayMedicationDays(order: MedicationOrderLike): string {
+  const days = Number(order.no_of_days)
+  if (Number.isFinite(days) && days > 0) return String(days)
+  const duration = text(order.duration)
+  if (duration && duration !== '0' && duration !== '0.0') return duration
+  return ''
+}
+
+/** Administration time; Oracle/HIS midnight 0:00:00 is unset, not a real time. */
+export function displayMedicationTime(order: MedicationOrderLike): string {
+  const raw = text(order.time)
+  if (!raw) return ''
+  const normalized = raw.replace(/\s/g, '')
+  if (
+    normalized === '0' ||
+    normalized === '0:00:00' ||
+    normalized === '00:00:00' ||
+    normalized === '0:00'
+  ) {
+    return ''
+  }
+  return raw
 }
 
 function isMeaninglessInstructionDc(value: string): boolean {
