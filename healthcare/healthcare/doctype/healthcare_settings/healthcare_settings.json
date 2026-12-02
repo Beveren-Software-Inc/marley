@@ -1341,6 +1341,12 @@
    "fieldname": "hide_prescription_from_his",
    "fieldtype": "Check",
    "label": "Hide Prescription from HIS"
+  },
+  {
+   "default": "0",
+   "fieldname": "default_uom",
+   "fieldtype": "Check",
+   "label": "Default UOM as Unit in Pharmacy Give Out"
   }
  ],
  "issingle": 1,

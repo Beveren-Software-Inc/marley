@@ -510,6 +510,7 @@ def allocate_dispensing_lots_for_qty(
 	qty: float,
 	batch_no: str | None = None,
 	preferred_dispensing_lot: str | None = None,
+	allow_other_batches: bool = True,
 ) -> list[dict]:
 	"""FIFO-allocate qty across one or more Dispensing Lots (open next lot when short).
 
@@ -534,7 +535,7 @@ def allocate_dispensing_lots_for_qty(
 	preferred = (preferred_dispensing_lot or "").strip() or None
 	# Prefer lots on the selected batch first, then any other open lots for the item.
 	lots = _get_dispensing_lots_for_item(item_code, warehouse, batch_no, fifo=True)
-	if batch_no:
+	if batch_no and allow_other_batches:
 		extra = _get_dispensing_lots_for_item(item_code, warehouse, None, fifo=True)
 		seen = {(l.get("name") or "").strip() for l in lots}
 		for lot in extra:
@@ -546,6 +547,8 @@ def allocate_dispensing_lots_for_qty(
 	if preferred:
 		preferred_rows = [l for l in lots if (l.get("name") or "").strip() == preferred]
 		other_rows = [l for l in lots if (l.get("name") or "").strip() != preferred]
+		if not preferred_rows and not allow_other_batches:
+			frappe.throw(_("Selected dispensing lot is not available in the selected batch and warehouse."))
 		if not preferred_rows and frappe.db.exists("Dispensing Lot", preferred):
 			lot_doc = frappe.db.get_value(
 				"Dispensing Lot",
