@@ -78,6 +78,7 @@
   "prioritize_visit_date_on_visit_history",
   "hide_prescription_from_his",
   "prioritize_main_prescription_over_his",
+  "default_uom",
   "discount_section",
   "discount_limit",
   "orders_tab",
@@ -1365,6 +1366,9 @@
    "fieldname": "prioritize_main_prescription_over_his",
    "fieldtype": "Check",
    "label": "Prioritize Main Prescription over HIS"
+  },
+  {
+   "default": "0",
    "fieldname": "default_uom",
    "fieldtype": "Check",
    "label": "Default UOM as Unit in Pharmacy Give Out"
