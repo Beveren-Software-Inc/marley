@@ -75,6 +75,8 @@
   "column_break_xtad",
   "hide_notes_where_reference_is_visit_00_01_history",
   "hide_prescription_from_his",
+  "prioritize_main_prescription_over_his",
+  "default_uom",
   "discount_section",
   "discount_limit",
   "orders_tab",
@@ -1341,6 +1343,13 @@
    "fieldname": "hide_prescription_from_his",
    "fieldtype": "Check",
    "label": "Hide Prescription from HIS"
+  },
+  {
+   "default": "0",
+   "description": "When a Patient Visit already has PATIENT_VISIT_PRESCRIPTION, HIS copies for that visit are hidden. If the visit has no main prescription, the latest HIS line per PRESCRIP_ID (or medicine when the id is empty) is shown. Leave Hide Prescription from HIS unticked. Stored records are unchanged.",
+   "fieldname": "prioritize_main_prescription_over_his",
+   "fieldtype": "Check",
+   "label": "Prioritize Main Prescription over HIS"
   },
   {
    "default": "0",
