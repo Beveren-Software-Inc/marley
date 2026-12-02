@@ -21,6 +21,7 @@ import { getPatientActiveAdmission } from '../../services/inpatientRecords'
 import {
   fetchPharmacyGiveOutWarehouses,
   fetchItemRate,
+  fetchPharmacyGiveOutItemPricing,
   fetchPharmacyGiveOutServiceItems,
   type PharmacyGiveOutServiceItem,
 } from '../../services/pharmacyGiveOut'
@@ -61,6 +62,7 @@ interface RowStockState {
   loading: boolean
   dispensingLots: MedicineGivenDispensingLotOption[]
   loadingDispensingLots: boolean
+  error?: string
 }
 
 function shiftIndexMap<T>(prev: Record<number, T>, removedIndex: number): Record<number, T> {
@@ -118,7 +120,7 @@ function filterDispensingLotsByBatch(
   const keys = new Set(
     [batchMeta?.batch_name, batchMeta?.batch_id, batchValue].filter(Boolean) as string[]
   )
-  return lots.filter((lot) => !lot.batch_no || keys.has(lot.batch_no))
+  return lots.filter((lot) => Boolean(lot.batch_no && keys.has(lot.batch_no)))
 }
 
 function dispensingLotToOptions(lots: MedicineGivenDispensingLotOption[]): LinkFieldOption[] {
@@ -475,6 +477,10 @@ export function NursingPharmacyGiveOutModal({
   const [practitionerOptions, setPractitionerOptions] = useState<LinkFieldOption[]>([])
   const [practitionerLoading, setPractitionerLoading] = useState(false)
   const [rows, setRows] = useState<GiveOutRow[]>([])
+  const rowsRef = useRef(rows)
+  rowsRef.current = rows
+  const rateRequests = useRef(new Map<string, symbol>())
+
   const [drugQueries, setDrugQueries] = useState<Record<number, string>>({})
   const [drugOptions, setDrugOptions] = useState<Record<number, LinkFieldOption[]>>({})
   const [drugLoading, setDrugLoading] = useState<Record<number, boolean>>({})
@@ -486,6 +492,11 @@ export function NursingPharmacyGiveOutModal({
   const [dispensingLotQueries, setDispensingLotQueries] = useState<Record<number, string>>({})
   const [giveOutWarehouses, setGiveOutWarehouses] = useState<{ name: string; label: string }[]>([])
   const [selectedWarehouse, setSelectedWarehouse] = useState('')
+  const warehouseRef = useRef(selectedWarehouse)
+  warehouseRef.current = selectedWarehouse
+  const stockRequests = useRef(new Map<string, symbol>())
+  const lotRequests = useRef(new Map<string, symbol>())
+
   const [miniWarehouse, setMiniWarehouse] = useState<string | undefined>()
   const [pharmacyWarehouse, setPharmacyWarehouse] = useState<string | undefined>()
   const [branchCostCenter, setBranchCostCenter] = useState<string | undefined>()
@@ -700,13 +711,14 @@ export function NursingPharmacyGiveOutModal({
 
         const mapped = stockEntries.map((e) => mapEntryToRow(e, startDate))
         const withRates = await Promise.all(
-          mapped.map(async (r) => ({
-            ...r,
-            rate: r.drug
-              ? await fetchItemRate(r.drug, r.uom).catch(() => 0)
-              : undefined,
-          }))
+          mapped.map(async (r) => {
+            if (!r.drug) return r
+            const pricing = await fetchPharmacyGiveOutItemPricing(r.drug, r.uom)
+              .catch(() => ({ uom: r.uom, rate: 0 }))
+            return { ...r, uom: pricing.uom || r.uom, rate: Number(pricing.rate) || 0 }
+          })
         )
+        if (cancelled) return
         setRows(withRates)
         const queries: Record<number, string> = {}
         const uomLabels: Record<number, string> = {}
@@ -752,94 +764,78 @@ export function NursingPharmacyGiveOutModal({
     setRows((prev) => prev.map((r, i) => (i === index ? { ...r, ...patch } : r)))
   }
 
-  const loadRowRate = async (index: number, drug: string, uom?: string) => {
+  const loadRowRate = async (index: number, drug: string, uom?: string, useDefault = false) => {
     const drugCode = drug.trim()
-    if (!drugCode) return
-    setRows((prev) => prev.map((r, i) => (i === index ? { ...r, rate: undefined } : r)))
+    const rowKey = rows[index]?.rowKey
+    if (!drugCode || !rowKey) return
+    const request = Symbol()
+    rateRequests.current.set(rowKey, request)
+    setRows((prev) => prev.map((r) => r.rowKey === rowKey ? { ...r, rate: undefined } : r))
     try {
-      const rate = await fetchItemRate(drugCode, uom)
-      setRows((prev) =>
-        prev.map((r, i) => (i === index && r.drug === drugCode ? { ...r, rate } : r))
-      )
-    } catch {
-      setRows((prev) =>
-        prev.map((r, i) => (i === index && r.drug === drugCode ? { ...r, rate: 0 } : r))
-      )
-    }
-  }
-
-  const autoApplyStockSelection = async (
-    index: number,
-    opts: MedicineGivenStockOptions
-  ) => {
-    if (displayBatchAndLot) return
-
-    const fifoBatch = pickFifoBatch(opts.batches || [])
-    if ((opts.has_batch_no || opts.requires_dispensing_lot) && fifoBatch) {
-      const batchValue = fifoBatch.batch_name || fifoBatch.batch_id
-      await handleRowBatchChange(index, batchValue, fifoBatch, { autoMode: true, stockOpts: opts })
-      return
-    }
-
-    if (opts.requires_dispensing_lot) {
-      const lots = opts.dispensing_lots || []
-      const firstLot = pickFirstDispensingLot(lots)
-      if (firstLot) {
-        updateRow(index, { dispensing_lot: firstLot.name })
+      const pricing = useDefault
+        ? await fetchPharmacyGiveOutItemPricing(drugCode, uom)
+        : { rate: await fetchItemRate(drugCode, uom), uom }
+      if (rateRequests.current.get(rowKey) !== request) return
+      const currentIndex = rowsRef.current.findIndex(r => r.rowKey === rowKey && r.drug === drugCode)
+      if (currentIndex < 0) return
+      setRows((prev) => prev.map((r) => r.rowKey === rowKey && r.drug === drugCode
+        ? { ...r, rate: Number(pricing.rate) || 0, ...(useDefault ? { uom: pricing.uom || uom } : {}) } : r))
+      if (useDefault) {
+        setUomQueries(prev => ({ ...prev, [currentIndex]: pricing.uom || uom || '' }))
       }
+    } catch {
+      if (rateRequests.current.get(rowKey) !== request) return
+      setRows((prev) => prev.map((r) => r.rowKey === rowKey && r.drug === drugCode ? { ...r, rate: 0 } : r))
     }
   }
 
   const loadRowStock = async (
-    index: number,
-    drugCode: string,
-    admission: string,
-    warehouse: string
+    index: number, drugCode: string, admission: string, warehouse: string
   ) => {
     const drug = drugCode.trim()
-    if (!drug || !warehouse) {
-      setRowStock((prev) => {
-        const next = { ...prev }
-        delete next[index]
-        return next
-      })
-      return
+    const rowKey = rowsRef.current[index]?.rowKey
+    if (!drug || !warehouse || !rowKey) return
+    const request = Symbol()
+    stockRequests.current.set(rowKey, request)
+    const currentIndex = () => {
+      if (stockRequests.current.get(rowKey) !== request || warehouseRef.current !== warehouse) return -1
+      return rowsRef.current.findIndex(r => r.rowKey === rowKey && r.drug === drug)
     }
-
-    setRowStock((prev) => ({
-      ...prev,
-      [index]: {
-        options: prev[index]?.options ?? null,
-        loading: true,
-        dispensingLots: [],
-        loadingDispensingLots: false,
-      },
-    }))
-
+    setRowStock(prev => ({ ...prev, [index]: {
+      options: null, loading: true, dispensingLots: [], loadingDispensingLots: false,
+    } }))
     try {
       const opts = await fetchMedicineGivenStockOptions(admission, drug, warehouse)
-      setRowStock((prev) => ({
-        ...prev,
-        [index]: {
-          options: opts,
-          loading: false,
-          dispensingLots: opts.requires_dispensing_lot ? opts.dispensing_lots || [] : [],
-          loadingDispensingLots: false,
-        },
-      }))
-      if (!displayBatchAndLot) {
-        await autoApplyStockSelection(index, opts)
+      const i = currentIndex()
+      if (i < 0) return
+      setRowStock(prev => ({ ...prev, [i]: {
+        options: opts, loading: false, dispensingLots: [], loadingDispensingLots: false,
+      } }))
+      const row = rowsRef.current[i]
+      const batch = (row.batch_no && findBatchMeta(opts.batches || [], row.batch_no))
+        || (!displayBatchAndLot ? pickFifoBatch(opts.batches || []) : undefined)
+      if (batch) {
+        setBatchQueries(prev => ({ ...prev, [i]: findOptionLabel(batchToOptions(opts.batches), batch.batch_name || batch.batch_id) }))
+        await handleRowBatchChange(i, batch.batch_name || batch.batch_id, batch, { stockOpts: opts })
+      } else if (opts.has_batch_no || opts.batches.length > 0) {
+        updateRow(i, { batch_no: '', dispensing_lot: '' })
+        setBatchQueries(prev => ({ ...prev, [i]: '' }))
+        setDispensingLotQueries(prev => ({ ...prev, [i]: '' }))
+      } else if (opts.requires_dispensing_lot) {
+        const lot = pickFirstDispensingLot(opts.dispensing_lots || [])
+        if (lot) {
+          updateRow(i, { dispensing_lot: lot.name })
+          setDispensingLotQueries(prev => ({ ...prev, [i]: lot.label || lot.name }))
+        }
+        setRowStock(prev => ({ ...prev, [i]: { ...prev[i], dispensingLots: opts.dispensing_lots || [] } }))
       }
     } catch {
-      setRowStock((prev) => ({
-        ...prev,
-        [index]: {
-          options: null,
-          loading: false,
-          dispensingLots: [],
-          loadingDispensingLots: false,
-        },
-      }))
+      const i = currentIndex()
+      if (i < 0) return
+      setRowStock(prev => ({ ...prev, [i]: {
+        options: null, loading: false, dispensingLots: [], loadingDispensingLots: false,
+        error: 'Unable to load batches. Reselect the medicine or warehouse to retry.',
+      } }))
     }
   }
 
@@ -854,6 +850,8 @@ export function NursingPharmacyGiveOutModal({
   }, [admissionId, selectedWarehouse, displayBatchAndLot, rows.map((r) => r.drug).join('\0')])
 
   const handleWarehouseChange = async (warehouse: string) => {
+    stockRequests.current.clear()
+    lotRequests.current.clear()
     setSelectedWarehouse(warehouse)
     setDrugOptions({})
     setRows((prev) =>
@@ -914,101 +912,43 @@ export function NursingPharmacyGiveOutModal({
   }
 
   const handleRowBatchChange = async (
-    index: number,
-    batchValue: string,
-    batchMeta?: MedicineGivenBatchOption,
-    opts?: { autoMode?: boolean; stockOpts?: MedicineGivenStockOptions }
+    index: number, batchValue: string, batchMeta?: MedicineGivenBatchOption,
+    opts?: { stockOpts?: MedicineGivenStockOptions }
   ) => {
-    const row = rows[index]
+    const row = rowsRef.current[index]
     if (!row) return
-
-    const soBatchNo = batchMeta?.batch_name || batchValue
-    const dispensingBatchFilter =
-      batchMeta?.batch_id || batchMeta?.batch_name || batchValue
-
-    updateRow(index, { batch_no: soBatchNo, dispensing_lot: '' })
-
+    const request = Symbol()
+    lotRequests.current.set(row.rowKey, request)
+    const batchNo = batchMeta?.batch_name || batchValue
+    const warehouse = selectedWarehouse
+    updateRow(index, { batch_no: batchNo, dispensing_lot: '' })
+    setDispensingLotQueries(prev => ({ ...prev, [index]: '' }))
     const stock = opts?.stockOpts ?? rowStock[index]?.options
-    const admission = admissionId
-    const drugCode = (row.drug || '').trim()
-    if ((!admission && !selectedWarehouse) || !drugCode) {
-      setRowStock((prev) => ({
-        ...prev,
-        [index]: {
-          ...prev[index],
-          dispensingLots: [],
-          loadingDispensingLots: false,
-        },
-      }))
-      return
+    setRowStock(prev => ({ ...prev, [index]: {
+      ...prev[index], error: undefined, dispensingLots: [], loadingDispensingLots: Boolean(batchNo && stock?.requires_dispensing_lot),
+    } }))
+    if (!batchNo || !stock?.requires_dispensing_lot) return
+    const currentIndex = () => {
+      if (lotRequests.current.get(row.rowKey) !== request || warehouseRef.current !== warehouse) return -1
+      return rowsRef.current.findIndex(r => r.rowKey === row.rowKey && r.drug === row.drug && r.batch_no === batchNo)
     }
-
-    if (!stock?.requires_dispensing_lot) {
-      setRowStock((prev) => ({
-        ...prev,
-        [index]: {
-          ...prev[index],
-          dispensingLots: [],
-          loadingDispensingLots: false,
-        },
-      }))
-      return
-    }
-
-    if (!dispensingBatchFilter) {
-      setRowStock((prev) => ({
-        ...prev,
-        [index]: {
-          ...prev[index],
-          dispensingLots: stock.dispensing_lots || [],
-          loadingDispensingLots: false,
-        },
-      }))
-      return
-    }
-
-    setRowStock((prev) => ({
-      ...prev,
-      [index]: { ...prev[index], loadingDispensingLots: true, dispensingLots: [] },
-    }))
     try {
-      let dlRows = await fetchMedicineGivenDispensingLots(
-        admission,
-        drugCode,
-        dispensingBatchFilter,
-        selectedWarehouse || undefined
-      )
-      if (dlRows.length === 0) {
-        const fallbackPool = [
-          ...(rowStock[index]?.dispensingLots || []),
-          ...(stock.dispensing_lots || []),
-        ]
-        dlRows = filterDispensingLotsByBatch(fallbackPool, batchMeta, dispensingBatchFilter)
-      }
-      setRowStock((prev) => ({
-        ...prev,
-        [index]: { ...prev[index], dispensingLots: dlRows, loadingDispensingLots: false },
-      }))
-      if (opts?.autoMode && !displayBatchAndLot) {
-        const firstLot = pickFirstDispensingLot(dlRows)
-        if (firstLot) {
-          updateRow(index, { batch_no: soBatchNo, dispensing_lot: firstLot.name })
-        }
+      const result = await fetchMedicineGivenDispensingLots(admissionId, row.drug, batchNo, warehouse)
+      const i = currentIndex()
+      if (i < 0) return
+      const lots = filterDispensingLotsByBatch(result, batchMeta, batchNo)
+      setRowStock(prev => ({ ...prev, [i]: { ...prev[i], dispensingLots: lots, loadingDispensingLots: false } }))
+      const first = pickFirstDispensingLot(lots)
+      if (first) {
+        updateRow(i, { dispensing_lot: first.name })
+        setDispensingLotQueries(prev => ({ ...prev, [i]: first.label || first.name }))
       }
     } catch {
-      const fallbackPool = stock.dispensing_lots || []
-      setRowStock((prev) => ({
-        ...prev,
-        [index]: {
-          ...prev[index],
-          dispensingLots: filterDispensingLotsByBatch(
-            fallbackPool,
-            batchMeta,
-            dispensingBatchFilter
-          ),
-          loadingDispensingLots: false,
-        },
-      }))
+      const i = currentIndex()
+      if (i < 0) return
+      setRowStock(prev => ({ ...prev, [i]: {
+        ...prev[i], loadingDispensingLots: false, error: 'Unable to load dispensing lots. Reselect the batch to retry.',
+      } }))
     }
   }
 
@@ -1044,7 +984,7 @@ export function NursingPharmacyGiveOutModal({
       setUomQueries((prev) => ({ ...prev, [index]: stockUom }))
     }
     setDrugOptions((prev) => ({ ...prev, [index]: [] }))
-    void loadRowRate(index, opt.name, stockUom || undefined)
+    void loadRowRate(index, opt.name, stockUom || undefined, true)
     if (selectedWarehouse) {
       void loadRowStock(index, opt.name, admissionId, selectedWarehouse)
     }
@@ -1081,24 +1021,18 @@ export function NursingPharmacyGiveOutModal({
       }
       const stockState = rowStock[index]
       const stockOpts = stockState?.options
-      if (displayBatchAndLot && stockOpts) {
-        const showBatchPicker = Boolean(
-          (stockOpts.has_batch_no || stockOpts.requires_dispensing_lot) &&
-            stockOpts.batches.length > 0
-        )
-        if (showBatchPicker && !row.batch_no?.trim()) {
+      if (displayBatchAndLot) {
+        if (!stockOpts || stockState?.loading || stockState?.loadingDispensingLots || stockState?.error) {
+          setError(stockState?.error || 'Please wait for medicine stock details to load')
+          return
+        }
+        if ((stockOpts.has_batch_no || stockOpts.batches.length > 0) && !row.batch_no?.trim()) {
           setError(`Please select a batch for ${row.drug_name || row.drug}`)
           return
         }
-        if (stockOpts.requires_dispensing_lot) {
-          const availableLots =
-            (stockState?.dispensingLots?.length
-              ? stockState.dispensingLots
-              : stockOpts.dispensing_lots) || []
-          if (availableLots.length > 0 && !row.dispensing_lot?.trim()) {
-            setError(`Please select a dispensing lot for ${row.drug_name || row.drug}`)
-            return
-          }
+        if (stockOpts.requires_dispensing_lot && (stockState?.dispensingLots.length ?? 0) > 0 && !row.dispensing_lot?.trim()) {
+          setError(`Please select a dispensing lot for ${row.drug_name || row.drug}`)
+          return
         }
       }
     }
@@ -1551,10 +1485,9 @@ export function NursingPharmacyGiveOutModal({
                     const batchDisplay =
                       batchQueries[index] ??
                       (row.batch_no ? findOptionLabel(batchOptionList, row.batch_no) : '')
-                    const allDispensingLots =
-                      stockState?.dispensingLots?.length
-                        ? stockState.dispensingLots
-                        : stockOpts?.dispensing_lots || []
+                    const allDispensingLots = row.batch_no
+                      ? stockState?.dispensingLots || []
+                      : stockOpts?.has_batch_no ? [] : stockOpts?.dispensing_lots || []
                     const lotOptionList = dispensingLotToOptions(allDispensingLots)
                     const lotSearch = dispensingLotQueries[index] ?? ''
                     const filteredLotOptions = filterStockOptions(lotOptionList, lotSearch)
@@ -1697,7 +1630,7 @@ export function NursingPharmacyGiveOutModal({
                               <div>
                                 <label className="block text-xs font-medium text-slate-600 mb-1">
                                   Batch{' '}
-                                  {stockOpts?.requires_dispensing_lot ||
+                                  {stockOpts?.has_batch_no || stockOpts?.requires_dispensing_lot ||
                                   (stockOpts?.batches.length ?? 0) > 0 ? (
                                     <span className="text-red-500">*</span>
                                   ) : null}
@@ -1739,7 +1672,7 @@ export function NursingPharmacyGiveOutModal({
                                       setDispensingLotQueries((prev) => ({ ...prev, [index]: '' }))
                                     }}
                                   />
-                                ) : stockOpts?.requires_dispensing_lot ? (
+                                ) : stockOpts?.has_batch_no || stockOpts?.requires_dispensing_lot ? (
                                   <div className="rounded-md border border-amber-200 bg-amber-50 px-3 py-2 text-xs text-amber-800">
                                     No batches in stock at{' '}
                                     <span className="font-medium">{selectedWarehouse}</span>.

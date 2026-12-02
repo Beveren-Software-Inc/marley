@@ -144,6 +144,16 @@ export async function fetchItemRate(itemCode: string, uom?: string): Promise<num
   return Number(result?.rate) || 0
 }
 
+/** Resolve the optional give-out default and price together; quantities are unchanged. */
+export async function fetchPharmacyGiveOutItemPricing(itemCode: string, uom?: string) {
+  const { apiRequest } = await import('./apiClient')
+  const params = new URLSearchParams({ item_code: itemCode, use_giveout_default: '1' })
+  if (uom) params.set('uom', uom)
+  return apiRequest<{ uom?: string; rate: number }>(
+    `/api/method/healthcare.api.patient_medication_order.get_item_rate_api?${params.toString()}`
+  )
+}
+
 export interface PharmacyGiveOutServiceItem {
   id: string
   name: string
