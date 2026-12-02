@@ -371,6 +371,228 @@ def _note_references_visit_00_01_history(note: dict) -> bool:
 	return ref_dt == VISIT_00_01_HISTORY_DOCTYPE
 
 
+def _hide_unlinked_visit_history_notes_enabled() -> bool:
+	"""Healthcare Settings → Hide Notes where Visit History is not linked to Visit Completely."""
+	try:
+		meta = frappe.get_meta("Healthcare Settings")
+		if not meta.has_field("hide_unlinked_visit_history_notes"):
+			return False
+		return bool(
+			cint(
+				frappe.db.get_single_value(
+					"Healthcare Settings",
+					"hide_unlinked_visit_history_notes",
+				)
+			)
+		)
+	except Exception:
+		return False
+
+
+def _history_row_is_unlinked_to_visit(
+	patient_visit: str | None,
+	visit_num: str | None,
+	existing_visits: set[str] | None = None,
+) -> bool:
+	"""True when a VISIT_00_01_HISTORY row has no Patient Visit to show against.
+
+	A same-day Patient Visit with a different number (e.g. 859498 vs 859497) does
+	not count as linked.
+	"""
+	if cstr(patient_visit or "").strip():
+		return False
+	visit_num = cstr(visit_num or "").strip()
+	if visit_num and existing_visits is not None and visit_num in existing_visits:
+		return False
+	if visit_num and existing_visits is None:
+		return False
+	return True
+
+
+def _prioritize_visit_date_on_visit_history_enabled() -> bool:
+	"""Healthcare Settings → Prioritize Visit Date on Visit History."""
+	try:
+		meta = frappe.get_meta("Healthcare Settings")
+		if not meta.has_field("prioritize_visit_date_on_visit_history"):
+			return False
+		return bool(
+			cint(
+				frappe.db.get_single_value(
+					"Healthcare Settings",
+					"prioritize_visit_date_on_visit_history",
+				)
+			)
+		)
+	except Exception:
+		return False
+
+
+def _posting_on_visit_date(visit_date, posting_date) -> str:
+	"""Keep CR_DATE's time, put it on VISIT_00_01_HISTORY.visit_date's calendar day."""
+	day = cstr(visit_date or "")[:10]
+	if not day:
+		return cstr(posting_date or "")
+	stamp = cstr(posting_date or "")
+	time_part = ""
+	if "T" in stamp:
+		time_part = stamp.split("T", 1)[1][:8]
+	elif " " in stamp:
+		time_part = stamp.split(" ", 1)[1][:8]
+	if time_part:
+		return f"{day} {time_part}"
+	return day
+
+
+def _history_staging_by_name(history_names: list[str]) -> dict[str, dict]:
+	names = sorted({cstr(name).strip() for name in history_names if cstr(name).strip()})
+	if not names or not frappe.db.exists("DocType", VISIT_00_01_HISTORY_DOCTYPE):
+		return {}
+	rows = frappe.get_all(
+		VISIT_00_01_HISTORY_DOCTYPE,
+		filters={"name": ["in", names]},
+		fields=["name", "patient_visit", "visit_num", "visit_date", "cr_date"],
+		limit_page_length=0,
+	)
+	return {cstr(row.name): row for row in rows}
+
+
+def _history_refs_unlinked_to_patient_visit(history_names: list[str]) -> set[str]:
+	"""History record keys with no Patient Visit (deleted / never imported)."""
+	names = sorted({cstr(name).strip() for name in history_names if cstr(name).strip()})
+	if not names:
+		return set()
+	if not frappe.db.exists("DocType", VISIT_00_01_HISTORY_DOCTYPE):
+		return set(names)
+	found = _history_staging_by_name(names)
+	visit_nums = {
+		cstr(row.get("visit_num")).strip()
+		for row in found.values()
+		if cstr(row.get("visit_num")).strip() and not cstr(row.get("patient_visit")).strip()
+	}
+	existing_visits: set[str] = set()
+	if visit_nums:
+		existing_visits = set(
+			frappe.get_all(
+				"Patient Visit",
+				filters={"name": ["in", list(visit_nums)]},
+				pluck="name",
+				limit_page_length=0,
+			)
+		)
+	unlinked: set[str] = set()
+	for name in names:
+		row = found.get(name)
+		if not row:
+			unlinked.add(name)
+			continue
+		if _history_row_is_unlinked_to_visit(
+			row.get("patient_visit"), row.get("visit_num"), existing_visits
+		):
+			unlinked.add(name)
+	return unlinked
+
+
+def _drop_unlinked_visit_history_notes(notes: list[dict] | None) -> list[dict]:
+	"""Display-only: drop VISIT_00_01_HISTORY notes that never linked to a visit."""
+	notes = list(notes or [])
+	if not notes or not _hide_unlinked_visit_history_notes_enabled():
+		return notes
+	hist_refs = [
+		cstr(note.get("reference_document") or note.get("reference_name") or "").strip()
+		for note in notes
+		if _note_references_visit_00_01_history(note)
+	]
+	unlinked = _history_refs_unlinked_to_patient_visit(hist_refs)
+	if not unlinked:
+		return notes
+	kept: list[dict] = []
+	for note in notes:
+		if not _note_references_visit_00_01_history(note):
+			kept.append(note)
+			continue
+		ref = cstr(note.get("reference_document") or note.get("reference_name") or "").strip()
+		if ref not in unlinked:
+			kept.append(note)
+	return kept
+
+
+def _history_note_visit_id(note: dict, staging: dict | None) -> str:
+	if note.get("linked_patient_visit"):
+		return cstr(note.get("linked_patient_visit")).strip()
+	ref = cstr(note.get("reference_document") or note.get("reference_name") or "").strip()
+	row = staging.get(ref) if staging else None
+	if row:
+		return cstr(row.get("patient_visit") or row.get("visit_num") or "").strip()
+	return ""
+
+
+def _apply_prioritize_visit_date_on_history_notes(notes: list[dict] | None) -> list[dict]:
+	"""Display-only: linked history notes show on visit_date; visit note wins over history."""
+	notes = list(notes or [])
+	if not notes or not _prioritize_visit_date_on_visit_history_enabled():
+		return notes
+	hist_refs = [
+		cstr(note.get("reference_document") or note.get("reference_name") or "").strip()
+		for note in notes
+		if _note_references_visit_00_01_history(note)
+	]
+	staging = _history_staging_by_name(hist_refs)
+	for note in notes:
+		if not _note_references_visit_00_01_history(note):
+			continue
+		ref = cstr(note.get("reference_document") or note.get("reference_name") or "").strip()
+		row = staging.get(ref) or {}
+		visit_id = cstr(row.get("patient_visit") or row.get("visit_num") or "").strip()
+		if not visit_id:
+			continue
+		note["linked_patient_visit"] = visit_id
+		visit_date = row.get("visit_date")
+		if visit_date:
+			note["visit_encounter_date"] = str(visit_date)[:10]
+			note["posting_date"] = _posting_on_visit_date(visit_date, note.get("posting_date") or row.get("cr_date"))
+	return _prefer_visit_notes_over_linked_history(notes, staging)
+
+
+def _prefer_visit_notes_over_linked_history(
+	notes: list[dict], staging: dict[str, dict] | None = None
+) -> list[dict]:
+	"""One note per Patient Visit: the visit note, else the latest linked history row."""
+	visit_note_ids: set[str] = set()
+	for note in notes:
+		ref_dt = cstr(note.get("reference_doctype") or note.get("reference_doc") or "").strip()
+		ref_doc = cstr(note.get("reference_document") or note.get("reference_name") or "").strip()
+		if ref_dt == "Patient Visit" and ref_doc:
+			visit_note_ids.add(ref_doc)
+
+	history_idxs: dict[str, list[int]] = {}
+	for idx, note in enumerate(notes):
+		if not _note_references_visit_00_01_history(note):
+			continue
+		visit_id = _history_note_visit_id(note, staging)
+		if visit_id:
+			history_idxs.setdefault(visit_id, []).append(idx)
+
+	drop: set[int] = set()
+	for visit_id, idxs in history_idxs.items():
+		if visit_id in visit_note_ids:
+			drop.update(idxs)
+			continue
+		if len(idxs) <= 1:
+			continue
+		winner = max(
+			idxs,
+			key=lambda i: (
+				cstr(notes[i].get("posting_date") or ""),
+				cstr(notes[i].get("creation") or ""),
+				cstr(notes[i].get("name") or ""),
+			),
+		)
+		for idx in idxs:
+			if idx != winner:
+				drop.add(idx)
+	return [note for idx, note in enumerate(notes) if idx not in drop]
+
+
 def _clinical_note_has_visit_reference(note: dict) -> bool:
 	return bool(
 		cstr(note.get("reference_document") or "").strip()
@@ -537,7 +759,9 @@ def get_clinical_notes(**kwargs):
 	ignore_permissions = portal_reader and not has_read
 	hide_dupes = _hide_duplicate_progress_notes_enabled()
 	hide_history = _hide_visit_00_01_history_notes_enabled()
-	needs_collapse = hide_dupes or hide_history
+	hide_unlinked = _hide_unlinked_visit_history_notes_enabled()
+	prioritize_visit_date = _prioritize_visit_date_on_visit_history_enabled()
+	needs_collapse = hide_dupes or hide_history or hide_unlinked or prioritize_visit_date
 	# When collapsing duplicates / history copies, load the full filtered set
 	# then paginate in memory so same-day Oracle reimports pick one winner.
 	fetch_kwargs = {
@@ -595,6 +819,13 @@ def get_clinical_notes(**kwargs):
 		if not hide_dupes:
 			total_count = max(0, int(total_count or 0) - dropped)
 
+	if hide_unlinked:
+		clinical_notes = _drop_unlinked_visit_history_notes(clinical_notes)
+
+	if prioritize_visit_date:
+		clinical_notes = _apply_prioritize_visit_date_on_history_notes(clinical_notes)
+		clinical_notes.sort(key=lambda n: str(n.get("posting_date") or ""), reverse=True)
+
 	if needs_collapse:
 		from healthcare.api.op_clinical_timeline import _dedupe_progress_notes
 
@@ -636,6 +867,10 @@ def get_clinical_note(name: str | None = None):
 
 	row = _enrich_clinical_note_row(doc.as_dict())
 	_attach_visit_encounter_date(row)
+	if _prioritize_visit_date_on_visit_history_enabled():
+		applied = _apply_prioritize_visit_date_on_history_notes([row])
+		if applied:
+			row = applied[0]
 	return row
 
 
