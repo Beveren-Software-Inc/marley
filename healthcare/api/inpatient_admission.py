@@ -3047,6 +3047,12 @@ def _sync_discharge_extra_charge_sales_order_row(
 		item_code = _resolve_discharge_medical_supervision_item_code(
 			discharge_doc, admission_name, service_unit
 		)
+		if not linked_so:
+			from healthcare.api.medical_supervision import resolve_medical_supervision_template
+			from healthcare.api.medical_supervision_coverage import cover_day
+			template = resolve_medical_supervision_template(admission_name)
+			if template and cover_day(admission_name, template, discharge_doc.discharge_date or frappe.utils.today(), amount):
+				return {"covered_by_package": True, "sales_order": None}
 		description = _("Discharge medical supervision for {0}").format(
 			getdate(discharge_doc.discharge_date or frappe.utils.today())
 		)
@@ -4024,6 +4030,7 @@ def _create_medical_supervision_service_request(
 		"amount": rate,
 		"template": template_name,
 		"continuous": 1 if continuous else 0,
+		"covered_by_package": bool(bill and sr_name and not sales_order),
 		"billing_date": str(billing_date),
 	}
 
@@ -4392,6 +4399,11 @@ def create_admission_quotation(
 	other_services=None,
 	pricing_mode=None,
 	discount_percentage=None,
+	include_lab_tests=None,
+	include_observation=None,
+	include_therapy_sessions=None,
+	include_consultations=None,
+	include_medical_supervision=None,
 ):
 	"""Create a Draft Quotation for admission with package.
 
@@ -4502,7 +4514,16 @@ def create_admission_quotation(
 		if enhanced_workflow:
 			services = _parse_admission_other_services(other_services, package=package)
 			_set_quotation_additional_services(existing_quotation, services)
-
+			if include_lab_tests is not None:
+				existing_quotation.custom_include_lab_tests = 1 if cint(include_lab_tests) else 0
+			if include_observation is not None:
+				existing_quotation.custom_include_observation = 1 if cint(include_observation) else 0
+			if include_therapy_sessions is not None:
+				existing_quotation.custom_include_therapy_sessions = 1 if cint(include_therapy_sessions) else 0
+			if include_consultations is not None:
+				existing_quotation.custom_include_consultations = 1 if cint(include_consultations) else 0
+			if include_medical_supervision is not None:
+				existing_quotation.custom_include_medical_supervision = 1 if cint(include_medical_supervision) else 0
 		existing_quotation.save()
 		return {
 			"success": True,
@@ -4534,6 +4555,17 @@ def create_admission_quotation(
 		quotation.custom_include_observation = cint(package.get("custom_include_observation")) if package else 0
 		quotation.custom_include_therapy_sessions = cint(package.get("include_therapy_sessions")) if package else 0
 		quotation.custom_include_consultations = cint(package.get("include_consultations")) if package else 0
+		quotation.custom_include_medical_supervision = cint(package.get("include_medical_supervision")) if package else 0
+		if include_lab_tests is not None:
+			quotation.custom_include_lab_tests = 1 if cint(include_lab_tests) else 0
+		if include_observation is not None:
+			quotation.custom_include_observation = 1 if cint(include_observation) else 0
+		if include_therapy_sessions is not None:
+			quotation.custom_include_therapy_sessions = 1 if cint(include_therapy_sessions) else 0
+		if include_consultations is not None:
+			quotation.custom_include_consultations = 1 if cint(include_consultations) else 0
+		if include_medical_supervision is not None:
+			quotation.custom_include_medical_supervision = 1 if cint(include_medical_supervision) else 0
 	quotation.custom_inpatient_admission= admission_name
 	quotation.custom_reference_type = "Inpatient Admission"
 	quotation.custom_reference_name = admission_name
@@ -4704,8 +4736,25 @@ def _quotation_pricing_mode(quotation):
 
 
 @frappe.whitelist()
-def update_admission_quotation_other_services(admission_name, package_name, other_services, include_lab_tests=None, include_observation=None, include_therapy_sessions=None, include_consultations=None):
-    """Replace only additional-service metadata on an existing Draft quotation."""
+def get_admission_inclusion_options():
+    """Use configured field labels for the existing quotation coverage switches."""
+    frappe.has_permission("Inpatient Package", "read", throw=True)
+    meta = frappe.get_meta("Inpatient Package")
+    fields = (
+        ("custom_include_lab_tests", "include_lab_tests"),
+        ("custom_include_observation", "include_observation"),
+        ("include_therapy_sessions", "include_therapy_sessions"),
+        ("include_consultations", "include_consultations"),
+        ("include_medical_supervision", "include_medical_supervision"),
+    )
+    return [{"key": key, "label": _(field.label).strip()}
+        for fieldname, key in fields
+        if (field := meta.get_field(fieldname))]
+
+
+@frappe.whitelist()
+def update_admission_quotation_other_services(admission_name, package_name, other_services=None, include_lab_tests=None, include_observation=None, include_therapy_sessions=None, include_consultations=None, include_medical_supervision=None):
+    """Update additional services and explicit inclusion switches on a Draft quotation."""
     if not admission_name or not package_name:
         frappe.throw(_("Admission and package are required"))
 
@@ -4729,16 +4778,22 @@ def update_admission_quotation_other_services(admission_name, package_name, othe
 
     package = None if is_custom else frappe.get_doc("Inpatient Package", package_name)
 
-    services = _parse_admission_other_services(other_services, package=package)
-    _set_quotation_additional_services(quotation, services)
-    if include_lab_tests is not None:
-        quotation.custom_include_lab_tests = 1 if cint(include_lab_tests) else 0
-    if include_observation is not None:
-        quotation.custom_include_observation = 1 if cint(include_observation) else 0
-    if include_therapy_sessions is not None:
-        quotation.custom_include_therapy_sessions = 1 if cint(include_therapy_sessions) else 0
-    if include_consultations is not None:
-        quotation.custom_include_consultations = 1 if cint(include_consultations) else 0
+    services = [row.healthcare_service_template for row in (quotation.get("custom_additional_services") or [])]
+    if other_services is not None:
+        services = _parse_admission_other_services(other_services, package=package)
+        _set_quotation_additional_services(quotation, services)
+    # Disabling Enhanced Workflow must not add or erase saved patient benefits.
+    if is_enhanced_workflow_enabled():
+        if include_lab_tests is not None:
+            quotation.custom_include_lab_tests = 1 if cint(include_lab_tests) else 0
+        if include_observation is not None:
+            quotation.custom_include_observation = 1 if cint(include_observation) else 0
+        if include_therapy_sessions is not None:
+            quotation.custom_include_therapy_sessions = 1 if cint(include_therapy_sessions) else 0
+        if include_consultations is not None:
+            quotation.custom_include_consultations = 1 if cint(include_consultations) else 0
+        if include_medical_supervision is not None:
+            quotation.custom_include_medical_supervision = 1 if cint(include_medical_supervision) else 0
     quotation.save()
 
     return {
@@ -4790,6 +4845,7 @@ def check_admission_quotation(admission_name, package_name, admission_quotation=
             "include_observation": cint(quotation.get("custom_include_observation")),
             "include_therapy_sessions": cint(quotation.get("custom_include_therapy_sessions")),
             "include_consultations": cint(quotation.get("custom_include_consultations")),
+            "include_medical_supervision": cint(quotation.get("custom_include_medical_supervision")),
             "other_services": [
                 row.healthcare_service_template
                 for row in (quotation.get("custom_additional_services") or [])

@@ -2,6 +2,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
   checkAdmissionQuotation,
+  fetchAdmissionBillingSettings,
   updateAdmissionQuotationOtherServices,
   fetchAdmissionPackageDetails,
   type AdmissionPackageDetailsResponse,
@@ -11,7 +12,7 @@ import {
   type LinkFieldOption,
 } from '../../services/common'
 import { apiRequest } from '../../services/apiClient'
-import { Activity, Stethoscope } from 'lucide-react'
+import { Activity, Eye, FlaskConical, ShieldCheck, Stethoscope } from 'lucide-react'
 
 interface AdmissionOtherServicesTabProps {
   admissionName: string
@@ -47,8 +48,16 @@ export const AdmissionOtherServicesTab = ({
   const [packageData, setPackageData] =
     useState<AdmissionPackageDetailsResponse | null>(null)
   const [submitted, setSubmitted] = useState(false)
-  const [quotationSettings, setQuotationSettings] = useState({ include_lab_tests: 0, include_observation: 0, include_therapy_sessions: 0, include_consultations: 0 })
-  const [savedSettings, setSavedSettings] = useState({ include_lab_tests: 0, include_observation: 0, include_therapy_sessions: 0, include_consultations: 0 })
+  const [enhancedWorkflow, setEnhancedWorkflow] = useState(false)
+  useEffect(() => {
+    let cancelled = false
+    fetchAdmissionBillingSettings().then((settings) => {
+      if (!cancelled) setEnhancedWorkflow(settings.enable_enhanced_workflow)
+    }).catch(() => { /* Keep inclusion editing disabled if settings are unavailable. */ })
+    return () => { cancelled = true }
+  }, [])
+  const [quotationSettings, setQuotationSettings] = useState({ include_lab_tests: 0, include_observation: 0, include_therapy_sessions: 0, include_consultations: 0, include_medical_supervision: 0 })
+  const [savedSettings, setSavedSettings] = useState({ include_lab_tests: 0, include_observation: 0, include_therapy_sessions: 0, include_consultations: 0, include_medical_supervision: 0 })
   const settingsIdentityRef = useRef<string | null>(null)
 
   const [quotationPackageName, setQuotationPackageName] = useState<string | null>(null)
@@ -156,6 +165,7 @@ export const AdmissionOtherServicesTab = ({
         include_observation: Number(quotation.include_observation) === 1 ? 1 : 0,
         include_therapy_sessions: Number(quotation.include_therapy_sessions) === 1 ? 1 : 0,
         include_consultations: Number(quotation.include_consultations) === 1 ? 1 : 0,
+        include_medical_supervision: Number(quotation.include_medical_supervision) === 1 ? 1 : 0,
       }
       setSavedSettings(settings)
       if (settingsIdentityRef.current !== identity || quotation.docstatus === 1) {
@@ -285,6 +295,7 @@ export const AdmissionOtherServicesTab = ({
     || quotationSettings.include_observation !== savedSettings.include_observation
     || quotationSettings.include_therapy_sessions !== savedSettings.include_therapy_sessions
     || quotationSettings.include_consultations !== savedSettings.include_consultations
+    || quotationSettings.include_medical_supervision !== savedSettings.include_medical_supervision
   )
   const servicesChanged = settingsChanged || selectedServices.length !== savedServices.length
     || selectedServices.some((name) => !savedServices.includes(name))
@@ -353,7 +364,7 @@ export const AdmissionOtherServicesTab = ({
         </p>
       )}
 
-      {requireExistingQuotation && (
+      {requireExistingQuotation && enhancedWorkflow && (
         <div className="flex flex-wrap gap-4 text-sm text-slate-700">
           <label className="inline-flex items-center gap-2">
             <input type="checkbox" disabled={!selectionReady || submitted || updating}
@@ -369,24 +380,43 @@ export const AdmissionOtherServicesTab = ({
               className="h-4 w-4 rounded border-slate-300" />
             Include Observation
           </label>
-          <label className="inline-flex items-center gap-2">
+          {enhancedWorkflow && <label className="inline-flex items-center gap-2">
             <input type="checkbox" disabled={!selectionReady || submitted || updating}
               checked={quotationSettings.include_therapy_sessions === 1}
               onChange={(event) => setQuotationSettings((current) => ({ ...current, include_therapy_sessions: event.target.checked ? 1 : 0 }))}
               className="h-4 w-4 rounded border-slate-300" />
             Include Therapy Sessions
-          </label>
-          <label className="inline-flex items-center gap-2">
+          </label>}
+          {enhancedWorkflow && <label className="inline-flex items-center gap-2">
             <input type="checkbox" disabled={!selectionReady || submitted || updating}
               checked={quotationSettings.include_consultations === 1}
               onChange={(event) => setQuotationSettings((current) => ({ ...current, include_consultations: event.target.checked ? 1 : 0 }))}
               className="h-4 w-4 rounded border-slate-300" />
             Include Consultations
+          </label>}
+          <label className="inline-flex items-center gap-2">
+            <input type="checkbox" disabled={!selectionReady || submitted || updating}
+              checked={quotationSettings.include_medical_supervision === 1}
+              onChange={(event) => setQuotationSettings((current) => ({ ...current, include_medical_supervision: event.target.checked ? 1 : 0 }))}
+              className="h-4 w-4 rounded border-slate-300" />
+            Include Medical Supervision
           </label>
         </div>
       )}
-      {requireExistingQuotation && quotationName && !loading && !error && (savedSettings.include_therapy_sessions === 1 || savedSettings.include_consultations === 1) && (
+      {requireExistingQuotation && quotationName && !loading && !error && ((enhancedWorkflow && (savedSettings.include_lab_tests === 1 || savedSettings.include_observation === 1)) || savedSettings.include_therapy_sessions === 1 || savedSettings.include_consultations === 1 || savedSettings.include_medical_supervision === 1) && (
         <div className="flex flex-wrap gap-2">
+          {enhancedWorkflow && savedSettings.include_lab_tests === 1 && (
+            <span className="inline-flex items-center gap-1.5 rounded-full bg-emerald-50 px-2.5 py-1 text-xs font-medium text-emerald-700">
+              <FlaskConical className="h-3.5 w-3.5" aria-hidden />
+              Lab Tests Included
+            </span>
+          )}
+          {enhancedWorkflow && savedSettings.include_observation === 1 && (
+            <span className="inline-flex items-center gap-1.5 rounded-full bg-emerald-50 px-2.5 py-1 text-xs font-medium text-emerald-700">
+              <Eye className="h-3.5 w-3.5" aria-hidden />
+              Observation Included
+            </span>
+          )}
           {savedSettings.include_therapy_sessions === 1 && (
             <span className="inline-flex items-center gap-1.5 rounded-full bg-emerald-50 px-2.5 py-1 text-xs font-medium text-emerald-700">
               <Activity className="h-3.5 w-3.5" aria-hidden />
@@ -397,6 +427,12 @@ export const AdmissionOtherServicesTab = ({
             <span className="inline-flex items-center gap-1.5 rounded-full bg-emerald-50 px-2.5 py-1 text-xs font-medium text-emerald-700">
               <Stethoscope className="h-3.5 w-3.5" aria-hidden />
               Consultations Included
+            </span>
+          )}
+          {savedSettings.include_medical_supervision === 1 && (
+            <span className="inline-flex items-center gap-1.5 rounded-full bg-emerald-50 px-2.5 py-1 text-xs font-medium text-emerald-700">
+              <ShieldCheck className="h-3.5 w-3.5" aria-hidden />
+              Medical Supervision Included
             </span>
           )}
         </div>

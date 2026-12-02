@@ -624,9 +624,8 @@ def _process_setup_visit_dates(setup, visit_dates) -> dict:
 def _covered_daily_amount(visit, amount, charge_date, setup=None):
     """Filter only recorded setup amounts; never replace a clinical rate."""
     from healthcare.api.package_service_coverage import coverage_for, record_coverage
-    from healthcare.api.inpatient_admission import is_enhanced_workflow_enabled
-    if not is_enhanced_workflow_enabled():
-        return amount, False
+    # coverage_for decides from saved quotation flags, including benefits
+    # granted before Enhanced Workflow was disabled.
     if _existing_visit_charge_sales_order(visit.name, "Daily Session Charge"):
         return amount, False
     if not visit.get("inpatient_record"):

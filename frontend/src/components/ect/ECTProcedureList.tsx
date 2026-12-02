@@ -81,6 +81,9 @@ export const ECTProcedureList = ({ patient, refreshKey = 0, onPatientClick }: EC
               <th className="px-3 py-2 text-left text-[11px] font-semibold text-slate-600 uppercase">
                 Sessions
               </th>
+              <th className="px-3 py-2 text-left text-[11px] font-semibold text-slate-600 uppercase">
+                Duration
+              </th>
               <th className="px-3 py-2 text-left text-[11px] font-semibold text-slate-600 uppercase w-[70px]">
                 Actions
               </th>
@@ -118,6 +121,7 @@ export const ECTProcedureList = ({ patient, refreshKey = 0, onPatientClick }: EC
                 <td className="px-3 py-2">
                   {typeof row.no_of_session === 'number' ? row.no_of_session : '-'}
                 </td>
+                <td className="px-3 py-2">{row.duration ?? '-'}</td>
                 <td className="px-3 py-2">
                   <div className="flex items-center justify-end">
                     <PrintFormatDropdown

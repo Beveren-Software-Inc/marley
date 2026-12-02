@@ -645,6 +645,7 @@ SOA_IP_CATEGORY_ORDER = (
 	"Standard Admission Assessment Fee",
 	"Room Charge",
 	"Medical Supervision",
+	"Package Covered Medical Supervision",
 	"Medicines",
 	"Lab Tests",
 	"Sessions",
@@ -797,7 +798,7 @@ def _soa_ip_service_category(row):
 	"""Classify after aggregation so existing quantities and frequencies stay intact."""
 	category = row.get("category")
 	if category in ("Services", "Other Services"):
-		return "Sessions" if row.get("item_code") in _soa_session_item_codes() else category
+		return "Sessions" if row.get("item_code") in _soa_session_item_codes() else ("Services" if category == "Other Services" else category)
 	return category
 
 
@@ -1283,9 +1284,14 @@ def get_ip_statement_of_account(admission, from_date=None, to_date=None):
 	# Gross bill = net line amounts + all discounts shown on lines
 	from healthcare.api.package_service_coverage import completed_covered_value
 	covered = completed_covered_value(admission, from_date, to_date, include_details=True)
+	from healthcare.api.medical_supervision_coverage import soa_covered
+	medical_covered = soa_covered(admission, from_date, to_date)
+	covered["amount"] += medical_covered["amount"]
+	covered["rows"].extend(medical_covered["rows"])
 	covered_value = covered["amount"]
 	for row in covered["rows"]:
-		category = "Package included sessions" if row.get("service_category") in ("therapy", "consultation") else "Package-covered Services"
+		category = ("Package Covered Medical Supervision" if row.get("service_category") == "medical_supervision"
+			else "Package included sessions" if row.get("service_category") in ("therapy", "consultation") else "Package-covered Services")
 		by_category.setdefault(category, []).append(row)
 	by_category = _soa_ordered_ip_categories(by_category)
 	line_net = sum(flt(r["amount"]) for r in lines.values())

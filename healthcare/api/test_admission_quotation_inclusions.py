@@ -41,7 +41,8 @@ class AdmissionQuotationInclusionsTest(unittest.TestCase):
             _combine_admission_and_case_management=lambda: False,
             _parse_admission_other_services=lambda services, package=None: list(dict.fromkeys(services or [])),
             _set_quotation_additional_services=lambda q, services: q.update(custom_additional_services=[Doc(healthcare_service_template=s) for s in services]),
-            _active_admission_quotation_filters=lambda *a: {})
+            _active_admission_quotation_filters=lambda *a: {},
+            _quotation_pricing_mode=lambda q: q.get("custom_package_pricing_mode"))
         source = Path(__file__).with_name("inpatient_admission.py").read_text()
         functions = [node for node in ast.parse(source).body if isinstance(node, ast.FunctionDef)
             and node.name in {"create_admission_quotation", "update_admission_quotation_other_services", "check_admission_quotation"}]
@@ -130,6 +131,54 @@ class AdmissionQuotationInclusionsTest(unittest.TestCase):
         with self.assertRaises(ValueError):
             self.env["update_admission_quotation_other_services"]("TEST-ADM", "TEST-PACKAGE", [], include_consultations=1)
         self.assertEqual(self.store, {})
+
+    def test_disabled_workflow_cannot_add_new_flags_through_update(self):
+        self.package.custom_include_lab_tests = self.package.custom_include_observation = 0
+        self.create()
+        self.enabled = False
+        self.db.get_value.side_effect = None
+        self.db.get_value.return_value = "TEST-Q"
+        self.env["update_admission_quotation_other_services"](
+            "TEST-ADM", "TEST-PACKAGE", ["SERVICE-Y"],
+            include_lab_tests=1, include_observation=1,
+            include_therapy_sessions=1, include_consultations=1,
+        )
+        self.assertFalse(self.quotation.get("custom_include_lab_tests"))
+        self.assertFalse(self.quotation.get("custom_include_observation"))
+        self.assertFalse(self.quotation.get("custom_include_therapy_sessions"))
+        self.assertFalse(self.quotation.get("custom_include_consultations"))
+        self.assertEqual(self.quotation.custom_additional_services[0].healthcare_service_template, "SERVICE-Y")
+
+    def test_disabled_workflow_update_preserves_saved_inclusions(self):
+        self.package.include_therapy_sessions = self.package.include_consultations = 1
+        self.create()
+        self.enabled = False
+        self.db.get_value.side_effect = None
+        self.db.get_value.return_value = "TEST-Q"
+        self.env["update_admission_quotation_other_services"](
+            "TEST-ADM", "TEST-PACKAGE", include_lab_tests=0, include_observation=0,
+            include_therapy_sessions=0, include_consultations=0,
+        )
+        self.assertEqual(self.quotation.custom_include_lab_tests, 1)
+        self.assertEqual(self.quotation.custom_include_observation, 1)
+        self.assertEqual(self.quotation.custom_include_therapy_sessions, 1)
+        self.assertEqual(self.quotation.custom_include_consultations, 1)
+        self.assertEqual(self.quotation.custom_additional_services[0].healthcare_service_template, "SERVICE-X")
+
+    def test_medical_supervision_defaults_overrides_and_workflow_gate(self):
+        self.package.include_medical_supervision = 1
+        self.create()
+        self.assertEqual(self.quotation.custom_include_medical_supervision, 1)
+        self.db.get_value.side_effect = None
+        self.db.get_value.return_value = "TEST-Q"
+        self.env["update_admission_quotation_other_services"](
+            "TEST-ADM", "TEST-PACKAGE", include_medical_supervision=0)
+        self.assertEqual(self.quotation.custom_include_medical_supervision, 0)
+        self.enabled = False
+        self.env["update_admission_quotation_other_services"](
+            "TEST-ADM", "TEST-PACKAGE", include_medical_supervision=1)
+        self.assertEqual(self.quotation.custom_include_medical_supervision, 0)
+        self.assertEqual(self.package.include_medical_supervision, 1)
 
     def test_legacy_creation_does_not_enable_inclusions(self):
         self.enabled = False

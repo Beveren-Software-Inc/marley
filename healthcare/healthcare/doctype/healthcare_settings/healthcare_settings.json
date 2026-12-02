@@ -1365,6 +1365,9 @@
    "fieldname": "prioritize_main_prescription_over_his",
    "fieldtype": "Check",
    "label": "Prioritize Main Prescription over HIS"
+   "fieldname": "default_uom",
+   "fieldtype": "Check",
+   "label": "Default UOM as Unit in Pharmacy Give Out"
   }
  ],
  "issingle": 1,

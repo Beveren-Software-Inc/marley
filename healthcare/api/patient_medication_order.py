@@ -2740,12 +2740,34 @@ def get_after_discharge_prescriptions(patient, admission=None):
     return prescriptions
 
 
+def _pharmacy_giveout_default_uom(item_code, existing_uom=None):
+    """Default only supported Item UOMs; leave ordinary/manual pricing unchanged."""
+    if not item_code or not frappe.get_meta("Healthcare Settings").has_field("default_uom"):
+        return existing_uom
+    if not cint(frappe.db.get_single_value("Healthcare Settings", "default_uom")):
+        return existing_uom
+
+    item = frappe.get_cached_doc("Item", item_code)
+    if item.stock_uom == "UNIT":
+        return "UNIT"
+    items = [item]
+    if item.get("variant_of"):
+        items.append(frappe.get_cached_doc("Item", item.variant_of))
+    if any(row.uom == "UNIT" and flt(row.conversion_factor) > 0
+           for doc in items for row in doc.get("uoms") or []):
+        return "UNIT"
+    return existing_uom
+
+
 @frappe.whitelist()
-def get_item_rate_api(item_code, uom=None):
+def get_item_rate_api(item_code, uom=None, use_giveout_default=0):
     """
     API endpoint to get rate for a single item, optionally converted to a UOM.
     """
+    if cint(use_giveout_default):
+        uom = _pharmacy_giveout_default_uom(item_code, uom)
     return {
+        'uom': uom,
 		'item_code': item_code,
 		'rate': get_item_rate_for_uom(item_code, uom),
 		'stock_uom': frappe.db.get_value("Item", item_code, "stock_uom") if item_code else None,
@@ -4772,6 +4794,23 @@ def create_nursing_pharmacy_giveout(
 		frappe.throw(_format_pharmacy_giveout_error(exc, warehouse=warehouse))
 
 
+def _validate_pharmacy_giveout_batch(item_code, warehouse, batch_no):
+    """Require an in-stock batch belonging to this Item and the selected warehouse."""
+    from healthcare.api.medicine_given import _item_tracking_flags
+    from healthcare.api.nursing_inventory import get_item_batches
+
+    has_batch, _has_serial = _item_tracking_flags(item_code)
+    if not has_batch and not batch_no:
+        return None
+    if not batch_no:
+        frappe.throw(_("Please select a batch for {0}").format(item_code))
+    batch_no = cstr(batch_no).strip()
+    for batch in get_item_batches(item_code, warehouse) or []:
+        if batch_no in (batch.get("batch_name"), batch.get("batch_id")):
+            return batch.get("batch_name") or batch.get("batch_id")
+    frappe.throw(_("Batch {0} has no available stock for {1} at {2}.").format(batch_no, item_code, warehouse))
+
+
 def _create_nursing_pharmacy_giveout_documents(
 	patient,
 	inpatient_record,
@@ -4856,10 +4895,14 @@ def _create_nursing_pharmacy_giveout_documents(
 		drug = (row.get("drug") or "").strip()
 		allocations = []
 		if drug:
-			batch_no = row.get("batch_no")
+			batch_no = (
+				_validate_pharmacy_giveout_batch(drug, warehouse, row.get("batch_no"))
+				if manual_batch_lot_pick else row.get("batch_no")
+			)
+			row["batch_no"] = batch_no
 			lot_no = row.get("lot_no")
 			dispensing_lot = row.get("dispensing_lot")
-			if not manual_batch_lot_pick:
+			if not manual_batch_lot_pick or not dispensing_lot:
 				batch_no, lot_no, dispensing_lot = auto_resolve_medicine_given_batch_lot(
 					drug,
 					inpatient_record,
@@ -4881,6 +4924,7 @@ def _create_nursing_pharmacy_giveout_documents(
 					qty,
 					batch_no=batch_no,
 					preferred_dispensing_lot=dispensing_lot,
+					allow_other_batches=not manual_batch_lot_pick,
 				)
 				if allocations:
 					row["dispensing_lot"] = allocations[0].get("dispensing_lot")

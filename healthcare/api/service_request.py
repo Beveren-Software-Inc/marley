@@ -2648,7 +2648,7 @@ def confirm_payment(service_request_name):
 		frappe.db.sql("select name from `tabService Request` where name=%s for update", (service_request_name,))
 	sr = frappe.get_doc("Service Request", service_request_name, for_update=is_lab)
 
-	if not is_lab and is_enhanced_workflow_enabled():
+	if not is_lab:
 		from healthcare.api.package_service_coverage import lock_service
 		lock_service(sr)
 
@@ -2677,6 +2677,15 @@ def confirm_payment(service_request_name):
 			sr.db_set("patient_accepted_cost", 1)
 			return {"ok": True, "patient_accepted_cost": 1,
 				**covered_response(sr, coverage, recorded_amount(sr, "grand_total", "cost"))}
+
+	if (sr.template_dt == "Healthcare Service Template" and sr.get("inpatient_record")
+		and frappe.db.get_value("Healthcare Service Template", sr.template_dn, "is_medical_supervision")):
+		from healthcare.api.medical_supervision_coverage import cover_day
+		medical_covered = cover_day(sr.inpatient_record, sr.template_dn, sr.expected_date or nowdate(),
+			flt(sr.grand_total) or flt(sr.cost))
+		if medical_covered:
+			return {"ok": True, "covered_by_package": True, "sales_order": None,
+				"message": _("Medical Supervision is covered by the package.")}
 
 	if not is_lab and sr.patient_accepted_cost:
 		return {"ok": True, "patient_accepted_cost": 1}

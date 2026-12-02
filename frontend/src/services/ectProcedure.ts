@@ -51,6 +51,7 @@ export interface ECTProcedureResult {
 export interface ECTProcedure extends ECTProcedureResult {
   date_of_session?: string
   no_of_session?: number
+  duration?: number | null
   file_no?: string
   bp?: string
   bp_after?: string
