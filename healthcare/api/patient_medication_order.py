@@ -166,6 +166,130 @@ def _hide_prescription_from_his_enabled() -> bool:
 		return False
 
 
+def _prioritize_main_prescription_over_his_enabled() -> bool:
+	"""Healthcare Settings → Prioritize Main Prescription over HIS."""
+	try:
+		meta = frappe.get_meta("Healthcare Settings")
+		if not meta.has_field("prioritize_main_prescription_over_his"):
+			return False
+		return bool(
+			cint(
+				frappe.db.get_single_value(
+					"Healthcare Settings",
+					"prioritize_main_prescription_over_his",
+				)
+			)
+		)
+	except Exception:
+		return False
+
+
+def _pmo_is_his(order) -> bool:
+	return bool(cint(order.get("patient_visit_prescription_his")))
+
+
+def _medication_line_has_display_name(entry) -> bool:
+	"""True when the UI would show a drug name instead of '-'."""
+	for field in ("drug_name", "medication", "old_medicine_name"):
+		val = cstr(_medication_entry_value(entry, field) or "").strip()
+		if val and val not in {"-", "—"}:
+			return True
+	return False
+
+
+def _drop_nameless_medication_lines(orders: list[dict] | None) -> list[dict]:
+	"""Display-only: skip lines with no drug / old medicine name (qty-only HIS noise)."""
+	out: list[dict] = []
+	for order in orders or []:
+		order["medication_orders"] = [
+			entry
+			for entry in (order.get("medication_orders") or [])
+			if _medication_line_has_display_name(entry)
+		]
+		if order.get("medication_orders"):
+			out.append(order)
+	return out
+
+
+def _pmo_visit_key(order) -> str:
+	return cstr(order.get("visit_cd") or order.get("patient_encounter") or "").strip()
+
+
+def _his_line_identity(entry) -> str:
+	"""B3 partition: PRESCRIP_ID, else medicine code/name."""
+	pid = cstr(_medication_entry_value(entry, "prescrip_id") or "").strip()
+	if pid:
+		return f"id:{pid}"
+	raw = cstr(
+		_medication_entry_value(entry, "old_medicine_code")
+		or _medication_entry_value(entry, "medicine_no")
+		or _medication_entry_value(entry, "drug")
+		or ""
+	).strip()
+	code = raw.lstrip("0") or raw
+	if not code:
+		code = cstr(
+			_medication_entry_value(entry, "old_medicine_name")
+			or _medication_entry_value(entry, "medication")
+			or _medication_entry_value(entry, "drug_name")
+			or ""
+		).strip().lower()
+	return f"med:{code}" if code else ""
+
+
+def _keep_latest_his_lines_on_orders(orders: list[dict]) -> list[dict]:
+	"""HIS-only visit: one line per PRESCRIP_ID / medicine, latest CR_DATE."""
+	flat = []
+	for order in orders:
+		for entry in order.get("medication_orders") or []:
+			flat.append((order, entry))
+	keep_entry = {id(entry): True for _order, entry in flat}
+	by_key: dict[str, list] = {}
+	for _order, entry in flat:
+		key = _his_line_identity(entry)
+		if not key:
+			continue
+		by_key.setdefault(key, []).append(entry)
+	for entries in by_key.values():
+		if len(entries) <= 1:
+			continue
+		winner = max(entries, key=_medication_entry_recency_key)
+		for entry in entries:
+			keep_entry[id(entry)] = entry is winner
+	out = []
+	for order in orders:
+		order["medication_orders"] = [
+			entry for entry in (order.get("medication_orders") or []) if keep_entry.get(id(entry), True)
+		]
+		if order.get("medication_orders"):
+			out.append(order)
+	return out
+
+
+def _prefer_main_prescription_over_his(orders: list[dict] | None) -> list[dict]:
+	"""Per visit: main prescription wins; HIS only when the visit has no main row."""
+	orders = list(orders or [])
+	if not orders:
+		return orders
+	by_visit: dict[str, list] = {}
+	unkeyed: list[dict] = []
+	for order in orders:
+		key = _pmo_visit_key(order)
+		if key:
+			by_visit.setdefault(key, []).append(order)
+		else:
+			unkeyed.append(order)
+	out: list[dict] = list(unkeyed)
+	for group in by_visit.values():
+		has_main = any(not _pmo_is_his(order) for order in group)
+		if has_main:
+			out.extend(order for order in group if not _pmo_is_his(order))
+			continue
+		his_orders = [order for order in group if _pmo_is_his(order)]
+		out.extend(_keep_latest_his_lines_on_orders(his_orders))
+	return out
+
+
 def _pmo_has_his_flag() -> bool:
 	return bool(frappe.get_meta("Patient Medication Order").has_field("patient_visit_prescription_his"))
 
@@ -330,6 +454,8 @@ def get_medication_orders(
 		fields.append("patient_visit_prescription")
 	if frappe.get_meta("Patient Medication Order").has_field("patient_visit_prescription_his"):
 		fields.append("patient_visit_prescription_his")
+	if frappe.get_meta("Patient Medication Order").has_field("visit_cd"):
+		fields.append("visit_cd")
 
 
 	if use_sql:
@@ -672,6 +798,9 @@ def get_medication_orders(
 					)
 		_fill_legacy_practitioner_on_entries(o['medication_orders'])
 
+	if _prioritize_main_prescription_over_his_enabled():
+		orders = _prefer_main_prescription_over_his(orders)
+
 	# Collapse HIS/OP repeats across the loaded prescriptions, then drop empty
 	# parents so visit / prescription panels do not show leftover shells.
 	if _hide_deduplicate_prescription_enabled():
@@ -722,6 +851,8 @@ def get_medication_orders(
 	from healthcare.api.prescription_type_mapping import apply_resolved_prescription_type
 
 	apply_resolved_prescription_type([e for o in orders for e in o['medication_orders']])
+
+	orders = _drop_nameless_medication_lines(orders)
 
 	return orders
 

@@ -74,7 +74,10 @@
   "hide_deduplicate_prescription",
   "column_break_xtad",
   "hide_notes_where_reference_is_visit_00_01_history",
+  "hide_unlinked_visit_history_notes",
+  "prioritize_visit_date_on_visit_history",
   "hide_prescription_from_his",
+  "prioritize_main_prescription_over_his",
   "discount_section",
   "discount_limit",
   "orders_tab",
@@ -1337,10 +1340,31 @@
   },
   {
    "default": "0",
+   "description": "When enabled, Clinical Notes whose reference is VISIT_00_01_HISTORY and that history row has no Patient Visit are hidden on Patient Progress Notes and OP Complete History. A note on a different Patient Visit the same day is kept. Stored records are unchanged.",
+   "fieldname": "hide_unlinked_visit_history_notes",
+   "fieldtype": "Check",
+   "label": "Hide Notes where Visit History is not linked to Visit Completely"
+  },
+  {
+   "default": "0",
+   "description": "When a VISIT_00_01_HISTORY note is linked to a Patient Visit, the UI uses the visit date (not CR_DATE). If that visit already has a progress note, history copies are hidden; if it has none, the latest history row is shown on the visit date. Stored records are unchanged.",
+   "fieldname": "prioritize_visit_date_on_visit_history",
+   "fieldtype": "Check",
+   "label": "Prioritize Visit Date on Visit History"
+  },
+  {
+   "default": "0",
    "description": "When enabled, Patient Medication Orders imported from Oracle PATIENT_VISIT_PRESCRIPTION_HIS are hidden on prescription lists and the OP clinical timeline. Stored records are unchanged.",
    "fieldname": "hide_prescription_from_his",
    "fieldtype": "Check",
    "label": "Hide Prescription from HIS"
+  },
+  {
+   "default": "0",
+   "description": "When a Patient Visit already has PATIENT_VISIT_PRESCRIPTION, HIS copies for that visit are hidden. If the visit has no main prescription, the latest HIS line per PRESCRIP_ID (or medicine when the id is empty) is shown. Leave Hide Prescription from HIS unticked. Stored records are unchanged.",
+   "fieldname": "prioritize_main_prescription_over_his",
+   "fieldtype": "Check",
+   "label": "Prioritize Main Prescription over HIS"
   }
  ],
  "issingle": 1,

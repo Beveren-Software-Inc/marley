@@ -10,8 +10,14 @@ from frappe import _
 from frappe.utils import cint, cstr, getdate, strip_html
 
 from healthcare.api.clinical_note import (
+	_apply_prioritize_visit_date_on_history_notes,
+	_drop_unlinked_visit_history_notes,
 	_enrich_clinical_note_row,
+	_hide_unlinked_visit_history_notes_enabled,
 	_hide_visit_00_01_history_notes_enabled,
+	_history_refs_unlinked_to_patient_visit,
+	_posting_on_visit_date,
+	_prioritize_visit_date_on_visit_history_enabled,
 )
 from healthcare.api.patient_admission_clinical_bundle import _user_can_read_bundle
 from healthcare.api.patient_medication_order import get_medication_orders
@@ -293,6 +299,10 @@ def _synthetic_note_from_history(row: dict) -> dict:
 	"""Build a progress-note-shaped payload from a Visit History diagnosis row."""
 	text = (row.get("visit_diagnosis_detail") or "").strip()
 	posting = row.get("cr_date") or row.get("visit_date")
+	if _prioritize_visit_date_on_visit_history_enabled() and row.get("visit_date") and (
+		row.get("patient_visit") or row.get("visit_num")
+	):
+		posting = _posting_on_visit_date(row.get("visit_date"), posting)
 	return {
 		"name": f"VH-{row.get('name')}",
 		"posting_date": posting,
@@ -305,6 +315,8 @@ def _synthetic_note_from_history(row: dict) -> dict:
 		"reference_document": row.get("name"),
 		"reference_doctype": "VISIT_00_01_HISTORY",
 		"from_visit_history": True,
+		"linked_patient_visit": cstr(row.get("patient_visit") or row.get("visit_num") or "").strip() or None,
+		"visit_encounter_date": str(row.get("visit_date"))[:10] if row.get("visit_date") else None,
 	}
 
 
@@ -408,7 +420,18 @@ def get_op_clinical_timeline(patient=None, limit=100):
 	prescriptions = _prescriptions_for_patient(patient, limit=max(limit * 2, 200))
 	hide_dupes = _hide_duplicate_notes_enabled()
 	hide_history = _hide_visit_00_01_history_notes_enabled()
+	hide_unlinked = _hide_unlinked_visit_history_notes_enabled()
 	history_rows = _visit_history_for_patient(patient, limit=max(limit * 3, 300))
+	if hide_unlinked:
+		notes = _drop_unlinked_visit_history_notes(notes)
+		unlinked_history = _history_refs_unlinked_to_patient_visit(
+			[cstr(row.get("name") or "") for row in history_rows]
+		)
+		history_rows = [
+			row for row in history_rows if cstr(row.get("name") or "") not in unlinked_history
+		]
+	if _prioritize_visit_date_on_visit_history_enabled():
+		notes = _apply_prioritize_visit_date_on_history_notes(notes)
 
 	visit_ids = {v["name"] for v in visits}
 	visit_date = {v["name"]: _date_key(v.get("encounter_date")) for v in visits}
@@ -465,6 +488,10 @@ def get_op_clinical_timeline(patient=None, limit=100):
 		ref_doc = (note.get("reference_document") or "").strip()
 		ref_dt = (note.get("reference_doctype") or "").strip()
 		attached = False
+		linked_visit = cstr(note.get("linked_patient_visit") or "").strip()
+		if linked_visit and linked_visit in visit_ids:
+			notes_by_visit[linked_visit].append(note)
+			continue
 		if ref_doc and ref_doc in visit_ids and (not ref_dt or ref_dt == "Patient Visit"):
 			notes_by_visit[ref_doc].append(note)
 			attached = True
