@@ -227,6 +227,8 @@ def _apply_row_fields(
 ) -> None:
 	doc.trans_num = trans_num
 	doc.is_legacy_import = 1
+	if hasattr(doc, "visit_00_03"):
+		doc.visit_00_03 = 1
 	doc.template = template_name
 	doc.patient = patient
 	doc.patient_visit = patient_visit

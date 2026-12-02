@@ -337,6 +337,7 @@ def _build_service_request_fields(
 
 	fields: dict[str, Any] = {
 		"legacy": 1,
+		"visit_00_02": 1,
 		"patient": patient,
 		"patient_visit": patient_visit,
 		"template_dt": "Healthcare Service Template",

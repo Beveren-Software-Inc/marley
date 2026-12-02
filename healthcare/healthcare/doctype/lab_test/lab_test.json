@@ -11,6 +11,7 @@
   "naming_series",
   "trans_num",
   "is_legacy_import",
+  "visit_00_03",
   "legacy_import_batch",
   "legacy_visit_num",
   "legacy_admission_num",
@@ -1039,6 +1040,12 @@
    "fieldname": "is_legacy_import",
    "fieldtype": "Check",
    "label": "Legacy Import"
+  },
+  {
+   "default": "0",
+   "fieldname": "visit_00_03",
+   "fieldtype": "Check",
+   "label": "VISIT_00_03"
   },
   {
    "fieldname": "legacy_import_batch",

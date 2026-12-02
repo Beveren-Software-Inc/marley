@@ -93,6 +93,8 @@ function fmtDate(value?: string | null): string {
  */
 function linePractitionerName(m: MedicationOrderEntry | null, row: Prescription): string {
   return (
+    String(m?.cr_id_name || '').trim() ||
+    String(m?.cr_id || m?.username || '').trim() ||
     (m?.healthcare_practitioner_name || m?.healthcare_practitioner || '').trim() ||
     (row.healthcare_practitioner_name || row.healthcare_practitioner || row.practitioner || '').trim() ||
     (row.user_name || '').trim()

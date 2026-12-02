@@ -476,6 +476,10 @@ export interface MedicationOrderEntry {
   /** Doctor who prescribed / added this medication line */
   healthcare_practitioner?: string
   healthcare_practitioner_name?: string
+  /** Oracle CR_ID; resolved to Oracle User as cr_id_name */
+  cr_id?: string
+  cr_id_name?: string
+  username?: string
   /** Parent Patient Medication Order when Current Prescription merges several active PMOs */
   parent?: string
   _prescription_name?: string

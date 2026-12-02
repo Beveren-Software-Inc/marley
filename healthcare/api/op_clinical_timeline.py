@@ -12,10 +12,10 @@ from frappe.utils import cint, cstr, getdate, strip_html
 from healthcare.api.clinical_note import (
 	_enrich_clinical_note_row,
 	_hide_visit_00_01_history_notes_enabled,
-	_note_references_visit_00_01_history,
 )
 from healthcare.api.patient_admission_clinical_bundle import _user_can_read_bundle
 from healthcare.api.patient_medication_order import get_medication_orders
+from healthcare.api.patient_visit_practitioner import enrich_patient_visit_practitioner_names
 from healthcare.api.patient_visit_type_legacy import apply_legacy_visit_type_fallback
 
 
@@ -48,38 +48,140 @@ def _progress_note_scope_key(note: dict) -> str:
 	return f"day:{patient}:{day}"
 
 
-def _dedupe_progress_notes(notes: list[dict]) -> list[dict]:
+def _note_reference_kind(note: dict) -> str:
+	"""Classify a note's reference for duplicate winner selection."""
+	ref_dt = (cstr(note.get("reference_doctype") or note.get("reference_doc") or "")).strip()
+	ref_doc = (cstr(note.get("reference_document") or note.get("reference_name") or "")).strip()
+	if ref_dt == "VISIT_00_01_HISTORY":
+		return "history"
+	if ref_dt == "Patient Visit":
+		return "patient_visit"
+	if not ref_dt and not ref_doc:
+		return "blank"
+	return "other"
+
+
+def _note_recency_key(note: dict) -> tuple:
+	return (
+		str(note.get("posting_date") or ""),
+		str(note.get("creation") or ""),
+		str(note.get("name") or ""),
+	)
+
+
+def _newest_note_item(items: list[tuple[int, dict]]) -> tuple[int, dict]:
+	return max(items, key=lambda item: _note_recency_key(item[1]))
+
+
+def _note_bodies_duplicate(a: str, b: str) -> bool:
+	if a == b:
+		return True
+	return bool(a and b and (a in b or b in a))
+
+
+def _cluster_duplicate_note_items(items: list[tuple[int, dict]]) -> list[list[tuple[int, dict]]]:
+	"""Union same-scope notes whose text is equal or nested."""
+	n = len(items)
+	if n <= 1:
+		return [items] if items else []
+	parent = list(range(n))
+
+	def find(i: int) -> int:
+		while parent[i] != i:
+			parent[i] = parent[parent[i]]
+			i = parent[i]
+		return i
+
+	def union(i: int, j: int) -> None:
+		ri, rj = find(i), find(j)
+		if ri != rj:
+			parent[rj] = ri
+
+	bodies = [_normalize_note_text(note.get("note")) for _idx, note in items]
+	for i in range(n):
+		for j in range(i + 1, n):
+			if _note_bodies_duplicate(bodies[i], bodies[j]):
+				union(i, j)
+	groups: dict[int, list[tuple[int, dict]]] = {}
+	for i, item in enumerate(items):
+		groups.setdefault(find(i), []).append(item)
+	return list(groups.values())
+
+
+def _select_notes_from_duplicate_cluster(
+	cluster: list[tuple[int, dict]],
+	hide_dupes: bool,
+	hide_history: bool,
+) -> list[tuple[int, dict]]:
+	"""Pick which notes in a same-day / same-text group to show.
+
+	Winner order when collapsing duplicates: Patient Visit, then blank
+	reference, else the latest VISIT_00_01_HISTORY (or other) row.
+	"""
+	if not cluster:
+		return []
+	buckets: dict[str, list[tuple[int, dict]]] = {
+		"patient_visit": [],
+		"blank": [],
+		"other": [],
+		"history": [],
+	}
+	for item in cluster:
+		buckets[_note_reference_kind(item[1])].append(item)
+
+	if hide_dupes:
+		for kind in ("patient_visit", "blank", "other", "history"):
+			if not buckets[kind]:
+				continue
+			winner = _newest_note_item(buckets[kind])
+			if hide_history and kind == "history":
+				# Only history copies: keep the last version. Mixed groups
+				# already returned a Patient Visit / blank / other winner.
+				return [winner]
+			return [winner]
+		return []
+
+	# Hide history only: keep Patient Visit / blank / other copies; if the
+	# group is only VISIT_00_01_HISTORY, keep the last version.
+	kept = buckets["patient_visit"] + buckets["blank"] + buckets["other"]
+	if kept:
+		return kept
+	if len(buckets["history"]) > 1:
+		return [_newest_note_item(buckets["history"])]
+	return []
+
+
+def _dedupe_progress_notes(
+	notes: list[dict],
+	hide_dupes: bool = True,
+	hide_history: bool = False,
+) -> list[dict]:
 	"""Display-only collapse of same-day notes with the same (or nested) text.
 
 	Stored Clinical Notes / Visit History rows stay untouched. Used for Patient
 	Visit episodes, Patient Progress Notes listing, legacy Visit History, and
 	orphan date buckets so Oracle version churn does not repeat in the UI.
+
+	When choosing one row from a duplicate group: Patient Visit first, then
+	blank reference, else the latest VISIT_00_01_HISTORY note.
 	"""
-	kept: list[tuple[str, str, dict]] = []  # (scope, normalized body, note)
-	for note in notes or []:
-		scope = _progress_note_scope_key(note)
-		body = _normalize_note_text(note.get("note"))
-		drop = False
-		supersede: list[int] = []
-		for i, (kscope, kbody, _knote) in enumerate(kept):
-			if kscope != scope:
-				continue
-			if body == kbody:
-				drop = True
-				break
-			# Same context: shorter version wholly contained in a kept note
-			if body and kbody and body in kbody:
-				drop = True
-				break
-			# Newer/longer version supersedes a shorter kept note
-			if body and kbody and kbody in body:
-				supersede.append(i)
-		if drop:
-			continue
-		for i in reversed(supersede):
-			kept.pop(i)
-		kept.append((scope, body, note))
-	return [note for _scope, _body, note in kept]
+	if not notes or not (hide_dupes or hide_history):
+		return list(notes or [])
+
+	by_scope: dict[str, list[int]] = {}
+	for idx, note in enumerate(notes):
+		by_scope.setdefault(_progress_note_scope_key(note), []).append(idx)
+
+	chosen: set[int] = set()
+	for idxs in by_scope.values():
+		items = [(i, notes[i]) for i in idxs]
+		for cluster in _cluster_duplicate_note_items(items):
+			for idx, _note in _select_notes_from_duplicate_cluster(
+				cluster, hide_dupes=hide_dupes, hide_history=hide_history
+			):
+				chosen.add(idx)
+
+	return [note for idx, note in enumerate(notes) if idx in chosen]
 
 
 def _hide_duplicate_notes_enabled() -> bool:
@@ -106,13 +208,7 @@ def _visits_for_patient(patient: str, limit: int = 100) -> list[dict]:
 		limit_page_length=limit,
 	)
 	apply_legacy_visit_type_fallback(rows)
-	# Prefer display name from link if blank
-	for row in rows:
-		if not row.get("practitioner_name") and row.get("practitioner"):
-			row["practitioner_name"] = (
-				frappe.db.get_value("Healthcare Practitioner", row["practitioner"], "practitioner_name")
-				or row["practitioner"]
-			)
+	enrich_patient_visit_practitioner_names(rows)
 	return rows
 
 
@@ -144,15 +240,14 @@ def _progress_notes_for_patient(patient: str, limit: int = 200) -> list[dict]:
 		order_by="posting_date desc, creation desc",
 		limit_page_length=limit,
 	)
-	# Drop IP-admission scoped notes from OP timeline
-	hide_history = _hide_visit_00_01_history_notes_enabled()
+	# Drop IP-admission scoped notes from OP timeline. History-referenced
+	# notes stay loaded so duplicate collapse can keep the last HIS copy when
+	# there is no Patient Visit / blank-reference note.
 	out = []
 	for note in notes:
 		if note.get("inpatient_admission"):
 			continue
 		if note.get("reference_doctype") == "Inpatient Admission":
-			continue
-		if hide_history and _note_references_visit_00_01_history(note):
 			continue
 		_enrich_clinical_note_row(note)
 		out.append(note)
@@ -279,7 +374,15 @@ def _serialize_prescription(order: dict) -> dict:
 		"posting_date": order.get("posting_date"),
 		"status": order.get("status"),
 		"practitioner": order.get("practitioner") or order.get("healthcare_practitioner"),
-		"healthcare_practitioner_name": order.get("healthcare_practitioner_name")
+		"healthcare_practitioner_name": next(
+			(
+				cstr(e.get("cr_id_name") or "").strip()
+				for e in (order.get("medication_orders") or [])
+				if cstr(e.get("cr_id_name") or "").strip()
+			),
+			"",
+		)
+		or order.get("healthcare_practitioner_name")
 		or order.get("practitioner"),
 		"patient_encounter": order.get("patient_encounter"),
 		"care_context": order.get("care_context"),
@@ -303,11 +406,9 @@ def get_op_clinical_timeline(patient=None, limit=100):
 	visits = _visits_for_patient(patient, limit=limit)
 	notes = _progress_notes_for_patient(patient, limit=max(limit * 2, 200))
 	prescriptions = _prescriptions_for_patient(patient, limit=max(limit * 2, 200))
-	history_rows = (
-		[]
-		if _hide_visit_00_01_history_notes_enabled()
-		else _visit_history_for_patient(patient, limit=max(limit * 3, 300))
-	)
+	hide_dupes = _hide_duplicate_notes_enabled()
+	hide_history = _hide_visit_00_01_history_notes_enabled()
+	history_rows = _visit_history_for_patient(patient, limit=max(limit * 3, 300))
 
 	visit_ids = {v["name"] for v in visits}
 	visit_date = {v["name"]: _date_key(v.get("encounter_date")) for v in visits}
@@ -415,8 +516,10 @@ def get_op_clinical_timeline(patient=None, limit=100):
 		vid = v["name"]
 		nlist = notes_by_visit.get(vid) or []
 		nlist.sort(key=lambda n: str(n.get("posting_date") or ""), reverse=True)
-		if _hide_duplicate_notes_enabled():
-			nlist = _dedupe_progress_notes(nlist)
+		if hide_dupes or hide_history:
+			nlist = _dedupe_progress_notes(
+				nlist, hide_dupes=hide_dupes, hide_history=hide_history
+			)
 		rlist = rx_by_visit.get(vid) or []
 		episodes.append(
 			{
@@ -456,8 +559,10 @@ def get_op_clinical_timeline(patient=None, limit=100):
 			key=lambda n: str(n.get("posting_date") or ""),
 			reverse=True,
 		)
-		if _hide_duplicate_notes_enabled():
-			bucket["progress_notes"] = _dedupe_progress_notes(bucket["progress_notes"])
+		if hide_dupes or hide_history:
+			bucket["progress_notes"] = _dedupe_progress_notes(
+				bucket["progress_notes"], hide_dupes=hide_dupes, hide_history=hide_history
+			)
 		bucket["has_clinical"] = bool(bucket["progress_notes"] or bucket["prescriptions"])
 		bucket.pop("_history_names", None)
 		bucket.pop("_history_rows", None)
@@ -509,8 +614,12 @@ def get_op_clinical_timeline(patient=None, limit=100):
 		bucket["prescriptions"].append(ser)
 
 	for dk, bucket in sorted(orphan_by_date.items(), key=lambda x: x[0] or "", reverse=True):
-		if _hide_duplicate_notes_enabled():
-			bucket["progress_notes"] = _dedupe_progress_notes(bucket.get("progress_notes") or [])
+		if hide_dupes or hide_history:
+			bucket["progress_notes"] = _dedupe_progress_notes(
+				bucket.get("progress_notes") or [],
+				hide_dupes=hide_dupes,
+				hide_history=hide_history,
+			)
 		bucket["has_clinical"] = bool(bucket["progress_notes"] or bucket.get("prescriptions"))
 		episodes.append(bucket)
 

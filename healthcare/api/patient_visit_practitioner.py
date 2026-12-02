@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import frappe
+from frappe.utils import cstr
 
 
 def practitioner_name_from_link(practitioner: str | None) -> str | None:
@@ -12,6 +13,15 @@ def practitioner_name_from_link(practitioner: str | None) -> str | None:
 		frappe.db.get_value("Healthcare Practitioner", practitioner, "practitioner_name")
 		or practitioner
 	)
+
+
+def _visit_practitioner_name_is_placeholder(visit: dict) -> bool:
+	"""True when practitioner_name is blank or just the Link id (legacy ``21``)."""
+	stored = cstr(visit.get("practitioner_name") or "").strip()
+	link = cstr(visit.get("practitioner") or "").strip()
+	if not stored:
+		return True
+	return bool(link and stored == link)
 
 
 def consultant_name_from_admission(admission_name: str | None) -> str | None:
@@ -41,10 +51,13 @@ def consultant_name_from_admission(admission_name: str | None) -> str | None:
 
 def resolve_patient_visit_practitioner_name(visit: dict) -> str:
 	"""Display practitioner name with consultant-doctor fallback from linked admission."""
-	if visit.get("practitioner_name"):
-		return visit["practitioner_name"]
+	if not _visit_practitioner_name_is_placeholder(visit):
+		return cstr(visit.get("practitioner_name") or "").strip()
 
 	name = practitioner_name_from_link(visit.get("practitioner"))
+	link = cstr(visit.get("practitioner") or "").strip()
+	if name and name != link:
+		return name
 	if name:
 		return name
 
@@ -85,7 +98,7 @@ def enrich_patient_visit_practitioner_names(visits: list[dict]) -> None:
 	needs_ip_lookup: list[dict] = []
 
 	for visit in visits:
-		if visit.get("practitioner_name"):
+		if not _visit_practitioner_name_is_placeholder(visit):
 			continue
 		if visit.get("practitioner"):
 			practitioner_links.add(visit["practitioner"])
@@ -167,7 +180,7 @@ def enrich_patient_visit_practitioner_names(visits: list[dict]) -> None:
 						admission_name_map[admission] = consultant
 
 	for visit in visits:
-		if visit.get("practitioner_name"):
+		if not _visit_practitioner_name_is_placeholder(visit):
 			continue
 
 		name = practitioner_name_map.get(visit.get("practitioner") or "")

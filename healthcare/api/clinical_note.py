@@ -472,9 +472,8 @@ def _clinical_note_list_filters(kwargs: dict) -> tuple[list, list | None]:
 		or_filters = [
 			["reference_doctype", "=", "Patient Visit"],
 			["reference_document", "is", "not set"],
+			["reference_doctype", "=", VISIT_00_01_HISTORY_DOCTYPE],
 		]
-		if not _hide_visit_00_01_history_notes_enabled():
-			or_filters.append(["reference_doctype", "=", VISIT_00_01_HISTORY_DOCTYPE])
 		filter_list.append(["inpatient_admission", "in", ["", None]])
 		include_unlinked_op_notes = True
 
@@ -537,8 +536,10 @@ def get_clinical_notes(**kwargs):
 	filter_list, or_filters = _clinical_note_list_filters(kwargs)
 	ignore_permissions = portal_reader and not has_read
 	hide_dupes = _hide_duplicate_progress_notes_enabled()
-	# When collapsing duplicates, load the full filtered set then paginate in memory
-	# so same-visit / same-text Oracle reimports do not appear as separate rows.
+	hide_history = _hide_visit_00_01_history_notes_enabled()
+	needs_collapse = hide_dupes or hide_history
+	# When collapsing duplicates / history copies, load the full filtered set
+	# then paginate in memory so same-day Oracle reimports pick one winner.
 	fetch_kwargs = {
 		"filters": filter_list,
 		"or_filters": or_filters,
@@ -565,7 +566,7 @@ def get_clinical_notes(**kwargs):
 		"order_by": "posting_date desc",
 		"ignore_permissions": ignore_permissions,
 	}
-	if not hide_dupes:
+	if not needs_collapse:
 		total_count = len(
 			frappe.get_all(
 				"Clinical Note",
@@ -594,16 +595,12 @@ def get_clinical_notes(**kwargs):
 		if not hide_dupes:
 			total_count = max(0, int(total_count or 0) - dropped)
 
-	if _hide_visit_00_01_history_notes_enabled():
-		dropped_history = sum(1 for n in clinical_notes if _note_references_visit_00_01_history(n))
-		clinical_notes = [n for n in clinical_notes if not _note_references_visit_00_01_history(n)]
-		if not hide_dupes:
-			total_count = max(0, int(total_count or 0) - dropped_history)
-
-	if hide_dupes:
+	if needs_collapse:
 		from healthcare.api.op_clinical_timeline import _dedupe_progress_notes
 
-		clinical_notes = _dedupe_progress_notes(clinical_notes)
+		clinical_notes = _dedupe_progress_notes(
+			clinical_notes, hide_dupes=hide_dupes, hide_history=hide_history
+		)
 		total_count = len(clinical_notes)
 		start = int(offset or 0)
 		end = start + int(limit or 50)

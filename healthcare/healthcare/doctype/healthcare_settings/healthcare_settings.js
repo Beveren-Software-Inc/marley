@@ -249,6 +249,25 @@ frappe.ui.form.on('Healthcare Settings', {
 			__('Oracle -> ERPNext')
 		);
 
+		add_latest_oracle_button(frm, __('Service Request'), () =>
+			open_service_request_reconcile(frm)
+		);
+		add_latest_oracle_button(frm, __('Lab Test (Visit)'), () =>
+			open_lab_test_visit_reconcile(frm)
+		);
+		add_latest_oracle_button(frm, __('Visit Complain'), () =>
+			open_visit_complain_reconcile(frm)
+		);
+		add_latest_oracle_button(frm, __('Visit Positive Finding'), () =>
+			open_visit_positive_finding_reconcile(frm)
+		);
+		add_latest_oracle_button(frm, __('Patient Medical Report'), () =>
+			open_patient_medical_report_reconcile(frm)
+		);
+		add_latest_oracle_button(frm, __('IP Medical Report'), () =>
+			open_ip_medical_report_reconcile(frm)
+		);
+
 		frm.add_custom_button(
 			__('Patient History'),
 			() => open_patient_history_reconcile(frm),
@@ -10606,6 +10625,24 @@ frappe.tour['Healthcare Settings'] = [
 const ORACLE_SYNC_HIDDEN_GROUPS = ['Direct Upload', 'Migration Analysis', 'ECT'];
 const ORACLE_SYNC_HIDDEN_LABELS = [];
 const ORACLE_SYNC_POLL_INTERVAL = 2000;
+
+function show_reconcile_progress(title, percent, description) {
+	const existing = frappe.cur_progress;
+	const owned = existing && (existing._reconcile_title || existing.title);
+	if (existing && owned && owned !== title) {
+		if (existing.is_visible) {
+			return;
+		}
+	}
+	if (existing && owned === title) {
+		existing.is_visible = true;
+	}
+	const dialog = frappe.show_progress(title, cint(percent), 100, description || '');
+	if (dialog) {
+		dialog.title = title;
+		dialog._reconcile_title = title;
+	}
+}
 const ORACLE_SYNC_POLL_LIMIT = 150;
 // The prescription reconciliation walks the whole site, so the dialog polls for
 // up to 10 minutes and then leaves the job running in the background.
@@ -13107,17 +13144,16 @@ function poll_create_missing_reconcile_preview(frm, spec, values) {
 	const status_method =
 		spec.preview_status_method ||
 		`${spec.api_prefix}.get_${spec.method_suffix}_preview_status`;
-	frappe.show_progress(title, 0, 100, __('Comparing with Oracle…'));
+	show_reconcile_progress(title, 0, __('Comparing with Oracle…'));
 	const timer = setInterval(() => {
 		polls += 1;
 		frappe.call({
 			method: status_method,
 			callback(r) {
 				const status = r.message || {};
-				frappe.show_progress(
+				show_reconcile_progress(
 					title,
 					status.state === 'finished' ? 100 : Math.min(90, polls * 2),
-					100,
 					status.message || __('Comparing with Oracle…')
 				);
 				if (status.state === 'finished') {
@@ -13264,6 +13300,12 @@ function show_create_missing_reconcile_dialog(frm, spec, data, values) {
 					missing
 				)}</b></td></tr>
 			${
+				data.skipped_content != null
+					? `<tr><td class="text-muted">${__('Skipped (same content on the visit)')}</td>
+				<td><b>${format_number(cint(data.skipped_content))}</b></td></tr>`
+					: ''
+			}
+			${
 				data.update_total != null
 					? `<tr><td class="text-muted">${__('Existing to update')}</td>
 				<td><b>${format_number(cint(data.update_total))}</b></td></tr>`
@@ -13363,7 +13405,8 @@ function start_create_missing_reconcile(frm, spec, values) {
 function track_create_missing_reconcile(frm, spec) {
 	let polls = 0;
 	const title = spec.progress_title || spec.title;
-	frappe.show_progress(title, 0, 100, __('Comparing…'));
+	let last_text = '';
+	show_reconcile_progress(title, 0, __('Comparing…'));
 	const timer = setInterval(() => {
 		polls += 1;
 		frappe.call({
@@ -13372,12 +13415,13 @@ function track_create_missing_reconcile(frm, spec) {
 				const status = r.message || {};
 				const total = cint(status.total);
 				const processed = cint(status.processed);
-				frappe.show_progress(
-					title,
-					total ? Math.min(100, Math.round((processed / total) * 100)) : 0,
-					100,
-					status.message || __('{0} of {1}', [processed, total])
-				);
+				const percent = total ? Math.min(100, Math.round((processed / total) * 100)) : 0;
+				const text = status.message || __('{0} of {1}', [processed, total]);
+				const fingerprint = `${status.state || ''}|${percent}|${text}`;
+				if (fingerprint !== last_text) {
+					last_text = fingerprint;
+					show_reconcile_progress(title, percent, text);
+				}
 				if (status.state === 'finished' || status.state === 'failed') {
 					clearInterval(timer);
 					frappe.hide_progress();
@@ -13578,6 +13622,117 @@ function open_session_schedule_reconcile(frm) {
 		poll_limit: SESSION_SCHEDULE_RECONCILE_POLL_LIMIT,
 		progress_title: __('Reconciling session schedules from Oracle'),
 	});
+}
+
+function open_visit_line_reconcile(frm, spec) {
+	open_create_missing_reconcile(frm, {
+		api_prefix: 'healthcare.api.op_visit_line_reconcile',
+		poll_limit: SESSION_SCHEDULE_RECONCILE_POLL_LIMIT,
+		...spec,
+	});
+}
+
+function open_service_request_reconcile(frm) {
+	open_visit_line_reconcile(frm, {
+		title: __('Oracle -> ERPNext: Service Request'),
+		entity: 'service_request',
+		intro: __(
+			'Reads VISIT_00_02 and creates Service Request rows ERPNext is missing. Same visit + date + service is skipped even when the SR number differs. VISIT_00_02 is ticked on each imported row.'
+		),
+		method_suffix: 'service_request_reconcile',
+		progress_title: __('Reconciling visit services from Oracle'),
+	});
+}
+
+function open_lab_test_visit_reconcile(frm) {
+	open_visit_line_reconcile(frm, {
+		title: __('Oracle -> ERPNext: Lab Test (Visit)'),
+		entity: 'lab_test_visit',
+		intro: __(
+			'Reads VISIT_00_03 and creates Lab Test rows ERPNext is missing. Same visit + lab group/sub line is skipped even when the SR number differs. VISIT_00_03 is ticked on each imported row.'
+		),
+		method_suffix: 'lab_test_visit_reconcile',
+		progress_title: __('Reconciling visit labs from Oracle'),
+	});
+}
+
+function open_visit_complain_reconcile(frm) {
+	open_visit_line_reconcile(frm, {
+		title: __('Oracle -> ERPNext: Visit Complain'),
+		entity: 'visit_complain',
+		intro: __(
+			'Reads VISIT_COMPLAIN_01 and creates only the complaints ERPNext is missing. Same visit + code + detail is skipped.'
+		),
+		method_suffix: 'visit_complain_reconcile',
+		progress_title: __('Reconciling visit complaints from Oracle'),
+	});
+}
+
+function open_visit_positive_finding_reconcile(frm) {
+	open_visit_line_reconcile(frm, {
+		title: __('Oracle -> ERPNext: Visit Positive Finding'),
+		entity: 'visit_positive_finding',
+		intro: __(
+			'Reads VISIT_POSITIVE_FINDING_01 and creates only the findings ERPNext is missing. Same visit + code + detail is skipped.'
+		),
+		method_suffix: 'visit_positive_finding_reconcile',
+		progress_title: __('Reconciling visit positive findings from Oracle'),
+	});
+}
+
+function open_patient_medical_report_reconcile(frm) {
+	open_visit_line_reconcile(frm, {
+		title: __('Oracle -> ERPNext: Patient Medical Report'),
+		entity: 'patient_medical_report',
+		intro: __(
+			'Reads PATIENT_MEDICAL_REPORT_01 and creates only the reports ERPNext is missing. Same patient + visit + report text is skipped.'
+		),
+		method_suffix: 'patient_medical_report_reconcile',
+		progress_title: __('Reconciling patient medical reports from Oracle'),
+	});
+}
+
+function open_ip_medical_report_reconcile(frm) {
+	open_visit_line_reconcile(frm, {
+		title: __('Oracle -> ERPNext: IP Medical Report'),
+		entity: 'ip_medical_report',
+		intro: __(
+			'Reads MEDICAL_REPORT and creates IP Medical Report rows ERPNext is missing. Same patient + visit + notes is skipped. MEDICAL_REPORT is ticked on each imported row.'
+		),
+		method_suffix: 'ip_medical_report_reconcile',
+		progress_title: __('Reconciling medical reports from Oracle'),
+	});
+}
+
+function ensure_latest_oracle_button_css() {
+	if (document.getElementById('oracle-latest-sync-css')) {
+		return;
+	}
+	const css = document.createElement('style');
+	css.id = 'oracle-latest-sync-css';
+	css.textContent = `
+		.es-menu__item.oracle-latest-sync,
+		a.dropdown-item.oracle-latest-sync {
+			color: #15803d !important;
+			background-color: #fecaca !important;
+			font-weight: 600 !important;
+		}
+		.es-menu__item.oracle-latest-sync:hover,
+		a.dropdown-item.oracle-latest-sync:hover {
+			color: #166534 !important;
+			background-color: #fca5a5 !important;
+		}
+	`;
+	document.head.appendChild(css);
+}
+
+function add_latest_oracle_button(frm, label, action) {
+	ensure_latest_oracle_button_css();
+	const btn = frm.add_custom_button(label, action, __('Oracle -> ERPNext'));
+	if (btn) {
+		$(btn).addClass('oracle-latest-sync');
+	}
+	return btn;
 }
 
 function open_daily_patient_visit_reconcile(frm) {

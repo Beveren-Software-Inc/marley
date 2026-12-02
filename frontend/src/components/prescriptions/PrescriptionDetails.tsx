@@ -15,6 +15,7 @@ import { AddMedicationEntryModal } from './SinglePrescription'
 import { prescriptionNeedsSignature, prescriptionIsSigned } from '../../utils/prescriptionSigning'
 import { attachFileDisplayUrl } from '../ui/SignaturePad'
 import {
+  displayMedicationDays,
   displayMedicationDosage,
   displayMedicationDrugCode,
   displayMedicationDrugName,
@@ -23,6 +24,7 @@ import {
   displayMedicationInstructions,
   displayMedicationRoute,
   displayMedicationStartDate,
+  displayMedicationTime,
   displayPrescriptionPractitioner,
   isLegacyMedicationOrderRow,
 } from '../../utils/medicationOrderDisplayUtils'
@@ -270,6 +272,8 @@ const MedicationDetailCard = ({ order, parentStartDate }: { order: any; parentSt
   const isFuture = isFuturePlanByStartDate(order)
   const resolvedType = resolveMedicationOrderType(order, isFuture ? 'Future Plan' : null)
   const instructions = displayMedicationInstructions(order)
+  const days = displayMedicationDays(order)
+  const time = displayMedicationTime(order)
   const typeLabel = resolvedType.label
     ? `${resolvedType.label}${resolvedType.inferred ? '*' : ''}`
     : '—'
@@ -303,8 +307,8 @@ const MedicationDetailCard = ({ order, parentStartDate }: { order: any; parentSt
         <div><span className="font-medium text-slate-700">Start:</span> <span className="text-slate-600">{displayMedicationStartDate(order, parentStartDate)}</span></div>
         {order.reference_no  && <div><span className="font-medium text-slate-700">Ref No:</span> <span className="text-slate-600">{order.reference_no}</span></div>}
         <div><span className="font-medium text-slate-700">Qty:</span> <span className="text-slate-600">{order.quantity} {order.uom}</span></div>
-        <div><span className="font-medium text-slate-700">Days:</span> <span className="text-slate-600">{order.no_of_days}</span></div>
-        <div><span className="font-medium text-slate-700">Time:</span> <span className="text-slate-600">{order.time}</span></div>
+        {days ? <div><span className="font-medium text-slate-700">Days:</span> <span className="text-slate-600">{days}</span></div> : null}
+        {time ? <div><span className="font-medium text-slate-700">Time:</span> <span className="text-slate-600">{time}</span></div> : null}
       </div>
     </div>
   )

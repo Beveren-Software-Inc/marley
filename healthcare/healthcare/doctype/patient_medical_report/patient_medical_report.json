@@ -7,6 +7,7 @@
  "doctype": "DocType",
  "engine": "InnoDB",
  "field_order": [
+  "patient_medical_report_01",
   "trans_no",
   "trans_date",
   "ip_op_source",
@@ -34,6 +35,12 @@
   "up_date"
  ],
  "fields": [
+  {
+   "default": "0",
+   "fieldname": "patient_medical_report_01",
+   "fieldtype": "Check",
+   "label": "PATIENT_MEDICAL_REPORT_01"
+  },
   {
    "fieldname": "trans_no",
    "fieldtype": "Data",

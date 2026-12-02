@@ -285,6 +285,72 @@ ORACLE_SOURCES: dict[str, dict[str, Any]] = {
 			},
 		],
 	},
+	"service_request": {
+		"label": "Service Request",
+		"doctype": "Service Request",
+		"tables": [
+			{
+				"table": "VISIT_00_02",
+				"label": "Services per visit",
+				"required": ["VISIT_NUM", "SR_NUM", "SERV_NUM"],
+			},
+		],
+	},
+	"lab_test_visit": {
+		"label": "Lab Test (Visit)",
+		"doctype": "Lab Test",
+		"tables": [
+			{
+				"table": "VISIT_00_03",
+				"label": "Labs per visit",
+				"required": ["VISIT_NUM", "SR_NUM", "LAB_GROUP_NUM"],
+			},
+		],
+	},
+	"visit_complain": {
+		"label": "Visit Complain",
+		"doctype": "VISIT_COMPLAIN_01",
+		"tables": [
+			{
+				"table": "VISIT_COMPLAIN_01",
+				"label": "Visit complaints",
+				"required": ["VISIT_NUM", "CODE_NUM"],
+			},
+		],
+	},
+	"visit_positive_finding": {
+		"label": "Visit Positive Finding",
+		"doctype": "Visit Positive Finding",
+		"tables": [
+			{
+				"table": "VISIT_POSITIVE_FINDING_01",
+				"label": "Visit positive findings",
+				"required": ["VISIT_NUM", "CODE_NUM"],
+			},
+		],
+	},
+	"patient_medical_report": {
+		"label": "Patient Medical Report",
+		"doctype": "Patient Medical Report",
+		"tables": [
+			{
+				"table": "PATIENT_MEDICAL_REPORT_01",
+				"label": "Patient medical reports",
+				"required": ["TRANS_NUM", "PATIENT_NUM", "IP_OP_SOURCE"],
+			},
+		],
+	},
+	"ip_medical_report": {
+		"label": "IP Medical Report",
+		"doctype": "IP Medical Report",
+		"tables": [
+			{
+				"table": "MEDICAL_REPORT",
+				"label": "Medical reports",
+				"required": ["TRANS_NUM", "PATIENT_NUM", "VISIT_REGULARITY"],
+			},
+		],
+	},
 	"warning_messages": {
 		"label": "Warning Messages",
 		"doctype": "Warning Message",
@@ -650,8 +716,27 @@ def _unique_columns(columns: list[str]) -> list[str]:
 	return unique
 
 
+def _longest_table_name_in(text: str) -> str:
+	"""Longest known Oracle table whose name appears in ``text``.
+
+	``MEDICAL_REPORT`` is a substring of ``PATIENT_MEDICAL_REPORT_01``; taking the
+	first hit would map the patient-report workbook to IP Medical Report.
+	"""
+	candidate = _column_name(text)
+	if not candidate:
+		return ""
+	known = known_oracle_tables()
+	if candidate in known:
+		return candidate
+	contained = [table for table in known if table and table in candidate]
+	if not contained:
+		return ""
+	contained.sort(key=len, reverse=True)
+	return contained[0]
+
+
 def _match_table(
-	declared: str, sheet_title: str, columns: list[str], *, alone: bool = False
+	declared: str, sheet_title: str, columns: list[str], *, alone: bool = False, file_url: str = ""
 ) -> str:
 	"""Which Oracle table this sheet holds ("" when it cannot be told).
 
@@ -660,22 +745,20 @@ def _match_table(
 	``declared`` is only used for a single unidentified sheet (one-table export
 	with a non-Oracle sheet title).
 	"""
-	known = known_oracle_tables()
-
-	candidate = _column_name(sheet_title)
-	if candidate in known:
-		return candidate
-	for table in known:
-		if table in candidate:
-			return table
+	named = _longest_table_name_in(sheet_title) or _longest_table_name_in(file_url)
+	if named:
+		return named
 
 	# The sheet is not named after its table — recognise it by required columns.
+	declared = str(declared or "").strip().upper()
 	present = set(columns)
 	matches = [
 		table
 		for table, required in oracle_table_signatures().items()
 		if _signature_matches(table, required, present)
 	]
+	if declared and declared in matches:
+		return declared
 	if len(matches) == 1:
 		return matches[0]
 	longest = max((len(oracle_table_signatures()[table]) for table in matches), default=0)
@@ -834,7 +917,7 @@ class ExcelOracleSource:
 		sheets = read_excel_sheets(file_url)
 		alone = len(sheets) == 1
 		for title, sheet in sheets.items():
-			target = _match_table(table, title, sheet["columns"], alone=alone)
+			target = _match_table(table, title, sheet["columns"], alone=alone, file_url=file_url)
 			if not target:
 				continue
 			# Same multi-sheet workbook may be attached to several chooser slots;
