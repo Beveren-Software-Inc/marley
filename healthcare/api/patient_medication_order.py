@@ -3606,12 +3606,71 @@ def add_medication_order_entry(patient_medication_order, entry_data):
     }
 
 
+def _prescription_link_on_given_row(row) -> str:
+    """Patient Medication Order named on a Medicine Given row, if any."""
+    return cstr(row.get("medication_order") or row.get("patient_medication_order") or "").strip()
+
+
+def given_status_by_entry(pmo_name: str, entries, given_rows) -> dict:
+    """Map each order-entry name to whether a dose was given for this prescription.
+
+    A dose counts only when it is stored against this Patient Medication Order and
+    the same drug. Doses recorded on another prescription are ignored, so duplicating
+    a medicine does not mark the new line Given. Older rows with no prescription
+    link still match by drug.
+    """
+    pmo_name = cstr(pmo_name).strip()
+    linked_here: dict[str, int] = {}
+    unlinked: dict[str, int] = {}
+    for g in given_rows or []:
+        drug = cstr(g.get("medicine_code") or "").strip()
+        if not drug:
+            continue
+        link = _prescription_link_on_given_row(g)
+        if link and link != pmo_name:
+            continue
+        bucket = linked_here if link else unlinked
+        bucket[drug] = bucket.get(drug, 0) + 1
+
+    result = {}
+    for row in entries:
+        drug = cstr(getattr(row, "drug", None) or "").strip()
+        name = getattr(row, "name", None)
+        linked = linked_here.get(drug, 0)
+        count = linked if linked > 0 else unlinked.get(drug, 0)
+        result[name] = {"has_given": count > 0, "count": count}
+    return result
+
+
+def _given_rows_for_admission(admission: str | None) -> list[dict]:
+    if not admission:
+        return []
+    admission_detail_name = frappe.db.get_value(
+        "Admission Detail", {"admission": admission}, "name"
+    )
+    if not admission_detail_name:
+        return []
+    fields = ["medicine_code", "medication_order"]
+    if frappe.db.has_column("Medicine Given", "patient_medication_order"):
+        fields.append("patient_medication_order")
+    return frappe.get_all(
+        "Medicine Given",
+        filters={
+            "parent": admission_detail_name,
+            "parenttype": "Admission Detail",
+        },
+        fields=fields,
+        ignore_permissions=True,
+    )
+
+
 @frappe.whitelist()
 def check_medicine_given_for_entry(patient_medication_order, order_entry_name):
     """Check if any medicine has been given for a specific medication order entry.
 
-    Returns True if there's at least one Medicine Given record that references
-    this medication order entry.
+    Returns True if there's at least one Medicine Given record for this
+    prescription line. Doses given against a different prescription of the
+    same drug do not count.
     """
     doc = frappe.get_doc("Patient Medication Order", patient_medication_order)
     entry = None
@@ -3623,33 +3682,16 @@ def check_medicine_given_for_entry(patient_medication_order, order_entry_name):
     if not entry:
         return {"has_given": False}
 
-    # Medicine Given is a child table of Admission Detail, linked via medication_order (PMO name)
-    # and medicine_code (Item code). There is no direct link to the order entry row.
     admission = getattr(doc, "inpatient_record", None)
     if not admission:
         return {"has_given": False, "count": 0}
 
-    admission_detail_name = frappe.db.get_value("Admission Detail", {"admission": admission}, "name")
-    if not admission_detail_name:
-        return {"has_given": False, "count": 0}
-
-    # Primary check: match by PMO link and drug code on Medicine Given child rows
-    count = frappe.db.count("Medicine Given", filters={
-        "parent": admission_detail_name,
-        "parenttype": "Admission Detail",
-        "medication_order": patient_medication_order,
-        "medicine_code": entry.drug,
-    })
-
-    if count == 0:
-        # Fallback: match by drug code only (in case medication_order was not set on older rows)
-        count = frappe.db.count("Medicine Given", filters={
-            "parent": admission_detail_name,
-            "parenttype": "Admission Detail",
-            "medicine_code": entry.drug,
-        })
-
-    return {"has_given": count > 0, "count": count}
+    status = given_status_by_entry(
+        doc.name,
+        [entry],
+        _given_rows_for_admission(admission),
+    )
+    return status.get(entry.name) or {"has_given": False, "count": 0}
 
 
 @frappe.whitelist()
@@ -3672,43 +3714,7 @@ def get_given_status_for_prescription(patient_medication_order):
             result[row.name] = {"has_given": False, "count": 0}
         return result
 
-    admission_detail_name = frappe.db.get_value(
-        "Admission Detail", {"admission": admission}, "name"
-    )
-    if not admission_detail_name:
-        for row in entries:
-            result[row.name] = {"has_given": False, "count": 0}
-        return result
-
-    given_rows = frappe.get_all(
-        "Medicine Given",
-        filters={
-            "parent": admission_detail_name,
-            "parenttype": "Admission Detail",
-        },
-        fields=["medicine_code", "medication_order"],
-        ignore_permissions=True,
-    )
-
-    given_by_pmo_drug: dict[tuple, int] = {}
-    given_by_drug: dict[str, int] = {}
-    for g in given_rows:
-        key = (g.get("medication_order") or "", g.get("medicine_code") or "")
-        given_by_pmo_drug[key] = given_by_pmo_drug.get(key, 0) + 1
-        drug = g.get("medicine_code") or ""
-        if drug:
-            given_by_drug[drug] = given_by_drug.get(drug, 0) + 1
-
-    pmo_name = doc.name
-    for row in entries:
-        primary = given_by_pmo_drug.get((pmo_name, row.drug), 0)
-        if primary > 0:
-            result[row.name] = {"has_given": True, "count": primary}
-        else:
-            fallback = given_by_drug.get(row.drug, 0)
-            result[row.name] = {"has_given": fallback > 0, "count": fallback}
-
-    return result
+    return given_status_by_entry(doc.name, entries, _given_rows_for_admission(admission))
 
 
 def _admission_for_after_discharge_pmo(pmo) -> str | None:

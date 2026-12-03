@@ -1870,6 +1870,7 @@ const MedicationRow = ({
   parentEndDate,
   historyPrescriptionName,
   isOutpatient = false,
+  onDuplicate,
 }: {
   order: any
   prescriptionName: string
@@ -1892,6 +1893,8 @@ const MedicationRow = ({
   isOutpatient?: boolean
   /** When set, show a Prescription ID column (history view). */
   historyPrescriptionName?: string
+  /** Duplicate this line's parent prescription (same as the home-card listing). */
+  onDuplicate?: () => void
 }) => {
   const isFuture = isFuturePlanByStartDate(order)
   const resolvedType = resolveMedicationOrderType(order, isFuture ? 'Future Plan' : null)
@@ -2194,7 +2197,7 @@ const MedicationRow = ({
             <SmallBadge cls="bg-amber-100 text-amber-700">Not Given</SmallBadge>
           )}
         </td>
-        {!readOnly && (
+        {(!readOnly || onDuplicate) && (
         <td className="px-3 py-2.5 text-right align-middle">
           <div className="inline-flex items-center gap-1">
             <button
@@ -2210,6 +2213,8 @@ const MedicationRow = ({
             </button>
           </div>
           <PortalActionsMenu open={menuOpen} onClose={() => setMenuOpen(false)} triggerRef={triggerRef} placement="below-right">
+            {!readOnly && (
+              <>
             <button
               type="button"
               onClick={() => {
@@ -2247,6 +2252,20 @@ const MedicationRow = ({
             >
               Resume medication
             </button>
+              </>
+            )}
+            {onDuplicate && (
+              <button
+                type="button"
+                onClick={() => {
+                  setMenuOpen(false)
+                  onDuplicate()
+                }}
+                className="block w-full text-left px-3 py-2 text-sm text-slate-700 hover:bg-slate-100"
+              >
+                Duplicate
+              </button>
+            )}
           </PortalActionsMenu>
         </td>
         )}
@@ -2446,6 +2465,60 @@ export const RxPage = ({ readOnly = false }: { readOnly?: boolean } = {}) => {
     return mode === 'OP'
   }
 
+  const openDuplicatePrescription = (source: Prescription | string) => {
+    setHeaderMenuOpen(false)
+    const name = typeof source === 'string' ? source : source.name
+    const fallback = typeof source === 'string' ? null : source
+    if (!name) {
+      toast.error('Could not load this prescription to duplicate')
+      return
+    }
+    void (async () => {
+      try {
+        // Listing rows are thin — load the full order so dosage and frequency copy across.
+        const full = await fetchPrescription(name)
+        if (full) {
+          setDuplicateSource(full)
+          setShowDuplicateModal(true)
+          return
+        }
+      } catch {
+        /* fall back to the row we already have */
+      }
+      if (fallback) {
+        setDuplicateSource(fallback)
+        setShowDuplicateModal(true)
+        return
+      }
+      toast.error('Could not load this prescription to duplicate')
+    })()
+  }
+
+  const duplicateModal =
+    showDuplicateModal && duplicateSource && selectedPatient ? (
+      <CreatePrescriptionModal
+        onClose={() => {
+          setShowDuplicateModal(false)
+          setDuplicateSource(null)
+        }}
+        onSuccess={() => {
+          setShowDuplicateModal(false)
+          setDuplicateSource(null)
+          toast.success('Prescription duplicated successfully')
+          if (showHistory) void loadHistory()
+          void load()
+        }}
+        initialPatient={selectedPatient}
+        initialCareContext={mode === 'IP' ? 'Inpatient Admission' : 'Patient Visit'}
+        initialPatientEncounter={mode === 'OP' ? activeVisit ?? undefined : undefined}
+        initialInpatientRecord={mode === 'IP' ? activeAdmission ?? undefined : undefined}
+        initialMedications={(duplicateSource.medication_orders || []).map(
+          mapOrderToDuplicateMedication,
+        )}
+        initialPractitioner={duplicateSource.practitioner || duplicateSource.healthcare_practitioner}
+      />
+    ) : null
+
   // ── History: same type filters, all prescriptions for this patient ──
   if (showHistory) {
     const countFor = (key: string) =>
@@ -2456,6 +2529,7 @@ export const RxPage = ({ readOnly = false }: { readOnly?: boolean } = {}) => {
     const activeTypeDef = MED_TYPES.find((t) => t.key === activeType)
 
     return (
+      <>
       <div className="flex flex-col h-full">
         <div className="sticky top-0 z-10 bg-white border-b border-slate-200 px-4 pt-4 pb-3 space-y-3">
           <div className="flex items-center justify-between gap-3 flex-wrap">
@@ -2557,11 +2631,24 @@ export const RxPage = ({ readOnly = false }: { readOnly?: boolean } = {}) => {
               <table className="min-w-full text-sm divide-y divide-slate-200">
                 <thead className="bg-slate-50">
                   <tr>
-                    {['Drug', 'Prescription', 'Dosage', 'Form', 'Frequency', 'Route', 'Practitioner', 'Period', 'Status'].map(
+                    {[
+                      'Drug',
+                      'Prescription',
+                      'Dosage',
+                      'Form',
+                      'Frequency',
+                      'Route',
+                      'Practitioner',
+                      'Period',
+                      'Status',
+                      ...(!readOnly ? ['Actions'] : []),
+                    ].map(
                       (h) => (
                         <th
                           key={h}
-                          className="px-3 py-2.5 text-xs font-semibold text-slate-600 uppercase tracking-wide text-left"
+                          className={`px-3 py-2.5 text-xs font-semibold text-slate-600 uppercase tracking-wide ${
+                            h === 'Actions' ? 'text-right' : 'text-left'
+                          }`}
                         >
                           {h}
                         </th>
@@ -2587,6 +2674,11 @@ export const RxPage = ({ readOnly = false }: { readOnly?: boolean } = {}) => {
                         patient_encounter: order._rx_patient_encounter,
                         inpatient_record: order._rx_inpatient_record,
                       })}
+                      onDuplicate={
+                        !readOnly && order._rx_name
+                          ? () => openDuplicatePrescription(order._rx_name)
+                          : undefined
+                      }
                     />
                   ))}
                 </tbody>
@@ -2595,6 +2687,8 @@ export const RxPage = ({ readOnly = false }: { readOnly?: boolean } = {}) => {
           )}
         </div>
       </div>
+      {duplicateModal}
+      </>
     )
   }
 
@@ -2687,19 +2781,6 @@ export const RxPage = ({ readOnly = false }: { readOnly?: boolean } = {}) => {
 
   const showSignedIpAddButton = (rx?: Prescription | null) =>
     Boolean(rx && !readOnly && prescriptionIsSigned(rx) && isIpPrescription(rx))
-
-  const openDuplicatePrescription = (rx: Prescription) => {
-    setHeaderMenuOpen(false)
-    void (async () => {
-      try {
-        const full = await fetchPrescription(rx.name)
-        setDuplicateSource(full || rx)
-      } catch {
-        setDuplicateSource(rx)
-      }
-      setShowDuplicateModal(true)
-    })()
-  }
 
   const handleCreateSalesOrder = async (rx: Prescription) => {
     try {
@@ -3147,6 +3228,14 @@ export const RxPage = ({ readOnly = false }: { readOnly?: boolean } = {}) => {
                         ? order.parent || order._prescription_name || prescription.name
                         : undefined
                     }
+                    onDuplicate={
+                      readOnly
+                        ? undefined
+                        : () =>
+                            openDuplicatePrescription(
+                              order.parent || order._prescription_name || prescription.name,
+                            )
+                    }
                   />
                 ))}
               </tbody>
@@ -3224,28 +3313,7 @@ export const RxPage = ({ readOnly = false }: { readOnly?: boolean } = {}) => {
         />
       )}
 
-      {showDuplicateModal && duplicateSource && selectedPatient && (
-        <CreatePrescriptionModal
-          onClose={() => {
-            setShowDuplicateModal(false)
-            setDuplicateSource(null)
-          }}
-          onSuccess={() => {
-            setShowDuplicateModal(false)
-            setDuplicateSource(null)
-            toast.success('Prescription duplicated successfully')
-            load()
-          }}
-          initialPatient={selectedPatient}
-          initialCareContext={mode === 'IP' ? 'Inpatient Admission' : 'Patient Visit'}
-          initialPatientEncounter={mode === 'OP' ? activeVisit ?? undefined : undefined}
-          initialInpatientRecord={mode === 'IP' ? activeAdmission ?? undefined : undefined}
-          initialMedications={(duplicateSource.medication_orders || []).map(
-            mapOrderToDuplicateMedication,
-          )}
-          initialPractitioner={duplicateSource.practitioner || duplicateSource.healthcare_practitioner}
-        />
-      )}
+      {duplicateModal}
     </div>
   )
 }
