@@ -10,7 +10,6 @@ import frappe
 from frappe import _
 from frappe.utils import cint, get_datetime, getdate
 
-from healthcare.api.discharge_checklist_import import _resolve_cost_center
 from healthcare.api.lab_test_legacy_import import _format_legacy_date_str
 from healthcare.api.patient_info_import import (
 	_cell_text,
@@ -19,10 +18,6 @@ from healthcare.api.patient_info_import import (
 	_require_admin,
 )
 from healthcare.api.patient_visit_import import ensure_patient_for_legacy_import
-from healthcare.api.visit_diagnosis_sync import (
-	_resolve_inpatient_admission,
-	_resolve_patient_visit,
-)
 
 VISIT_DIAGNOSES_OP_IMPORT_BATCH_SIZE = 500
 DATA_FIELD_MAX_LEN = 140
@@ -35,10 +30,14 @@ CACHE_KEYS = {
 
 EXCEL_HEADER_MAP = {
 	"PATIENT": "patient",
+	"PATIENT_NUM": "patient",
 	"SR_NO": "sr_no",
+	"SR_NUM": "sr_no",
 	"SR NUM": "sr_no",
 	"DIAGNOSIS": "diagnosis",
+	"CODE_NUM": "diagnosis",
 	"DETAILS": "details",
+	"CODE_MORE_DETAIL": "details",
 	"CR_ID": "cr_id",
 	"CD_DATE": "cd_date",
 	"CR_DATE": "cd_date",
@@ -49,8 +48,10 @@ EXCEL_HEADER_MAP = {
 	"COST_CENTER": "cost_center",
 	"BRANCH_NUM": "cost_center",
 	"INPATIENT_ADMISSION": "inpatient_admission",
+	"ADMISSION_NUM": "inpatient_admission",
 	"GROUP_CODE": "group_code",
 	"SOURCE": "source",
+	"IP_OP_SOURCE": "source",
 }
 
 
@@ -95,44 +96,59 @@ def _resolve_diagnosis(code: Any) -> str | None:
 	text = _cell_text(code)
 	if not text:
 		return None
-	if frappe.db.exists("Diagnosis", text):
+	if _sql_name("tabDiagnosis", text):
 		return text
-	for field in ("disease_no", "old_no", "name"):
-		name = frappe.db.get_value("Diagnosis", {field: text}, "name")
-		if name:
-			return name
-	return None
+	row = frappe.db.sql(
+		"""
+		select name from `tabDiagnosis`
+		where disease_no=%s or old_no=%s
+		limit 1
+		""",
+		(text, text),
+	)
+	return row[0][0] if row else None
 
 
 def _resolve_diagnosis_group(code: Any) -> str | None:
 	text = _cell_text(code)
 	if not text:
 		return None
-	if frappe.db.exists("Diagnosis Group", text):
+	if _sql_name("tabDiagnosis Group", text):
 		return text
-	name = frappe.db.get_value("Diagnosis Group", {"disease_no": text}, "name")
-	if name:
-		return name
-	return frappe.db.get_value("Diagnosis Group", {"old_no": text}, "name")
+	row = frappe.db.sql(
+		"""
+		select name from `tabDiagnosis Group`
+		where disease_no=%s or old_no=%s
+		limit 1
+		""",
+		(text, text),
+	)
+	return row[0][0] if row else None
+
+
+def _sql_name(table: str, name: str | None) -> str | None:
+	"""Name lookup without Query Builder (RQ workers can circular-import on exists())."""
+	if not name:
+		return None
+	row = frappe.db.sql(f"select name from `{table}` where name=%s limit 1", name)
+	return row[0][0] if row else None
+
+
+def _sql_field(table: str, name: str | None, field: str) -> Any:
+	if not name:
+		return None
+	row = frappe.db.sql(f"select `{field}` from `{table}` where name=%s limit 1", name)
+	return row[0][0] if row else None
 
 
 def _apply_patient_fetch_fields(fields: dict[str, Any], patient: str | None) -> None:
-	if not patient or not frappe.db.exists("Patient", patient):
-		return
-	patient_row = frappe.db.get_value(
-		"Patient",
-		patient,
-		["patient_name"],
-		as_dict=True,
-	)
-	if patient_row and patient_row.patient_name:
-		fields["patient_name"] = _truncate_data(patient_row.patient_name)
+	patient_name = _sql_field("tabPatient", patient, "patient_name")
+	if patient_name:
+		fields["patient_name"] = _truncate_data(patient_name)
 
 
 def _apply_diagnosis_fetch_fields(fields: dict[str, Any], diagnosis: str | None) -> None:
-	if not diagnosis or not frappe.db.exists("Diagnosis", diagnosis):
-		return
-	diagnosis_name = frappe.db.get_value("Diagnosis", diagnosis, "diagnosis")
+	diagnosis_name = _sql_field("tabDiagnosis", diagnosis, "diagnosis")
 	if diagnosis_name:
 		fields["diagnosis_name"] = _truncate_data(diagnosis_name)
 
@@ -216,26 +232,26 @@ def _parse_excel_rows(file_url: str) -> tuple[list[dict], dict[str, int]]:
 def _build_entry_fields(row: dict) -> tuple[dict, dict]:
 	stats = {"patient_created": 0}
 	patient = row["patient"]
-	if not frappe.db.exists("Patient", patient):
+	if not _sql_name("tabPatient", patient):
 		result = ensure_patient_for_legacy_import(patient)
 		if result.get("status") == "created":
 			stats["patient_created"] = 1
 		elif result.get("status") != "existing":
 			return {}, stats
 
+	# Patient is the only required field. CODE_NUM / visit / admission may be blank.
 	diagnosis = _resolve_diagnosis(row.get("diagnosis_raw"))
 	if not diagnosis:
-		return {}, stats
+		diagnosis = _cell_text(row.get("diagnosis_raw")) or None
 
-	visit_num = None
-	if row.get("patient_visit_raw"):
-		visit_num = _resolve_patient_visit(row["patient_visit_raw"], patient)
+	visit_raw = row.get("patient_visit_raw")
+	visit_num = _sql_name("tabPatient Visit", visit_raw) if visit_raw else None
 
-	admission = None
-	if row.get("inpatient_admission_raw"):
-		admission = _resolve_inpatient_admission(row["inpatient_admission_raw"], patient)
+	admission_raw = row.get("inpatient_admission_raw")
+	admission = _sql_name("tabInpatient Admission", admission_raw) if admission_raw else None
 
-	cost_center = _resolve_cost_center(row.get("cost_center_raw"))
+	cc_raw = _clean_oracle_num(row.get("cost_center_raw")) or _cell_text(row.get("cost_center_raw"))
+	cost_center = _sql_name("tabCost Center", cc_raw) if cc_raw else None
 	group_code = _resolve_diagnosis_group(row.get("group_code_raw"))
 
 	posting_dt = _parse_posting_datetime(row.get("cd_date"))
@@ -271,13 +287,21 @@ def _build_entry_fields(row: dict) -> tuple[dict, dict]:
 
 
 def _find_existing_entry(trans_num: str) -> str | None:
-	rows = frappe.get_all(
-		"Medical Diagnosis Entry",
-		filters={"trans_num": trans_num},
-		pluck="name",
-		limit=1,
+	if not trans_num:
+		return None
+	from healthcare.api.medical_diagnosis_reconcile import normalize_stored_trans
+
+	key = normalize_stored_trans(trans_num)
+	row = frappe.db.sql(
+		"""
+		select name from `tabMedical Diagnosis Entry`
+		where trans_num in (%s, %s)
+		order by creation asc
+		limit 1
+		""",
+		(trans_num, key),
 	)
-	return rows[0] if rows else None
+	return row[0][0] if row else None
 
 
 def upsert_medical_diagnosis_entry_from_row(row: dict) -> dict:
@@ -285,38 +309,32 @@ def upsert_medical_diagnosis_entry_from_row(row: dict) -> dict:
 	if not trans_num:
 		return {"status": "skip_no_key"}
 
-	if not row.get("diagnosis_raw"):
-		return {"status": "skip_no_diagnosis", "trans_num": trans_num}
+	if not row.get("patient"):
+		return {"status": "skip_no_patient", "trans_num": trans_num}
 
 	fields, side_stats = _build_entry_fields(row)
-	if not fields.get("diagnosis"):
-		return {"status": "skip_unresolved_diagnosis", "trans_num": trans_num, **side_stats}
+	if not fields.get("patient"):
+		return {"status": "skip_no_patient", "trans_num": trans_num, **side_stats}
 
 	existing = _find_existing_entry(trans_num)
 	if existing:
-		doc = frappe.get_doc("Medical Diagnosis Entry", existing)
-		for key, value in fields.items():
-			if key == "trans_num":
-				continue
-			doc.set(key, value)
-		action = "updated"
-	else:
-		doc = frappe.new_doc("Medical Diagnosis Entry")
-		doc.update(fields)
-		action = "created"
+		return {
+			"status": "exists",
+			"trans_num": trans_num,
+			"name": existing,
+			**side_stats,
+		}
 
+	doc = frappe.new_doc("Medical Diagnosis Entry")
+	doc.update(fields)
 	doc.flags.ignore_validate = True
 	doc.flags.ignore_mandatory = True
 	doc.flags.ignore_links = True
 	doc.flags.legacy_import = True
-
-	if existing:
-		doc.save(ignore_permissions=True)
-	else:
-		doc.insert(ignore_permissions=True)
+	doc.insert(ignore_permissions=True)
 
 	return {
-		"status": action,
+		"status": "created",
 		"trans_num": trans_num,
 		"name": doc.name,
 		**side_stats,
@@ -325,31 +343,34 @@ def upsert_medical_diagnosis_entry_from_row(row: dict) -> dict:
 
 def _preview_counts(rows: list[dict]) -> dict:
 	patient_nums = {row["patient"] for row in rows}
-	missing_patients = [pn for pn in patient_nums if not frappe.db.exists("Patient", pn)]
+	missing_patients = [pn for pn in patient_nums if not _sql_name("tabPatient", pn)]
 	existing = 0
 	matched_diagnosis = 0
 	unresolved_diagnosis: list[str] = []
 	resolved_visits = 0
 	resolved_admissions = 0
-	skip_no_diagnosis = 0
+	skip_no_patient = 0
+	blank_diagnosis = 0
 	sources: dict[str, int] = {}
 
 	for row in rows:
 		src = (row.get("source") or "").strip().upper() or "(empty)"
 		sources[src] = sources.get(src, 0) + 1
-		if not row.get("diagnosis_raw"):
-			skip_no_diagnosis += 1
+		if not row.get("patient"):
+			skip_no_patient += 1
 			continue
-		if _resolve_diagnosis(row.get("diagnosis_raw")):
+		if not row.get("diagnosis_raw"):
+			blank_diagnosis += 1
+		elif _resolve_diagnosis(row.get("diagnosis_raw")):
 			matched_diagnosis += 1
 		else:
 			code = row.get("diagnosis_raw")
 			if code and code not in unresolved_diagnosis:
 				unresolved_diagnosis.append(code)
-		if row.get("patient_visit_raw") and _resolve_patient_visit(row["patient_visit_raw"], row["patient"]):
+		if row.get("patient_visit_raw") and _sql_name("tabPatient Visit", row["patient_visit_raw"]):
 			resolved_visits += 1
-		if row.get("inpatient_admission_raw") and _resolve_inpatient_admission(
-			row["inpatient_admission_raw"], row["patient"]
+		if row.get("inpatient_admission_raw") and _sql_name(
+			"tabInpatient Admission", row["inpatient_admission_raw"]
 		):
 			resolved_admissions += 1
 		if _find_existing_entry(row["trans_num"]):
@@ -361,9 +382,11 @@ def _preview_counts(rows: list[dict]) -> dict:
 		"sample_patients_to_create": missing_patients[:10],
 		"existing_entries": existing,
 		"new_entries": len(rows) - existing,
-		"skip_no_diagnosis": skip_no_diagnosis,
+		"skip_no_patient": skip_no_patient,
+		"skip_no_diagnosis": 0,
+		"blank_diagnosis": blank_diagnosis,
 		"matched_diagnosis": matched_diagnosis,
-		"unresolved_diagnosis_count": len(rows) - skip_no_diagnosis - matched_diagnosis,
+		"unresolved_diagnosis_count": len(unresolved_diagnosis),
 		"unresolved_diagnosis_codes": unresolved_diagnosis[:15],
 		"resolved_visits": resolved_visits,
 		"resolved_admissions": resolved_admissions,
@@ -425,7 +448,7 @@ def run_visit_diagnoses_op_import_batch(*, offset: int = 0) -> dict:
 	if not batch_keys:
 		return {"processed": offset, "done": True, "batch_count": 0}
 
-	created = updated = skip_no_diagnosis = skip_unresolved = 0
+	created = updated = exists = skip_no_patient = skip_no_diagnosis = skip_unresolved = 0
 	patients_created = 0
 	errors: list[str] = []
 
@@ -436,12 +459,13 @@ def run_visit_diagnoses_op_import_batch(*, offset: int = 0) -> dict:
 			status = result.get("status")
 			if status == "created":
 				created += 1
-			elif status == "updated":
-				updated += 1
-			elif status == "skip_no_diagnosis":
-				skip_no_diagnosis += 1
-			elif status == "skip_unresolved_diagnosis":
-				skip_unresolved += 1
+			elif status in ("updated", "exists"):
+				if status == "exists":
+					exists += 1
+				else:
+					updated += 1
+			elif status == "skip_no_patient":
+				skip_no_patient += 1
 			patients_created += cint(result.get("patient_created"))
 		except Exception:
 			errors.append(f"{key}: {frappe.get_traceback()}")
@@ -455,6 +479,8 @@ def run_visit_diagnoses_op_import_batch(*, offset: int = 0) -> dict:
 		"batch_count": len(batch_keys),
 		"created": created,
 		"updated": updated,
+		"exists": exists,
+		"skip_no_patient": skip_no_patient,
 		"skip_no_diagnosis": skip_no_diagnosis,
 		"skip_unresolved_diagnosis": skip_unresolved,
 		"patients_created": patients_created,

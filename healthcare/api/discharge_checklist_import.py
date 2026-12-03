@@ -87,7 +87,13 @@ def _flag_to_check(value: Any) -> int:
 def _excel_file_path(file_url: str) -> str:
 	if not file_url:
 		frappe.throw(_("File URL is required."))
-	file_name = frappe.db.get_value("File", {"file_url": file_url}, "name")
+	# Raw SQL: Query Builder → boot → setup_wizard can circular-import
+	# background_jobs while an RQ worker is already loading that module.
+	row = frappe.db.sql(
+		"select name from `tabFile` where file_url=%s limit 1",
+		file_url,
+	)
+	file_name = row[0][0] if row else None
 	if not file_name:
 		frappe.throw(_("Uploaded file was not found. Please upload the Excel file again."))
 	from frappe.utils.file_manager import get_file_path

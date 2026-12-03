@@ -94,10 +94,12 @@ def _order_date_time_from_cr_date(cr_date: Any) -> tuple[Any, str]:
 
 def _default_company() -> str | None:
 	company = frappe.defaults.get_global_default("company")
-	if company and frappe.db.exists("Company", company):
-		return company
-	rows = frappe.get_all("Company", pluck="name", limit=1)
-	return rows[0] if rows else None
+	if company:
+		found = frappe.db.sql("select name from `tabCompany` where name=%s limit 1", company)
+		if found:
+			return found[0][0]
+	rows = frappe.db.sql("select name from `tabCompany` limit 1")
+	return rows[0][0] if rows else None
 
 
 def _resolve_cost_center(branch_label: Any) -> str | None:
@@ -144,16 +146,16 @@ def _resolve_healthcare_service_template(
 				return template_index[key]
 	else:
 		for candidate in keys:
-			if frappe.db.exists("Healthcare Service Template", candidate):
-				return candidate
-			for field in ("service_id", "item_code", "old_no"):
-				name = frappe.db.get_value(
-					"Healthcare Service Template",
-					{field: candidate},
-					"name",
-				)
-				if name:
-					return name
+			found = frappe.db.sql(
+				"""
+				select name from `tabHealthcare Service Template`
+				where name=%s or service_id=%s or item_code=%s or old_no=%s
+				limit 1
+				""",
+				(candidate, candidate, candidate, candidate),
+			)
+			if found:
+				return found[0][0]
 	return None
 
 
@@ -214,16 +216,366 @@ def _parse_excel_rows(file_url: str) -> tuple[list[dict], dict[str, int]]:
 	return list(by_key.values()), sheet_row_counts
 
 
-def _default_practitioner() -> str | None:
-	rows = frappe.get_all("Healthcare Practitioner", pluck="name", limit=1)
-	return rows[0] if rows else None
+def _sql_practitioner_by_doctors_id(value: Any) -> str | None:
+	code = _clean_oracle_num(value)
+	if not code:
+		return None
+	rows = frappe.db.sql(
+		"""
+		select name from `tabHealthcare Practitioner`
+		where name=%s or doctors_id=%s
+		limit 1
+		""",
+		(code, code),
+	)
+	return rows[0][0] if rows else None
+
+
+def _practitioner_from_oracle_visit(visit_num: str) -> str | None:
+	if not visit_num:
+		return None
+	cache = getattr(frappe.local, "_v001_doctors", None)
+	if cache is None:
+		frappe.local._v001_doctors = {}
+		cache = frappe.local._v001_doctors
+	if visit_num in cache:
+		return cache[visit_num]
+	practitioner = None
+	try:
+		from healthcare.api.oracle_excel_source import oracle_schema
+		from healthcare.api.oracle_sync import _query
+
+		rows = _query(
+			f"select VISIT_DOCTOR_NUM from {oracle_schema()}.VISIT_00_01 where VISIT_NUM = {frappe.db.escape(visit_num)}"
+		)
+		if rows:
+			practitioner = _sql_practitioner_by_doctors_id(
+				rows[0].get("VISIT_DOCTOR_NUM") or rows[0].get("visit_doctor_num")
+			)
+	except Exception:
+		practitioner = None
+	cache[visit_num] = practitioner
+	return practitioner
 
 
 def _practitioner_for_visit(visit_name: str) -> str | None:
-	practitioner = frappe.db.get_value("Patient Visit", visit_name, "practitioner")
-	if practitioner:
-		return practitioner
-	return _default_practitioner()
+	if not visit_name:
+		return None
+	rows = frappe.db.sql(
+		"select practitioner from `tabPatient Visit` where name=%s limit 1",
+		visit_name,
+	)
+	if rows and rows[0][0]:
+		return rows[0][0]
+	return None
+
+
+def _sql_resolve_patient_visit(visit_num: str) -> str | None:
+	if not visit_num:
+		return None
+	rows = frappe.db.sql(
+		"""
+		select name from `tabPatient Visit`
+		where name=%s or case_no=%s or old_trans_num=%s
+		order by creation asc
+		limit 1
+		""",
+		(visit_num, visit_num, visit_num),
+	)
+	if rows:
+		return rows[0][0]
+	info = _oracle_visit_01_row(visit_num)
+	if not info:
+		return None
+	patient = info.get("patient")
+	visit_date = info.get("visit_date")
+	if not patient or not visit_date:
+		return None
+	visit_type = info.get("visit_type")
+	if visit_type:
+		typed = frappe.db.sql(
+			"""
+			select name from `tabPatient Visit`
+			where patient=%s and encounter_date=%s and docstatus < 2
+			  and (ifnull(old_visit_type_,'')=%s or ifnull(visit_type,'')=%s)
+			order by creation asc
+			limit 1
+			""",
+			(patient, visit_date, visit_type, visit_type),
+		)
+		if typed:
+			_remember_oracle_visit_on_duplicate(typed[0][0], visit_num)
+			return typed[0][0]
+	same_day = frappe.db.sql(
+		"""
+		select name from `tabPatient Visit`
+		where patient=%s and encounter_date=%s and docstatus < 2
+		order by creation asc
+		limit 1
+		""",
+		(patient, visit_date),
+	)
+	if same_day:
+		_remember_oracle_visit_on_duplicate(same_day[0][0], visit_num)
+		return same_day[0][0]
+	return None
+
+
+def _remember_oracle_visit_on_duplicate(visit_name: str, oracle_visit_num: str) -> None:
+	if not visit_name or not oracle_visit_num:
+		return
+	current = frappe.db.sql(
+		"select old_trans_num from `tabPatient Visit` where name=%s limit 1",
+		visit_name,
+	)
+	if current and current[0][0]:
+		return
+	taken = frappe.db.sql(
+		"select name from `tabPatient Visit` where old_trans_num=%s limit 1",
+		oracle_visit_num,
+	)
+	if taken:
+		return
+	frappe.db.sql(
+		"update `tabPatient Visit` set old_trans_num=%s where name=%s",
+		(oracle_visit_num, visit_name),
+	)
+
+
+def _sql_patient_for_visit(patient_visit: str | None, visit_num: str) -> str | None:
+	if patient_visit:
+		rows = frappe.db.sql(
+			"select patient from `tabPatient Visit` where name=%s limit 1",
+			patient_visit,
+		)
+		if rows and rows[0][0]:
+			return rows[0][0]
+	patient = _patient_from_oracle_visit(visit_num)
+	if patient:
+		return patient
+	if visit_num:
+		found = frappe.db.sql("select name from `tabPatient` where name=%s limit 1", visit_num)
+		if found:
+			return found[0][0]
+	return None
+
+
+def _oracle_visit_01_row(visit_num: str) -> dict | None:
+	if not visit_num:
+		return None
+	cache = getattr(frappe.local, "_v001_rows", None)
+	if cache is None:
+		frappe.local._v001_rows = {}
+		cache = frappe.local._v001_rows
+	if visit_num in cache:
+		return cache[visit_num]
+	info = None
+	try:
+		from healthcare.api.oracle_excel_source import current_source, oracle_schema
+		from healthcare.api.oracle_sync import _query
+
+		source = current_source()
+		if source is not None and not source.has_table("VISIT_00_01"):
+			cache[visit_num] = None
+			return None
+
+		rows = _query(
+			f"""
+			select VISIT_PATIENT_NUM, VISIT_DATE, VISIT_TYPE_NUM, VISIT_DOCTOR_NUM
+			from {oracle_schema()}.VISIT_00_01
+			where VISIT_NUM = {frappe.db.escape(visit_num)}
+			"""
+		)
+		if rows:
+			raw = rows[0]
+			visit_date = raw.get("VISIT_DATE") or raw.get("visit_date") or ""
+			info = {
+				"patient": _clean_oracle_num(
+					raw.get("VISIT_PATIENT_NUM") or raw.get("visit_patient_num")
+				),
+				"visit_date": str(visit_date)[:10],
+				"visit_type": _clean_oracle_num(
+					raw.get("VISIT_TYPE_NUM") or raw.get("visit_type_num")
+				),
+				"doctor": _clean_oracle_num(
+					raw.get("VISIT_DOCTOR_NUM") or raw.get("visit_doctor_num")
+				),
+			}
+	except Exception:
+		info = None
+	cache[visit_num] = info
+	return info
+
+
+def _patient_from_oracle_visit(visit_num: str) -> str | None:
+	info = _oracle_visit_01_row(visit_num) or {}
+	return info.get("patient")
+
+
+def _sql_existing_service_request(visit_num: str, sr_num: str, patient_visit: str | None) -> str | None:
+	if not sr_num:
+		return None
+	if visit_num:
+		rows = frappe.db.sql(
+			"""
+			select name from `tabService Request`
+			where sr_num=%s and legacy_visit_num=%s
+			limit 1
+			""",
+			(sr_num, visit_num),
+		)
+		if rows:
+			return rows[0][0]
+	visits = [value for value in {visit_num, patient_visit} if value]
+	if not visits:
+		return None
+	placeholders = ", ".join(["%s"] * len(visits))
+	rows = frappe.db.sql(
+		f"""
+		select name from `tabService Request`
+		where sr_num=%s and patient_visit in ({placeholders})
+		order by creation asc
+		limit 1
+		""",
+		tuple([sr_num, *visits]),
+	)
+	return rows[0][0] if rows else None
+
+
+def _patient_display_name(patient: str | None) -> str | None:
+	if not patient:
+		return None
+	rows = frappe.db.sql(
+		"select patient_name from `tabPatient` where name=%s limit 1",
+		patient,
+	)
+	if rows and rows[0][0]:
+		return rows[0][0]
+	return None
+
+
+def _service_request_title(patient_name: str | None, template_dn: str | None) -> str | None:
+	if not template_dn:
+		return None
+	return f"{patient_name or ''} - {template_dn}".strip()
+
+
+def _next_hsr_name() -> str:
+	row = frappe.db.sql(
+		"""
+		select max(cast(substring(name, 5) as unsigned))
+		from `tabService Request`
+		where name regexp '^HSR-[0-9]+$'
+		"""
+	)
+	n = int(row[0][0] or 0) + 1
+	return f"HSR-{n:05d}" if n < 100000 else f"HSR-{n}"
+
+
+def _sql_insert_service_request(fields: dict) -> str:
+	from frappe.utils import now
+
+	name = _next_hsr_name()
+	user = getattr(getattr(frappe.local, "session", None), "user", None) or "Administrator"
+	stamp = now()
+	payload = {
+		"name": name,
+		"creation": stamp,
+		"modified": stamp,
+		"modified_by": user,
+		"owner": user,
+		"docstatus": 1,
+		"idx": 0,
+		"naming_series": "HSR-",
+		"legacy": 1,
+		"visit_00_02": 1,
+		"status": LEGACY_SERVICE_REQUEST_STATUS,
+		"quantity": 1,
+	}
+	for column in (
+		"title",
+		"patient",
+		"patient_name",
+		"patient_visit",
+		"template_dt",
+		"template_dn",
+		"item_code",
+		"order_description",
+		"sr_num",
+		"legacy_visit_num",
+		"serv_group_num",
+		"serv_amt_book",
+		"serv_amount_add",
+		"cost",
+		"amount",
+		"discount_amount",
+		"discount_margin",
+		"grand_total",
+		"order_date",
+		"order_time",
+		"practitioner",
+		"cr_id",
+		"cr_date",
+		"up_id",
+		"up_date",
+		"cost_center",
+		"company",
+	):
+		if fields.get(column) not in (None, ""):
+			payload[column] = fields[column]
+	columns = list(payload.keys())
+	placeholders = ", ".join(["%s"] * len(columns))
+	quoted = ", ".join(f"`{column}`" for column in columns)
+	frappe.db.sql(
+		f"insert into `tabService Request` ({quoted}) values ({placeholders})",
+		tuple(payload[column] for column in columns),
+	)
+	return name
+
+
+def _sql_update_service_request(name: str, fields: dict) -> None:
+	from frappe.utils import now
+
+	user = getattr(getattr(frappe.local, "session", None), "user", None) or "Administrator"
+	sets = ["modified=%s", "modified_by=%s", "legacy=1", "visit_00_02=1"]
+	values: list[Any] = [now(), user]
+	for column in (
+		"title",
+		"patient",
+		"patient_name",
+		"patient_visit",
+		"template_dt",
+		"template_dn",
+		"item_code",
+		"order_description",
+		"sr_num",
+		"legacy_visit_num",
+		"serv_group_num",
+		"serv_amt_book",
+		"serv_amount_add",
+		"cost",
+		"amount",
+		"discount_amount",
+		"discount_margin",
+		"grand_total",
+		"order_date",
+		"order_time",
+		"practitioner",
+		"cr_id",
+		"cr_date",
+		"up_id",
+		"up_date",
+		"cost_center",
+		"company",
+	):
+		if fields.get(column) not in (None, ""):
+			sets.append(f"`{column}`=%s")
+			values.append(fields[column])
+	values.append(name)
+	frappe.db.sql(
+		f"update `tabService Request` set {', '.join(sets)} where name=%s",
+		tuple(values),
+	)
 
 
 def ensure_patient_visit_for_legacy_service_import(
@@ -335,14 +687,18 @@ def _build_service_request_fields(
 
 	order_date, order_time = _order_date_time_from_cr_date(row.get("cr_date"))
 
+	patient_name = _patient_display_name(patient)
 	fields: dict[str, Any] = {
 		"legacy": 1,
 		"visit_00_02": 1,
 		"patient": patient,
+		"patient_name": patient_name,
+		"title": _service_request_title(patient_name, template_dn),
 		"patient_visit": patient_visit,
 		"template_dt": "Healthcare Service Template",
 		"template_dn": template_dn,
 		"sr_num": row.get("sr_num"),
+		"legacy_visit_num": _clean_oracle_num(row.get("visit_num")) or _cell_text(row.get("visit_num")),
 		"serv_group_num": _clean_oracle_num(row.get("serv_group_num")) or _cell_text(row.get("serv_group_num")),
 		"serv_amt_book": book,
 		"serv_amount_add": _cell_text(row.get("serv_amt_add")) or str(add),
@@ -360,9 +716,12 @@ def _build_service_request_fields(
 	}
 
 	if template_dn:
-		item_code = frappe.db.get_value("Healthcare Service Template", template_dn, "item_code")
-		if item_code:
-			fields["item_code"] = item_code
+		item_rows = frappe.db.sql(
+			"select item_code from `tabHealthcare Service Template` where name=%s limit 1",
+			template_dn,
+		)
+		if item_rows and item_rows[0][0]:
+			fields["item_code"] = item_rows[0][0]
 	elif serv_num_raw:
 		fields["order_description"] = _("Legacy SERV_NUM (no template): {0}").format(serv_num_raw)
 
@@ -391,66 +750,41 @@ def upsert_service_request_from_row(
 ) -> dict:
 	visit_num = row.get("visit_num")
 	sr_num = row.get("sr_num")
-	visit_result = ensure_patient_visit_for_legacy_service_import(
-		visit_num,
-		order_date=row.get("cr_date"),
-	)
-	patient_visit = visit_result.get("visit")
-	if not patient_visit:
-		return {
-			"status": visit_result.get("status") or "skip_no_visit",
-			"visit_num": visit_num,
-			"sr_num": sr_num,
-		}
+	if not visit_num or not sr_num:
+		return {"status": "skip", "visit_num": visit_num, "sr_num": sr_num}
 
-	patient = frappe.db.get_value("Patient Visit", patient_visit, "patient")
-	if not patient:
-		patient = visit_num
-
+	# Prefer the remapped Patient Visit (same patient + date). Do not create a visit.
+	# If that visit already has this SR_NUM, update it — never create a duplicate.
+	patient_visit = _sql_resolve_patient_visit(visit_num)
+	patient = _sql_patient_for_visit(patient_visit, visit_num) or visit_num
 	fields = _build_service_request_fields(
 		row,
-		patient_visit=patient_visit,
+		patient_visit=patient_visit or visit_num,
 		patient=patient,
 		template_index=template_index,
 	)
-	if not fields.get("template_dn"):
+	existing = _sql_existing_service_request(visit_num, sr_num, patient_visit)
+	if existing:
+		_sql_update_service_request(existing, fields)
 		return {
-			"status": "skip_no_template",
+			"status": "updated",
 			"visit_num": visit_num,
 			"sr_num": sr_num,
-			"serv_num": row.get("serv_num"),
+			"name": existing,
+			"visit_created": False,
+			"patient_created": False,
+			"submitted": True,
 		}
 
-	existing = _find_existing_service_request(patient_visit, sr_num)
-	if existing:
-		doc = frappe.get_doc("Service Request", existing)
-		for key, value in fields.items():
-			doc.set(key, value)
-		doc.flags.ignore_mandatory = True
-		doc.flags.ignore_links = True
-		doc.flags.from_legacy_import = True
-		doc.save(ignore_permissions=True)
-		action = "updated"
-	else:
-		doc = frappe.new_doc("Service Request")
-		doc.naming_series = "HSR-"
-		doc.update(fields)
-		doc.flags.ignore_mandatory = True
-		doc.flags.ignore_links = True
-		doc.flags.from_legacy_import = True
-		doc.insert(ignore_permissions=True)
-		action = "created"
-
-	submitted = _finalize_legacy_service_request(doc)
-
+	name = _sql_insert_service_request(fields)
 	return {
-		"status": action,
+		"status": "created",
 		"visit_num": visit_num,
 		"sr_num": sr_num,
-		"name": doc.name,
-		"visit_created": visit_result.get("created"),
-		"patient_created": visit_result.get("patient_created"),
-		"submitted": submitted,
+		"name": name,
+		"visit_created": False,
+		"patient_created": False,
+		"submitted": True,
 	}
 
 

@@ -1031,6 +1031,9 @@ def excel_source(
 	files: Any = None, *, tables: list[str] | None = None
 ) -> Iterator[ExcelOracleSource | None]:
 	"""Make every Oracle query in this block answer from the uploaded Excel."""
+	from healthcare.api.rq_worker import prepare_rq_job_language
+
+	prepare_rq_job_language()
 	if not files:
 		yield None
 		return

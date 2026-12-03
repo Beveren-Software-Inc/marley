@@ -105,6 +105,7 @@
   "billing_status",
   "section_break_gemj",
   "sr_num",
+  "legacy_visit_num",
   "cr_id",
   "cr_date",
   "up_id",
@@ -317,8 +318,7 @@
    "in_list_view": 1,
    "in_standard_filter": 1,
    "label": "Ordered by Practitioner",
-   "options": "Healthcare Practitioner",
-   "reqd": 1
+   "options": "Healthcare Practitioner"
   },
   {
    "fieldname": "column_break_10",
@@ -685,6 +685,11 @@
    "label": "SR Num"
   },
   {
+   "fieldname": "legacy_visit_num",
+   "fieldtype": "Data",
+   "label": "Oracle Visit Num"
+  },
+  {
    "fieldname": "cr_id",
    "fieldtype": "Data",
    "label": "CR ID"
@@ -746,6 +751,7 @@
  ],
  "index_web_pages_for_search": 1,
  "is_submittable": 1,
+ "link_display_mode": "Search",
  "links": [
   {
    "link_doctype": "Lab Test",
@@ -760,7 +766,7 @@
    "link_fieldname": "service_request"
   }
  ],
- "modified": "2026-09-28 03:47:22.314752",
+ "modified": "2026-12-03 12:55:00.000000",
  "modified_by": "Administrator",
  "module": "Healthcare",
  "name": "Service Request",

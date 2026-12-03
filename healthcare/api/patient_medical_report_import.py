@@ -135,8 +135,12 @@ def _parse_sheet_rows(ws) -> list[dict]:
 			row[key] = raw[idx]
 
 		trans_no = _clean_oracle_num(row.get("trans_num"))
-		if not trans_no:
+		patient = _clean_oracle_num(row.get("patient_num"))
+		visit = _clean_oracle_num(row.get("visit_num"))
+		if not trans_no and not patient:
 			continue
+		if not trans_no:
+			trans_no = "PMR/{0}/{1}/-".format(patient or "0", visit or "0")
 		row["trans_no"] = trans_no
 		parsed.append(row)
 	return parsed
