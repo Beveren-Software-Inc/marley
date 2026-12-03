@@ -21,11 +21,16 @@ from healthcare.api.patient_medication_order_import import (
 	_patient_display_fields,
 )
 from healthcare.api.patient_visit_prescription_common import (
+	NOVISIT_REMARK_NO_PATIENT,
+	NOVISIT_REMARK_NO_VISIT,
 	existing_pmo_for_legacy_visit,
+	existing_pmo_for_novisit_group,
+	is_novisit_key,
 	load_import_queue_batch,
 	load_import_queue_keys,
 	load_import_queue_meta,
 	missing_visits_for_legacy_source,
+	novisit_group_key,
 	preview_counts_for_legacy_visit_pmo,
 	save_import_queue,
 	submit_and_complete_legacy_visit_pmo,
@@ -108,9 +113,10 @@ def _default_company() -> str | None:
 
 def _prepare_line_row(row: dict[str, Any]) -> dict[str, Any] | None:
 	visit_cd = _clean_oracle_num(row.get("visit_cd"))
-	if not visit_cd:
-		return None
-	row["visit_cd"] = visit_cd
+	# A blank VISIT_CD no longer drops the row. Oracle has prescriptions that never got a
+	# visit; they are imported as legacy PMOs without a visit (and, when PATIENT_FILE_NO
+	# is blank too, without a patient) so no source row is left behind.
+	row["visit_cd"] = visit_cd or None
 	# A blank PATIENT_FILE_NO no longer drops the row: the patient is resolved from the
 	# Patient Visit (visit_cd → case_no) when the export left the file number empty.
 	row["patient_file_no"] = _clean_oracle_num(row.get("patient_file_no")) or None
@@ -122,6 +128,16 @@ def _prepare_line_row(row: dict[str, Any]) -> dict[str, Any] | None:
 	row["up_id"] = _clean_oracle_num(row.get("up_id")) or None
 	if row.get("hist_ord") not in (None, ""):
 		row["hist_ord"] = cint(row.get("hist_ord"))
+	if not any(
+		(
+			row["visit_cd"],
+			row["patient_file_no"],
+			row["prescrip_id"],
+			row["medicine_cd"],
+		)
+	):
+		# Nothing ties this row to a patient, a visit or a medicine: not a prescription.
+		return None
 	return row
 
 
@@ -141,21 +157,44 @@ def _parse_sheet_rows(ws, stats: dict | None = None) -> list[dict]:
 			stats["raw_rows"] = stats.get("raw_rows", 0) + 1
 		row = {headers[idx]: raw[idx] for idx in range(min(len(headers), len(raw))) if headers[idx]}
 		prepared = _prepare_line_row(row)
-		if prepared:
-			parsed.append(prepared)
-		elif stats is not None:
+		if not prepared:
+			if stats is not None:
+				stats["rows_without_prescription"] = (
+					stats.get("rows_without_prescription", 0) + 1
+				)
+			continue
+		parsed.append(prepared)
+		if stats is not None and not prepared.get("visit_cd"):
 			stats["rows_without_visit"] = stats.get("rows_without_visit", 0) + 1
+			if not prepared.get("patient_file_no"):
+				stats["rows_without_visit_and_patient"] = (
+					stats.get("rows_without_visit_and_patient", 0) + 1
+				)
 	return parsed
+
+
+def _group_key_for_row(row: dict) -> str:
+	visit_cd = row.get("visit_cd")
+	if visit_cd:
+		return str(visit_cd)
+	return novisit_group_key(
+		patient=row.get("patient_file_no"),
+		group_date=_parse_date_value(row.get("create_date"))
+		or _parse_date_value(row.get("start_date")),
+		prescrip_id=row.get("prescrip_id"),
+		medicine=row.get("medicine_cd"),
+	)
 
 
 def _group_rows_by_visit(rows: list[dict]) -> dict[str, dict]:
 	grouped: dict[str, dict] = {}
 	for row in rows:
-		visit_cd = row["visit_cd"]
+		group_key = _group_key_for_row(row)
 		bucket = grouped.setdefault(
-			visit_cd,
+			group_key,
 			{
-				"visit_cd": visit_cd,
+				"visit_cd": row.get("visit_cd"),
+				"group_key": group_key,
 				"patient_visit": row.get("patient_visit"),
 				"patient_file_no": row.get("patient_file_no"),
 				"branch_num": row.get("branch_num"),
@@ -229,37 +268,59 @@ def _pmo_line_from_row(row: dict) -> dict[str, Any]:
 
 
 def import_patient_medication_order_for_visit(visit_payload: dict) -> dict:
-	visit_cd = visit_payload.get("visit_cd")
+	visit_cd = visit_payload.get("visit_cd") or ""
 	lines = visit_payload.get("lines") or []
-	if not visit_cd or not lines:
+	if not lines:
 		return {"status": "skip_empty", "visit_cd": visit_cd}
 
 	first = lines[0]
 	patient = _resolve_patient(visit_payload.get("patient_file_no"))
-	patient_visit = visit_payload.get("patient_visit") or _resolve_patient_visit_link(
-		visit_cd, visit_payload.get("patient_file_no")
-	)
-
+	patient_visit = None
 	visit_data = None
-	if patient_visit:
-		visit_data = frappe.db.get_value(
-			"Patient Visit",
-			patient_visit,
-			["patient", "patient_name", "company", "practitioner", "cost_center", "encounter_date"],
-			as_dict=True,
+	if visit_cd:
+		patient_visit = visit_payload.get("patient_visit") or _resolve_patient_visit_link(
+			visit_cd, visit_payload.get("patient_file_no")
 		)
-		if visit_data and visit_data.patient:
-			patient = visit_data.patient
+		if patient_visit:
+			visit_data = frappe.db.get_value(
+				"Patient Visit",
+				patient_visit,
+				[
+					"patient",
+					"patient_name",
+					"company",
+					"practitioner",
+					"cost_center",
+					"encounter_date",
+				],
+				as_dict=True,
+			)
+			if visit_data and visit_data.patient:
+				patient = visit_data.patient
 
-	if not patient:
+	if not visit_cd:
+		# No visit to hang the prescription on. It is still stored (the Oracle row exists),
+		# keyed by patient + prescription date, or by PRESCRIP_ID when it has no patient.
+		group_key = visit_payload.get("group_key") or novisit_group_key(
+			patient=visit_payload.get("patient_file_no"),
+			group_date=_parse_date_value(first.get("create_date"))
+			or _parse_date_value(first.get("start_date")),
+			prescrip_id=first.get("prescrip_id"),
+			medicine=first.get("medicine_cd"),
+		)
+		existing_name = existing_pmo_for_novisit_group(
+			group_key, source_flag="patient_visit_prescription"
+		)
+	elif not patient:
 		return {"status": "skip_no_patient", "visit_cd": visit_cd}
+	else:
+		existing_name = existing_pmo_for_legacy_visit(
+			visit_cd,
+			patient=patient,
+			patient_visit=patient_visit,
+			source_flag="patient_visit_prescription",
+		)
 
-	existing_name = existing_pmo_for_legacy_visit(
-		visit_cd,
-		patient=patient,
-		patient_visit=patient_visit,
-		source_flag="patient_visit_prescription",
-	)
 	created = False
 	if existing_name:
 		doc = frappe.get_doc(DOCTYPE, existing_name)
@@ -276,17 +337,21 @@ def import_patient_medication_order_for_visit(visit_payload: dict) -> dict:
 		# The prescription was completed with lines that only the Oracle
 		# PATIENT_VISIT_PRESCRIPTION_HIS (HS) table has.
 		doc.from_hs_tb = 1
-	doc.visit_cd = visit_cd
+	doc.visit_cd = visit_cd or None
 	if patient_visit:
 		doc.patient_encounter = patient_visit
-	doc.patient = patient
-	doc.patient_name = (visit_data and visit_data.patient_name) or frappe.db.get_value(
-		"Patient", patient, "patient_name"
+	doc.patient = patient or None
+	doc.patient_name = (
+		(visit_data and visit_data.patient_name)
+		or (frappe.db.get_value("Patient", patient, "patient_name") if patient else None)
+		or (_("Unknown patient (legacy Oracle row)") if not patient else None)
 	)
 	doc.company = (visit_data and visit_data.company) or _default_company()
 	doc.practitioner = visit_data.practitioner if visit_data else None
+	if not visit_cd:
+		doc.general_remark = NOVISIT_REMARK_NO_VISIT if patient else NOVISIT_REMARK_NO_PATIENT
 
-	patient_fields = _patient_display_fields(patient)
+	patient_fields = _patient_display_fields(patient) if patient else {}
 	if patient_fields.get("nationality") is not None:
 		doc.nationality = patient_fields["nationality"]
 	if patient_fields.get("patient_age") is not None:
@@ -296,12 +361,21 @@ def import_patient_medication_order_for_visit(visit_payload: dict) -> dict:
 	# an older medication start date (continuing drug since 2020, re-prescribed
 	# on a 2026 visit). Use the visit/create date for the PMO header so the
 	# prescription stays anchored to the encounter it belongs to.
-	doc.posting_date = _parse_date_value(first.get("create_date")) or (
-		visit_data and visit_data.encounter_date
-	) or _parse_date_value(first.get("start_date")) or nowdate()
-	doc.start_date = (visit_data and visit_data.encounter_date) or _parse_date_value(
-		first.get("create_date")
-	) or _parse_date_value(first.get("start_date")) or doc.posting_date
+	if visit_cd:
+		doc.posting_date = _parse_date_value(first.get("create_date")) or (
+			visit_data and visit_data.encounter_date
+		) or _parse_date_value(first.get("start_date")) or nowdate()
+		doc.start_date = (visit_data and visit_data.encounter_date) or _parse_date_value(
+			first.get("create_date")
+		) or _parse_date_value(first.get("start_date")) or doc.posting_date
+	else:
+		# A visit-less row has no encounter date: use its own prescription dates.
+		doc.posting_date = _parse_date_value(first.get("create_date")) or _parse_date_value(
+			first.get("start_date")
+		) or nowdate()
+		doc.start_date = _parse_date_value(first.get("create_date")) or _parse_date_value(
+			first.get("start_date")
+		) or doc.posting_date
 	doc.end_date = _parse_date_value(first.get("end_date"))
 
 	branch = _resolve_cost_center(visit_payload.get("branch_num"))
@@ -328,6 +402,8 @@ def import_patient_medication_order_for_visit(visit_payload: dict) -> dict:
 		"lines": len(doc.get("medication_orders") or []),
 		"patient": patient,
 		"patient_visit": patient_visit,
+		"without_visit": 0 if visit_cd else 1,
+		"without_patient": 0 if patient else 1,
 	}
 
 
@@ -356,7 +432,13 @@ def parse_and_cache_excel(file_url: str) -> dict:
 		"excel_rows": raw_line_count,
 		"raw_excel_rows": raw_row_total,
 		"raw_rows": cint(stats.get("raw_rows")),
-		"skipped_rows": cint(stats.get("rows_without_visit")),
+		# Rows without a VISIT_CD are imported; only rows with no visit, patient,
+		# PRESCRIP_ID or medicine at all are skipped.
+		"skipped_rows": cint(stats.get("rows_without_prescription")),
+		"rows_without_visit": cint(stats.get("rows_without_visit")),
+		"rows_without_visit_and_patient": cint(
+			stats.get("rows_without_visit_and_patient")
+		),
 		"sheets": list(sheet_row_counts.keys()),
 		"sheet_row_counts": sheet_row_counts,
 		**preview,
@@ -436,6 +518,7 @@ def run_patient_visit_prescription_import_batch(*, offset: int = 0) -> dict:
 		}
 
 	created = updated = skipped = lines_imported = 0
+	without_visit = without_patient = 0
 	errors: list[str] = []
 
 	for key in batch:
@@ -451,6 +534,8 @@ def run_patient_visit_prescription_import_batch(*, offset: int = 0) -> dict:
 				lines_imported += cint(result.get("lines", 0))
 			else:
 				skipped += 1
+			without_visit += cint(result.get("without_visit"))
+			without_patient += cint(result.get("without_patient"))
 		except Exception:
 			errors.append(f"{key}: {frappe.get_traceback()}")
 			frappe.log_error(title=f"PATIENT_VISIT_PRESCRIPTION PMO import failed: {key}")
@@ -466,6 +551,8 @@ def run_patient_visit_prescription_import_batch(*, offset: int = 0) -> dict:
 		"updated": updated,
 		"skipped": skipped,
 		"lines_imported": lines_imported,
+		"without_visit": without_visit,
+		"without_patient": without_patient,
 		"errors": len(errors),
 	}
 
@@ -483,7 +570,14 @@ def _verify_queue_coverage(sample_size: int = 20) -> dict:
 			"missing": 0,
 			"sample_missing": [],
 		}
-	grouped = {key: {"visit_cd": key} for key in visit_keys}
+	grouped = {
+		key: (
+			{"visit_cd": None, "group_key": key}
+			if is_novisit_key(key)
+			else {"visit_cd": key}
+		)
+		for key in visit_keys
+	}
 	coverage = verify_legacy_visit_coverage(grouped, source_flag=None, sample_size=sample_size)
 	return {
 		"queued": len(visit_keys),

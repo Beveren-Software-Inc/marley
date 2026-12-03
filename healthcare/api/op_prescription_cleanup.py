@@ -459,7 +459,11 @@ def _build_plan(file_url: str | None = None, patient: str | None = None) -> dict
 		"source_lines": sum(len(_visit_lines(payload)) for payload in grouped.values()),
 		"workbook_lines": raw_line_count,
 		"sheet_row_counts": sheet_row_counts,
-		"skipped_rows": cint(parse_stats.get("rows_without_visit")),
+		"skipped_rows": cint(parse_stats.get("rows_without_prescription")),
+		"rows_without_visit": cint(parse_stats.get("rows_without_visit")),
+		"rows_without_visit_and_patient": cint(
+			parse_stats.get("rows_without_visit_and_patient")
+		),
 		**import_stats,
 		"visits_to_import": len(imports),
 		"lines_to_import": sum(len(item["rows"]) for item in imports),

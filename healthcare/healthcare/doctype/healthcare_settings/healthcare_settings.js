@@ -68,6 +68,17 @@ frappe.ui.form.on('Healthcare Settings', {
 			__('Oracle -> ERPNext')
 		);
 
+		// The handful of prescriptions Oracle stored without a VISIT_CD. The
+		// reconcile above walks visit by visit (and rebuilds a submitted HIS
+		// prescription to redo its lines), so it cannot pick these up without
+		// cancelling prescriptions that are already correct. This small button
+		// only creates the missing visit-less ones - it never cancels or rewrites.
+		frm.add_custom_button(
+			__('Prescriptions without visit'),
+			() => open_prescription_novisit_import(frm),
+			__('Oracle -> ERPNext')
+		);
+
 		// One button for the long-acting / depot register: it reads VISIT_00_04
 		// (live or from its Excel export), appends the injections ERPNext is
 		// missing, extends the end date and recalculates the next dose date, in
@@ -133,6 +144,17 @@ frappe.ui.form.on('Healthcare Settings', {
 		frm.add_custom_button(
 			__('Lab Tests'),
 			() => open_lab_test_reconcile(frm),
+			__('Oracle -> ERPNext')
+		);
+
+		// The legacy lab tests whose Oracle visit is only kept on legacy_visit_num
+		// (63 here, 49 of them resolvable): filling their empty patient_visit is
+		// what makes them show on the Patient Visit. Re-running the Lab Test
+		// (Visit) import is not the fix - it rewrites the line set of every lab
+		// test it touches - so this button only fills the empty link.
+		frm.add_custom_button(
+			__('Lab Tests without visit'),
+			() => open_lab_test_novisit_link(frm),
 			__('Oracle -> ERPNext')
 		);
 
@@ -215,6 +237,18 @@ frappe.ui.form.on('Healthcare Settings', {
 		frm.add_custom_button(
 			__('Appointments'),
 			() => open_appointment_reconcile(frm),
+			__('Oracle -> ERPNext')
+		);
+
+		// APPOINTMENTS_INFO_01 Excel import: reads the workbook by APP_NUM and
+		// creates exactly the appointments that are still missing, including rows
+		// with no APP_DATE (they fall back to CR_DATE → UP_DATE → today). It lives
+		// here because the legacy "Migration Analysis" / "Direct Upload" groups are
+		// hidden by hide_legacy_setting_buttons(); the day-based Appointments
+		// reconcile above cannot see those rows.
+		frm.add_custom_button(
+			__('Appointments (Excel)'),
+			() => open_patient_appointment_import_analysis(),
 			__('Oracle -> ERPNext')
 		);
 
@@ -3254,7 +3288,8 @@ frappe.ui.form.on('Healthcare Settings', {
 						'Import OP visit prescriptions (HIS) into Patient Medication Order from PATIENT_VISIT_PRESCRIPTION_HIS?\n\n'
 							+ 'Sheets read:\n{0}\n'
 							+ 'Raw medicine rows: {1}\n'
-							+ 'Rows without VISIT_CD (skipped): {7}\n'
+							+ 'Rows without VISIT_CD (imported without a visit): {7}\n'
+							+ '… of which without PATIENT_FILE_NO (stored without a patient): {8}\n'
 							+ 'Distinct visits: {2}\n'
 							+ 'Existing PMOs (will update): {3}\n'
 							+ 'Visits with resolvable patient: {4}\n'
@@ -3272,7 +3307,8 @@ frappe.ui.form.on('Healthcare Settings', {
 							counts.resolvable_patients || 0,
 							counts.resolvable_visits || 0,
 							(counts.sample_visit_cds || []).join(', ') || __('(none)'),
-							counts.skipped_rows || 0,
+							counts.rows_without_visit || 0,
+							counts.rows_without_visit_and_patient || 0,
 						]
 					);
 				},
@@ -3296,7 +3332,8 @@ frappe.ui.form.on('Healthcare Settings', {
 						'Import OP visit prescriptions into Patient Medication Order from PATIENT_VISIT_PRESCRIPTION?\n\n'
 							+ 'Sheets read:\n{0}\n'
 							+ 'Raw medicine rows: {1}\n'
-							+ 'Rows without VISIT_CD (skipped): {7}\n'
+							+ 'Rows without VISIT_CD (imported without a visit): {7}\n'
+							+ '… of which without PATIENT_FILE_NO (stored without a patient): {8}\n'
 							+ 'Distinct visits: {2}\n'
 							+ 'Existing PMOs (will update): {3}\n'
 							+ 'Visits with resolvable patient: {4}\n'
@@ -3314,7 +3351,8 @@ frappe.ui.form.on('Healthcare Settings', {
 							counts.resolvable_patients || 0,
 							counts.resolvable_visits || 0,
 							(counts.sample_visit_cds || []).join(', ') || __('(none)'),
-							counts.skipped_rows || 0,
+							counts.rows_without_visit || 0,
+							counts.rows_without_visit_and_patient || 0,
 						]
 					);
 				},
@@ -7668,12 +7706,16 @@ function open_op_prescription_repair() {
 			);
 		}
 
-		const skippedRows = (visit.skipped_rows || 0) + (his.skipped_rows || 0);
-		if (skippedRows) {
+		const withoutVisit =
+			(visit.visits_without_visit || 0) + (his.visits_without_visit || 0);
+		if (withoutVisit) {
+			const withoutPatient =
+				(visit.prescriptions_without_visit_and_patient || 0) +
+				(his.prescriptions_without_visit_and_patient || 0);
 			rows.push(
 				__(
-					'Warning: {0} row(s) in the workbooks have no VISIT_CD and cannot be imported.',
-					[skippedRows]
+					'Prescriptions without a visit: {0} prescription(s) in the workbooks have no VISIT_CD. They are imported without a visit; {1} of them also have no PATIENT_FILE_NO and are stored without a patient.',
+					[withoutVisit, withoutPatient]
 				)
 			);
 		}
@@ -9236,14 +9278,14 @@ function poll_migration_status(jobKey) {
 						);
 					} else if (jobKey === 'patient_appointment_info_import') {
 						msg = __(
-							'{0} finished: {1} created, {2} updated, {3} patients auto-created, {4} practitioners auto-created, {5} skipped (no date), {6} errors.',
+							'{0} finished: {1} created, {2} updated, {3} patients auto-created, {4} practitioners auto-created, {5} without APP_DATE (fallback date used), {6} errors.',
 							[
 								jobKey,
 								s.created || 0,
 								s.updated || 0,
 								s.patients_created || 0,
 								s.practitioners_created || 0,
-								s.skip_no_date || 0,
+								s.fallback_date_used || 0,
 								errN,
 							]
 						);
@@ -10799,6 +10841,183 @@ function start_prescription_reconcile(frm, files, patient) {
 		},
 	});
 }
+// ---------------------------------------------------------------------------
+// Prescriptions without a visit (Oracle rows with a blank VISIT_CD)
+// ---------------------------------------------------------------------------
+
+function open_prescription_novisit_import(frm) {
+	ask_oracle_source({
+		title: __('Prescriptions without visit'),
+		entity: 'prescriptions_novisit',
+		intro: `<p class="text-muted small">${__(
+			'Imports only the prescriptions Oracle stored <b>without a VISIT_CD</b>: the OP rows of PATIENT_VISIT_PRESCRIPTION and the HIS rows of PATIENT_VISIT_PRESCRIPTION_HIS that have no visit. They are created as legacy Patient Medication Orders with an empty Patient Visit, on the prescription date Oracle recorded. Nothing else is touched - no visit prescription is cancelled, rewritten or deleted, and a prescription that already exists is left exactly as it is.'
+		)}</p>`,
+		on_direct: () => show_prescription_novisit_import(frm, null),
+		on_excel: (files) => show_prescription_novisit_import(frm, files),
+	});
+}
+
+function show_prescription_novisit_import(frm, files) {
+	const args = files ? { files: JSON.stringify(files) } : {};
+	frappe.call({
+		method: 'healthcare.api.prescription_novisit_import.preview_prescriptions_without_visit',
+		args: args,
+		freeze: true,
+		freeze_message: __('Reading the visit-less prescriptions...'),
+		callback(r) {
+			const counts = r.message || {};
+			const summary =
+				`<p class="text-muted small">${__(
+					'Read from {0}.',
+					[files ? __('the uploaded Excel export') : __('Oracle')]
+				)}</p>` +
+				`<ul class="text-muted small">` +
+				`<li>${__('OP rows without VISIT_CD: {0}', [counts.op_rows || 0])}</li>` +
+				`<li>${__('HIS rows without VISIT_CD: {0}', [counts.his_rows || 0])}</li>` +
+				`<li>${__('Prescriptions to create: {0}', [counts.to_create || 0])}</li>` +
+				`<li>${__('Already in ERPNext (left untouched): {0}', [counts.already_present || 0])}</li>` +
+				`<li>${__('Rows with no patient number (stored as "Unknown patient"): {0}', [
+					counts.without_patient || 0,
+				])}</li>` +
+				((counts.tables_missing || []).length
+					? `<li>${__('Not in the upload: {0}', [counts.tables_missing.join(', ')])}</li>`
+					: '') +
+				`</ul>` +
+				((counts.to_create_samples || []).length
+					? `<p class="text-muted small">${__('Sample: {0}', [
+							counts.to_create_samples.slice(0, 5).join(', '),
+					  ])}</p>`
+					: '');
+
+			const dialog = new frappe.ui.Dialog({
+				title: __('Prescriptions without visit'),
+				size: 'large',
+				fields: [{ fieldtype: 'HTML', fieldname: 'summary', options: summary }],
+				primary_action_label: counts.to_create
+					? __('Create the {0} missing prescription(s)', [counts.to_create])
+					: __('Nothing to import'),
+				primary_action() {
+					dialog.hide();
+					run_prescription_novisit_import(frm, files);
+				},
+			});
+			dialog.show();
+			if (!counts.to_create) {
+				dialog.get_primary_btn().prop('disabled', true);
+			}
+		},
+	});
+}
+
+function run_prescription_novisit_import(frm, files) {
+	const args = files ? { files: JSON.stringify(files) } : {};
+	frappe.call({
+		method: 'healthcare.api.prescription_novisit_import.import_prescriptions_without_visit',
+		args: args,
+		freeze: true,
+		freeze_message: __('Creating the visit-less prescriptions...'),
+		callback(r) {
+			const result = r.message || {};
+			const errors = result.errors || [];
+			frappe.msgprint({
+				title: __('Prescriptions without visit'),
+				indicator: errors.length ? 'orange' : 'green',
+				message:
+					__(
+						'Created {0} prescription(s) with {1} medicine line(s) on {2}. {3} already existed and were left untouched.',
+						[
+							result.created || 0,
+							result.lines || 0,
+							files ? __('the uploaded Excel export') : __('Oracle'),
+							result.already_present || 0,
+						]
+					) +
+					(errors.length
+						? `<br><br>${__('{0} row(s) failed:', [errors.length])}<br><code>${oracle_sync_escape(
+								errors[0]
+						  )}</code>`
+						: ''),
+			});
+		},
+	});
+}
+
+
+
+// ---------------------------------------------------------------------------
+// Lab Tests without a visit (legacy lab tests that only carry legacy_visit_num)
+// ---------------------------------------------------------------------------
+
+function open_lab_test_novisit_link(frm) {
+	frappe.call({
+		method: 'healthcare.api.lab_test_visit_link_fix.preview_lab_tests_without_visit',
+		freeze: true,
+		freeze_message: __('Reading the legacy Lab Tests...'),
+		callback(r) {
+			const counts = r.message || {};
+			const summary =
+				`<p class="text-muted small">${__(
+					'Legacy lab tests imported with the Oracle visit kept on <b>legacy_visit_num</b> and no Patient Visit link. Linking them is what makes the lab order show on the Patient Visit. Nothing else is written: no line, result, amount or date is touched, and no lab test is created, cancelled or deleted.'
+				)}</p>` +
+				`<ul class="text-muted small">` +
+				`<li>${__('Lab Tests without a Patient Visit: {0}', [counts.without_visit || 0])}</li>` +
+				`<li>${__('Linked by the Oracle visit number: {0}', [counts.linkable_exact || 0])}</li>` +
+				`<li>${__(
+					'Linked by patient + lab date (the Oracle visit was skipped as a duplicate of a visit created in ERPNext): {0}',
+					[counts.linkable_identity || 0]
+				)}</li>` +
+				`<li>${__('Visit not in ERPNext yet (left as they are): {0}', [
+					counts.unresolved || 0,
+				])}</li>` +
+				`</ul>` +
+				((counts.unresolved_samples || []).length
+					? `<p class="text-muted small">${__('Not linked: {0}', [
+							counts.unresolved_samples.slice(0, 5).join('; '),
+					  ])}</p>`
+					: '');
+
+			const dialog = new frappe.ui.Dialog({
+				title: __('Lab Tests without visit'),
+				size: 'large',
+				fields: [{ fieldtype: 'HTML', fieldname: 'summary', options: summary }],
+				primary_action_label: counts.linkable
+					? __('Link the {0} Lab Test(s)', [counts.linkable])
+					: __('Nothing to link'),
+				primary_action() {
+					dialog.hide();
+					run_lab_test_novisit_link(frm);
+				},
+			});
+			dialog.show();
+			if (!counts.linkable) {
+				dialog.get_primary_btn().prop('disabled', true);
+			}
+		},
+	});
+}
+
+function run_lab_test_novisit_link(frm) {
+	frappe.call({
+		method: 'healthcare.api.lab_test_visit_link_fix.link_lab_tests_without_visit',
+		freeze: true,
+		freeze_message: __('Linking the Lab Tests to their Patient Visit...'),
+		callback(r) {
+			const result = r.message || {};
+			frappe.msgprint({
+				title: __('Lab Tests without visit'),
+				indicator: 'green',
+				message:
+					__('Linked {0} Lab Test(s) to their Patient Visit ({1} by the Oracle visit number, {2} by patient + lab date). {3} visit(s) could not be matched and were left as they are.', [
+						result.linked_count || 0,
+						result.linkable_exact || 0,
+						result.linked_by_identity || 0,
+						result.unresolved || 0,
+					]),
+			});
+		},
+	});
+}
+
 
 function track_prescription_reconcile(frm, patient) {
 	let polls = 0;

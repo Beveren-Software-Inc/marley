@@ -15,12 +15,26 @@ from healthcare.api.data_migration_jobs import (
 )
 
 PMO_DOCTYPE = "Patient Medication Order"
+PMO_LINE_DOCTYPE = "Inpatient Medication Order Entry"
 QUEUE_ROOT_DIR = "data_migration_queue"
 QUEUE_META_FILE = "meta.json"
 QUEUE_KEYS_FILE = "keys.json"
 LEGACY_OP_SOURCE_FLAGS = (
 	"patient_visit_prescription",
 	"patient_visit_prescription_his",
+)
+
+# Rows the Oracle export left without a VISIT_CD can never join a visit, but they are still
+# real prescriptions. They are imported as legacy PMOs with no patient_encounter / visit_cd:
+# one per patient + prescription date, or one per source row when the export also has no
+# PATIENT_FILE_NO. The queue key carries the values the idempotency check needs.
+NOVISIT_KEY_PREFIX = "novisit::"
+NOVISIT_REMARK_NO_VISIT = (
+	"Imported from Oracle without VISIT_CD: the export has no visit for this prescription."
+)
+NOVISIT_REMARK_NO_PATIENT = (
+	"Imported from Oracle without VISIT_CD and without PATIENT_FILE_NO: the export has "
+	"neither a visit nor a patient for this prescription."
 )
 
 
@@ -43,6 +57,187 @@ def existing_pmo_for_legacy_visit(
 		if patient:
 			filters["patient"] = patient
 	return frappe.db.get_value(PMO_DOCTYPE, filters, "name", order_by="modified desc")
+
+
+# ── Source rows without VISIT_CD ─────────────────────────────────────────────
+
+
+def is_novisit_key(key: Any) -> bool:
+	"""True for queue keys that hold a source row with no VISIT_CD."""
+	return str(key or "").startswith(NOVISIT_KEY_PREFIX)
+
+
+def _key_part(prefix: str, value: Any) -> str:
+	text = str(value if value not in (None, "") else "").strip()
+	return f"{prefix}{text or '-'}"
+
+
+def novisit_group_key(
+	*,
+	patient: Any,
+	group_date: Any,
+	prescrip_id: Any = None,
+	medicine: Any = None,
+) -> str:
+	"""Stable queue key for source rows that carry no VISIT_CD.
+
+	With a patient the key is ``patient + prescription date`` so every medicine written for
+	that patient on that day lands in one prescription. Without a patient nothing ties the
+	rows together, so the key also carries ``PRESCRIP_ID`` (or the medicine) to stay unique.
+	"""
+	patient_text = str(patient or "").strip()
+	date_text = "" if group_date in (None, "") else str(group_date)[:10]
+	if patient_text:
+		return NOVISIT_KEY_PREFIX + "|".join(
+			(_key_part("p", patient_text), _key_part("d", date_text))
+		)
+	return NOVISIT_KEY_PREFIX + "|".join(
+		(
+			_key_part("p", ""),
+			_key_part("d", date_text),
+			_key_part("x", prescrip_id),
+			_key_part("m", medicine),
+		)
+	)
+
+
+def parse_novisit_key(key: Any) -> dict[str, str]:
+	"""Split a no-visit queue key back into patient / date / PRESCRIP_ID / medicine."""
+	info = {"patient": "", "date": "", "prescrip_id": "", "medicine": ""}
+	text = str(key or "")
+	if not text.startswith(NOVISIT_KEY_PREFIX):
+		return info
+	for part in text[len(NOVISIT_KEY_PREFIX) :].split("|"):
+		if not part:
+			continue
+		prefix, value = part[0], part[1:]
+		if value == "-":
+			value = ""
+		if prefix == "p":
+			info["patient"] = value
+		elif prefix == "d":
+			info["date"] = value
+		elif prefix == "x":
+			info["prescrip_id"] = value
+		elif prefix == "m":
+			info["medicine"] = value
+	return info
+
+
+def _novisit_header_filters(source_flag: str | None) -> dict[str, Any]:
+	filters: dict[str, Any] = {
+		"care_context": "Patient Visit",
+		"docstatus": ["!=", 2],
+		"legacy": 1,
+		"patient_encounter": ["is", "not set"],
+		"visit_cd": ["is", "not set"],
+	}
+	if source_flag:
+		filters[source_flag] = 1
+	return filters
+
+
+def _novisit_headers(
+	source_flag: str | None,
+	*,
+	patients: list[str] | None = None,
+	dates: list[str] | None = None,
+	patientless: bool = False,
+) -> list[dict]:
+	"""Legacy PMOs that hold a source row with no visit (header + posting date)."""
+	base = _novisit_header_filters(source_flag)
+	or_filters = (
+		{}
+		if source_flag
+		else {"patient_visit_prescription": 1, "patient_visit_prescription_his": 1}
+	)
+	queries: list[dict] = []
+	if patients:
+		queries.append({**base, "patient": ["in", sorted(patients)]})
+	if patientless:
+		queries.append(base)
+	rows: dict[str, dict] = {}
+	for filters in queries:
+		if dates:
+			filters = {**filters, "posting_date": ["in", sorted(dates)]}
+		for row in frappe.get_all(
+			PMO_DOCTYPE,
+			filters=filters,
+			or_filters=or_filters,
+			fields=["name", "patient", "posting_date"],
+			limit_page_length=0,
+		):
+			rows[row.get("name")] = row
+	return list(rows.values())
+
+
+def _novisit_lines(names: list[str]) -> dict[str, list[dict]]:
+	index: dict[str, list[dict]] = {}
+	for chunk in _chunked(sorted(names)):
+		for row in frappe.get_all(
+			PMO_LINE_DOCTYPE,
+			filters={"parent": ["in", chunk]},
+			fields=["parent", "prescrip_id", "medicine_no"],
+			limit_page_length=0,
+		):
+			index.setdefault(row.get("parent"), []).append(row)
+	return index
+
+
+def _novisit_row_covers(info: dict[str, str], header: dict, lines: list[dict]) -> bool:
+	"""Does this legacy PMO already hold the visit-less source row described by ``info``?"""
+	patient = info.get("patient") or ""
+	if (header.get("patient") or "") != patient:
+		return False
+	date_text = str(header.get("posting_date") or "")[:10]
+	if patient:
+		# One prescription per patient + day; a key without a date matches the patient.
+		return not info.get("date") or date_text == info.get("date")
+	if info.get("prescrip_id"):
+		return any(
+			str(line.get("prescrip_id") or "") == info["prescrip_id"] for line in lines
+		)
+	medicine = info.get("medicine") or ""
+	return any(
+		str(line.get("prescrip_id") or "") == ""
+		and (not medicine or str(line.get("medicine_no") or "") == medicine)
+		for line in lines
+	) and (not info.get("date") or date_text == info.get("date"))
+
+
+def _novisit_lookup(
+	keys: list[str], *, source_flag: str | None
+) -> dict[str, str]:
+	"""Map each queue key already stored in ERPNext to the PMO that holds it."""
+	parsed = {key: parse_novisit_key(key) for key in keys}
+	patients = {info["patient"] for info in parsed.values() if info["patient"]}
+	dates = {info["date"] for info in parsed.values() if info["date"]}
+	if not (patients or dates or any(info["prescrip_id"] for info in parsed.values())):
+		return {}
+	headers = _novisit_headers(
+		source_flag,
+		patients=sorted(patients),
+		dates=sorted(dates),
+		patientless=any(not info["patient"] for info in parsed.values()),
+	)
+	if not headers:
+		return {}
+	lines = _novisit_lines([header["name"] for header in headers])
+	covered: dict[str, str] = {}
+	for key, info in parsed.items():
+		for header in headers:
+			if _novisit_row_covers(info, header, lines.get(header["name"], [])):
+				covered[key] = header["name"]
+				break
+	return covered
+
+
+def existing_pmo_for_novisit_group(key: str, *, source_flag: str) -> str | None:
+	"""The legacy PMO already holding this visit-less source row, if any."""
+	info = parse_novisit_key(key)
+	if not (info["patient"] or info["date"] or info["prescrip_id"]):
+		return None
+	return _novisit_lookup([key], source_flag=source_flag).get(key)
 
 
 def submit_and_complete_legacy_visit_pmo(doc) -> None:
@@ -98,6 +293,7 @@ def _bulk_existing_patient_ids(patient_ids: set[str]) -> set[str]:
 
 def _bulk_visit_links(visit_cds: list[str]) -> dict[str, str | None]:
 	by_visit_cd: dict[str, str] = {}
+	visit_cds = [visit_cd for visit_cd in visit_cds if not is_novisit_key(visit_cd)]
 	if not visit_cds:
 		return {}
 	for chunk in _chunked(visit_cds):
@@ -127,9 +323,13 @@ def _bulk_existing_legacy_visit_cds(
 	``source_flag=None`` matches any legacy OP prescription source (either the
 	PATIENT_VISIT_PRESCRIPTION or the PATIENT_VISIT_PRESCRIPTION_HIS flag) so a repair
 	run can never create a second prescription for a visit.
+
+	Keys of the form ``novisit::…`` are source rows without a VISIT_CD: they are matched
+	against the legacy PMOs imported without a visit instead.
 	"""
 	existing: set[str] = set()
-	visit_cds = list(grouped.keys())
+	novisit_keys = [key for key in grouped if is_novisit_key(key)]
+	visit_cds = [key for key in grouped if not is_novisit_key(key)]
 	base_filters = {
 		"care_context": "Patient Visit",
 		"docstatus": ["!=", 2],
@@ -145,6 +345,9 @@ def _bulk_existing_legacy_visit_cds(
 			pluck="visit_cd",
 		)
 		existing.update(row for row in rows if row)
+
+	if novisit_keys:
+		existing.update(_novisit_lookup(novisit_keys, source_flag=source_flag))
 
 	encounter_to_visit_cd = {
 		visit_name: visit_cd for visit_cd, visit_name in visit_links.items() if visit_name
@@ -188,7 +391,10 @@ def preview_counts_for_legacy_visit_pmo(
 		for payload in grouped.values()
 		if payload.get("patient_file_no") in existing_patients
 	)
-	resolvable_visits = sum(1 for visit_cd in visit_cds if visit_links.get(visit_cd))
+	novisit_keys = [key for key in visit_cds if is_novisit_key(key)]
+	resolvable_visits = sum(
+		1 for visit_cd in visit_cds if visit_links.get(visit_cd)
+	) + sum(1 for key in novisit_keys if parse_novisit_key(key)["patient"])
 
 	return {
 		"visits": len(grouped),
@@ -196,6 +402,11 @@ def preview_counts_for_legacy_visit_pmo(
 		"existing_records": len(existing_visit_cds),
 		"resolvable_patients": resolvable_patients,
 		"resolvable_visits": resolvable_visits,
+		# Source rows without a VISIT_CD are imported as prescriptions that hold no visit.
+		"prescriptions_without_visit": len(novisit_keys),
+		"prescriptions_without_visit_and_patient": sum(
+			1 for key in novisit_keys if not parse_novisit_key(key)["patient"]
+		),
 		"sample_visit_cds": visit_cds[:5],
 	}
 
@@ -244,7 +455,7 @@ def duplicate_legacy_visit_pmos(sample_size: int = 20) -> dict:
 			AND legacy = 1
 			AND docstatus != 2
 			AND (patient_visit_prescription = 1 OR patient_visit_prescription_his = 1)
-		GROUP BY COALESCE(NULLIF(patient_encounter, ''), CONCAT('visit:', IFNULL(visit_cd, '')))
+		GROUP BY COALESCE(NULLIF(patient_encounter, ''), NULLIF(visit_cd, ''), name)
 		HAVING normal_count > 0 AND his_count > 0
 		""",
 		as_dict=True,

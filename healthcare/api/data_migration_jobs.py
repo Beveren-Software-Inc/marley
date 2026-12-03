@@ -6075,6 +6075,8 @@ def process_patient_appointment_info_import_batch(offset: int = 0) -> None:
 			created=cint(prev.get("created", 0)) + cint(result.get("created", 0)),
 			updated=cint(prev.get("updated", 0)) + cint(result.get("updated", 0)),
 			skip_no_date=cint(prev.get("skip_no_date", 0)) + cint(result.get("skip_no_date", 0)),
+			fallback_date_used=cint(prev.get("fallback_date_used", 0))
+			+ cint(result.get("fallback_date_used", 0)),
 			patients_created=cint(prev.get("patients_created", 0))
 			+ cint(result.get("patients_created", 0)),
 			practitioners_created=cint(prev.get("practitioners_created", 0))
