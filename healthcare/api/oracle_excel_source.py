@@ -99,6 +99,24 @@ ORACLE_SOURCES: dict[str, dict[str, Any]] = {
 			},
 		],
 	},
+	"prescriptions_novisit": {
+		"label": "Prescriptions without visit",
+		"doctype": "Patient Medication Order",
+		# Only the two outpatient tables: an inpatient medicine has an admission,
+		# not a visit, so IP rows are never part of this job.
+		"tables": [
+			{
+				"table": "PATIENT_VISIT_PRESCRIPTION",
+				"label": "OP prescriptions",
+				"required": ["VISIT_CD", "MEDICINE_CD"],
+			},
+			{
+				"table": "PATIENT_VISIT_PRESCRIPTION_HIS",
+				"label": "HIS prescriptions",
+				"required": ["VISIT_CD", "MEDICINE_CD"],
+			},
+		],
+	},
 	"long_acting": {
 		"label": "Reconcile Long Acting Medicine",
 		"doctype": "Long Acting Medicine",
@@ -858,6 +876,7 @@ class ExcelOracleSource:
 		self.tables = [str(table or "").strip().upper() for table in tables or [] if table]
 		self._data: dict[str, dict[str, Any]] = {}
 		self._sources: dict[str, str] = {}
+		self._loaded_sheets: set[tuple[str, str]] = set()
 		self._loaded = False
 		self._db: sqlite3.Connection | None = None
 
@@ -920,10 +939,14 @@ class ExcelOracleSource:
 			target = _match_table(table, title, sheet["columns"], alone=alone, file_url=file_url)
 			if not target:
 				continue
-			# Same multi-sheet workbook may be attached to several chooser slots;
-			# load each Oracle table at most once per source file.
-			if target in self._data and self._sources.get(target) == file_url:
+			# A full-table export is often split over several sheets (Sheet 1..N) and
+			# the same workbook may be attached to several chooser slots. Read every
+			# sheet of the file, but never the same sheet twice: skipping the whole
+			# table would silently drop Sheet 2..N of the export.
+			sheet_key = (file_url, title)
+			if sheet_key in self._loaded_sheets:
 				continue
+			self._loaded_sheets.add(sheet_key)
 			bucket = self._data.setdefault(target, {"columns": [], "rows": []})
 			for column in sheet["columns"]:
 				if column and column not in bucket["columns"]:

@@ -23,6 +23,7 @@ from healthcare.api.patient_info_import import _require_admin
 from healthcare.api.patient_visit_prescription_common import (
 	PMO_DOCTYPE,
 	duplicate_legacy_visit_pmos,
+	is_novisit_key,
 	load_queue_list,
 	missing_visits_for_legacy_source,
 	save_import_queue,
@@ -111,15 +112,21 @@ def _source_summary(
 	grouped: dict[str, dict], lines: int, missing: set[str], stats: dict | None = None
 ) -> dict:
 	stats = stats or {}
+	novisit_keys = [key for key in grouped if is_novisit_key(key)]
 	return {
 		"visits": len(grouped),
 		"medicine_lines": cint(lines),
 		"missing_visits": len(missing),
 		"missing_lines": sum(len((grouped[key] or {}).get("lines") or []) for key in missing),
-		# Rows the workbook contains but the importer cannot use (no VISIT_CD). Reported so a
-		# partially unreadable export never looks like a complete import.
+		# Rows without a VISIT_CD ARE imported (as prescriptions that hold no visit); only a
+		# row with no visit, patient, PRESCRIP_ID or medicine at all is skipped.
 		"raw_rows": cint(stats.get("raw_rows")),
-		"skipped_rows": cint(stats.get("rows_without_visit")),
+		"skipped_rows": cint(stats.get("rows_without_prescription")),
+		"visits_without_visit": len(novisit_keys),
+		"prescriptions_without_visit": cint(stats.get("rows_without_visit")),
+		"prescriptions_without_visit_and_patient": cint(
+			stats.get("rows_without_visit_and_patient")
+		),
 	}
 
 

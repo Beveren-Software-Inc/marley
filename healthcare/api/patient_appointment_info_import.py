@@ -414,7 +414,10 @@ def parse_and_cache_excel(file_url: str) -> dict:
 APPOINTMENT_IMPORT_ERROR_TITLE_PREFIX = "Patient Appointment APPOINTMENTS_INFO_01 import failed:"
 
 APPOINTMENT_IMPORT_REASONS = {
-	"no_app_date": "Row has no APP_DATE — the importer skips appointments that have no date.",
+	"no_app_date": (
+		"Row has no APP_DATE. It is still imported: the appointment falls back to CR_DATE → "
+		"UP_DATE → today."
+	),
 	"unparseable_date": "APP_DATE could not be read as a valid date.",
 	"error_logged": "The import raised an error for this transaction (see Error Log).",
 	"not_processed": "APP_DATE is present and no error was logged — this row was never processed. Re-run the import to bring it in.",
@@ -755,13 +758,17 @@ def run_patient_appointment_info_import_batch(*, offset: int = 0) -> dict:
 		return {"processed": offset, "done": True, "batch_count": 0}
 
 	created = updated = skip_no_date = 0
+	fallback_date_used = 0
 	patients_created = practitioners_created = 0
 	errors: list[str] = []
 
 	for app_num in batch_nums:
 		row = rows_by_app.get(app_num) or {}
 		try:
-			result = upsert_patient_appointment_from_row(row)
+			# Rows without APP_DATE are imported too (CR_DATE → UP_DATE → today) so the
+			# Oracle transactions never stay behind. Patient Appointment is named by
+			# trans_no = APP_NUM, so re-running updates instead of duplicating.
+			result = force_upsert_patient_appointment_from_row(row)
 			status = result.get("status")
 			if status == "created":
 				created += 1
@@ -769,6 +776,8 @@ def run_patient_appointment_info_import_batch(*, offset: int = 0) -> dict:
 				updated += 1
 			elif status == "skip_no_date":
 				skip_no_date += 1
+			if result.get("used_fallback_date"):
+				fallback_date_used += 1
 			patients_created += cint(result.get("patient_created"))
 			practitioners_created += cint(result.get("practitioner_created"))
 		except Exception:
@@ -784,6 +793,7 @@ def run_patient_appointment_info_import_batch(*, offset: int = 0) -> dict:
 		"created": created,
 		"updated": updated,
 		"skip_no_date": skip_no_date,
+		"fallback_date_used": fallback_date_used,
 		"patients_created": patients_created,
 		"practitioners_created": practitioners_created,
 		"errors": len(errors),

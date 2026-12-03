@@ -263,12 +263,16 @@ def _record_errors(progress: dict, errors: Iterable[str]) -> None:
 
 
 def _map_op_rows(raw_rows: Iterable[dict]) -> list[dict]:
-	"""Oracle PVP rows as the rows ``patient_visit_prescription_import`` expects."""
+	"""Oracle PVP rows as the rows ``patient_visit_prescription_import`` expects.
+
+	This reconcile walks one visit at a time, so a row without VISIT_CD has nothing to
+	reconcile here: the workbook importer stores those (as prescriptions without a visit).
+	"""
 	rows: list[dict] = []
 	for raw in raw_rows or []:
 		row = {EXCEL_HEADER_MAP.get(name, (name or "").lower()): value for name, value in raw.items()}
 		prepared = _prepare_line_row(row)
-		if prepared:
+		if prepared and prepared.get("visit_cd"):
 			rows.append(prepared)
 	return rows
 
