@@ -25,6 +25,20 @@ class TestMedicalDiagnosisIdentity(UnitTestCase):
 		self.assertEqual(normalize_stored_trans("IPDX/120"), "IPDX/120")
 		self.assertFalse(normalize_stored_trans("IPDX/120").startswith("VD01/"))
 
+	def test_empty_code_still_has_a_stable_key(self):
+		self.assertEqual(
+			op_identity("855468", "1", "63028", "", ""),
+			"VD01/855468/1/63028/0/-",
+		)
+		self.assertEqual(
+			op_identity("358990", "1", "", "", None),
+			"VD01/358990/1/0/0/-",
+		)
+		self.assertNotEqual(
+			op_identity("855016", "1", "65962", "", "12-7"),
+			op_identity("855016", "1", "65962", "", ""),
+		)
+
 	def test_duplicate_rows_keep_the_earliest(self):
 		self.assertEqual(
 			names_to_remove(

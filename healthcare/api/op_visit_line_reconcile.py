@@ -21,6 +21,7 @@ from healthcare.api.lab_test_visit_import import (
 	upsert_lab_test_from_row,
 )
 from healthcare.api.oracle_excel_source import excel_source, normalize_files, oracle_schema
+from healthcare.api.rq_worker import prepare_rq_job_language, sql_all, sql_exists, sql_get_value
 from healthcare.api.oracle_sync import _fetch_rows, _in_clause, _query
 from healthcare.api.patient_info_import import _cell_text, _clean_oracle_num, _require_admin
 from healthcare.api.patient_medical_report_import import upsert_patient_medical_report
@@ -80,7 +81,7 @@ def _visit_nums(patient_visit: str, cache: dict[str, str]) -> list[str]:
 	if not patient_visit:
 		return []
 	if patient_visit not in cache:
-		case_no = frappe.db.get_value("Patient Visit", patient_visit, "case_no") or ""
+		case_no = sql_get_value("Patient Visit", patient_visit, "case_no") or ""
 		cache[patient_visit] = _norm(case_no) or _norm(patient_visit)
 	nums = []
 	name = _norm(patient_visit)
@@ -135,7 +136,7 @@ def prepare_complain_row(raw: dict) -> dict | None:
 	row = _lower_row(raw)
 	visit = _norm(row.get("visit_num"))
 	code = _norm(row.get("code_num"))
-	if not visit or not code:
+	if not visit:
 		return None
 	row["visit_num"] = visit
 	row["sr_num"] = _norm(row.get("sr_num"))
@@ -151,18 +152,26 @@ def prepare_finding_row(raw: dict) -> dict | None:
 	return prepare_complain_row(raw)
 
 
+def _report_identity(prefix: str, trans: str, patient: str, visit: str) -> str:
+	if trans:
+		return trans
+	return "{0}/{1}/{2}/-".format(prefix, patient or "0", visit or "0")
+
+
 def prepare_patient_report_row(raw: dict) -> dict | None:
 	row = _lower_row(raw)
+	patient = _norm(row.get("patient_num"))
 	trans = _norm(row.get("trans_num") or row.get("trans_no"))
-	if not trans:
+	visit = _norm(row.get("visit_num"))
+	if not trans and not patient:
 		return None
-	row["trans_no"] = trans
-	row["trans_num"] = trans
-	row["visit_num"] = _norm(row.get("visit_num"))
-	row["patient_num"] = _norm(row.get("patient_num"))
+	row["visit_num"] = visit
+	row["patient_num"] = patient
+	row["trans_no"] = _report_identity("PMR", trans, patient, visit)
+	row["trans_num"] = row["trans_no"]
 	row["cr_id"] = _norm(row.get("cr_id"))
 	row["up_id"] = _norm(row.get("up_id"))
-	row["legacy_record_key"] = trans
+	row["legacy_record_key"] = row["trans_no"]
 	row["content_key"] = _content_join(
 		row["patient_num"],
 		row["visit_num"],
@@ -173,15 +182,17 @@ def prepare_patient_report_row(raw: dict) -> dict | None:
 
 def prepare_ip_report_row(raw: dict) -> dict | None:
 	row = _lower_row(raw)
+	patient = _norm(row.get("patient_num"))
 	trans = _norm(row.get("trans_num"))
-	if not trans:
+	visit = _norm(row.get("visit_num"))
+	if not patient:
 		return None
-	row["trans_num"] = trans
-	row["visit_num"] = _norm(row.get("visit_num"))
-	row["patient_num"] = _norm(row.get("patient_num"))
+	row["patient_num"] = patient
+	row["visit_num"] = visit
+	row["trans_num"] = _report_identity("MR", trans, patient, visit)
 	row["cr_id"] = _norm(row.get("cr_id"))
 	row["up_id"] = _norm(row.get("up_id"))
-	row["legacy_record_key"] = trans
+	row["legacy_record_key"] = row["trans_num"]
 	row["content_key"] = _content_join(
 		row["patient_num"],
 		row["visit_num"],
@@ -195,36 +206,54 @@ def prepare_ip_report_row(raw: dict) -> dict | None:
 # ---------------------------------------------------------------------------
 
 
-def _service_request_sets() -> tuple[set[str], set[str], int]:
+def _service_request_sets() -> tuple[set[str], set[str], int, set[str]]:
 	ids: set[str] = set()
 	contents: set[str] = set()
+	stale: set[str] = set()
 	cache: dict[str, str] = {}
-	rows = frappe.get_all(
+	rows = sql_all(
 		"Service Request",
-		fields=["sr_num", "patient_visit", "order_date", "template_dn", "item_code"],
-		limit_page_length=0,
+		[
+			"sr_num",
+			"patient_visit",
+			"order_date",
+			"template_dn",
+			"item_code",
+			"legacy_visit_num",
+			"title",
+			"patient_name",
+		],
 	)
 	for row in rows:
-		visits = _visit_nums(row.patient_visit, cache)
 		sr = _norm(row.sr_num)
 		date = _date_key(row.order_date)
 		serv = _clean_service_code(row.template_dn) or _clean_service_code(row.item_code)
+		identity = _norm(row.legacy_visit_num) or _norm(row.patient_visit)
+		visits = [identity] if identity else []
+		if not _norm(row.legacy_visit_num):
+			for extra in _visit_nums(row.patient_visit, cache):
+				if extra not in visits:
+					visits.append(extra)
+		title = _cell_text(row.title)
+		needs_title = (not _cell_text(row.patient_name)) or title.startswith("None -") or title.startswith(" -")
 		for visit in visits:
 			if sr:
-				ids.add(_id_key(visit, sr))
+				key = _id_key(visit, sr)
+				ids.add(key)
+				if needs_title:
+					stale.add(key)
 			if serv:
 				contents.add(_content_join(visit, date, serv.upper()))
-	return ids, contents, len(rows)
+	return ids, contents, len(rows), stale
 
 
 def _lab_test_sets() -> tuple[set[str], set[str], int]:
 	ids: set[str] = set()
 	contents: set[str] = set()
 	cache: dict[str, str] = {}
-	parents = frappe.get_all(
+	parents = sql_all(
 		"Lab Test",
-		fields=["name", "sr_num", "patient_visit", "trans_num", "legacy_visit_num"],
-		limit_page_length=0,
+		["name", "sr_num", "patient_visit", "trans_num", "legacy_visit_num"],
 	)
 	parent_visit = {row.name: row for row in parents}
 	for row in parents:
@@ -240,11 +269,7 @@ def _lab_test_sets() -> tuple[set[str], set[str], int]:
 		trans = _cell_text(row.trans_num)
 		if trans.startswith("V03/"):
 			ids.add(trans)
-	lines = frappe.get_all(
-		"Lab Test Line",
-		fields=["parent", "lab_group_num", "lab_sub_num"],
-		limit_page_length=0,
-	)
+	lines = sql_all("Lab Test Line", ["parent", "lab_group_num", "lab_sub_num"])
 	for line in lines:
 		parent = parent_visit.get(line.parent)
 		if not parent:
@@ -260,10 +285,9 @@ def _lab_test_sets() -> tuple[set[str], set[str], int]:
 def _complain_sets() -> tuple[set[str], set[str], int]:
 	ids: set[str] = set()
 	contents: set[str] = set()
-	rows = frappe.get_all(
+	rows = sql_all(
 		"VISIT_COMPLAIN_01",
-		fields=["visit_num", "sr_num", "code_num", "code_more_detail"],
-		limit_page_length=0,
+		["visit_num", "sr_num", "code_num", "code_more_detail"],
 	)
 	for row in rows:
 		visit = _norm(row.visit_num)
@@ -276,10 +300,9 @@ def _complain_sets() -> tuple[set[str], set[str], int]:
 def _finding_sets() -> tuple[set[str], set[str], int]:
 	ids: set[str] = set()
 	contents: set[str] = set()
-	rows = frappe.get_all(
+	rows = sql_all(
 		"Visit Positive Finding",
-		fields=["visit_num", "sr_num", "code_num", "code_more_detail"],
-		limit_page_length=0,
+		["visit_num", "sr_num", "code_num", "code_more_detail"],
 	)
 	for row in rows:
 		visit = _norm(row.visit_num)
@@ -292,10 +315,9 @@ def _finding_sets() -> tuple[set[str], set[str], int]:
 def _patient_report_sets() -> tuple[set[str], set[str], int]:
 	ids: set[str] = set()
 	contents: set[str] = set()
-	rows = frappe.get_all(
+	rows = sql_all(
 		"Patient Medical Report",
-		fields=["trans_no", "patient", "patient_visit", "report_data_1_en"],
-		limit_page_length=0,
+		["trans_no", "patient", "patient_visit", "report_data_1_en"],
 	)
 	cache: dict[str, str] = {}
 	for row in rows:
@@ -315,10 +337,9 @@ def _patient_report_sets() -> tuple[set[str], set[str], int]:
 def _ip_report_sets() -> tuple[set[str], set[str], int]:
 	ids: set[str] = set()
 	contents: set[str] = set()
-	rows = frappe.get_all(
+	rows = sql_all(
 		"IP Medical Report",
-		fields=["transaction_no", "patient", "visit_no", "details_notes"],
-		limit_page_length=0,
+		["transaction_no", "patient", "visit_no", "details_notes"],
 	)
 	for row in rows:
 		trans = _norm(row.transaction_no)
@@ -361,50 +382,115 @@ def _create_patient_report(row: dict) -> str:
 	return str(upsert_patient_medical_report(row).get("status") or "skip")
 
 
-def upsert_ip_medical_report_from_row(row: dict) -> dict:
-	"""MEDICAL_REPORT → IP Medical Report (create or update by transaction_no)."""
-	trans = _norm(row.get("trans_num"))
-	if not trans:
-		return {"status": "skip", "trans_num": trans}
+def _next_ipmr_name() -> str:
+	year = str(nowdate())[:4]
+	prefix = f"IPMR-{year}-"
+	row = frappe.db.sql(
+		"""
+		select max(cast(substring(name, %s) as unsigned))
+		from `tabIP Medical Report`
+		where name like %s
+		""",
+		(len(prefix) + 1, prefix + "%"),
+	)
+	return f"{prefix}{int(row[0][0] or 0) + 1:05d}"
 
-	patient = _norm(row.get("patient_num"))
-	if patient and not frappe.db.exists("Patient", patient):
-		patient = None
-	visit = _norm(row.get("visit_num"))
-	practitioner = _resolve_practitioner_by_doctors_id(row.get("psy_dr_id") or row.get("prepared_by_id"))
+
+def _sql_insert_ip_report(fields: dict) -> str:
+	name = _next_ipmr_name()
+	user = getattr(getattr(frappe.local, "session", None), "user", None) or "Administrator"
+	stamp = now_datetime()
+	payload = {
+		"name": name,
+		"creation": stamp,
+		"modified": stamp,
+		"modified_by": user,
+		"owner": user,
+		"docstatus": 0,
+		"idx": 0,
+		"medical_report": 1,
+		"report_status": fields.get("report_status") or "Issued",
+	}
+	for column in (
+		"transaction_no",
+		"letter_issue_date",
+		"visit_no",
+		"patient",
+		"age",
+		"visit_regularity",
+		"given",
+		"prepared_by_id",
+		"psy_dr_id",
+		"branch_num",
+		"details_notes",
+		"reason_for_admission",
+		"practitioner",
+		"cr_id",
+		"cr_date",
+		"up_id",
+		"up_date",
+	):
+		if fields.get(column) not in (None, ""):
+			payload[column] = fields[column]
+	columns = list(payload.keys())
+	placeholders = ", ".join(["%s"] * len(columns))
+	quoted = ", ".join(f"`{column}`" for column in columns)
+	frappe.db.sql(
+		f"insert into `tabIP Medical Report` ({quoted}) values ({placeholders})",
+		tuple(payload[column] for column in columns),
+	)
+	return name
+
+
+def upsert_ip_medical_report_from_row(row: dict) -> dict:
+	"""MEDICAL_REPORT → IP Medical Report. Patient is required; TRANS_NUM may be blank."""
+	prepared = prepare_ip_report_row(row) if "legacy_record_key" not in row else row
+	if not prepared:
+		return {"status": "skip", "trans_num": _norm(row.get("trans_num"))}
+
+	trans = prepared["trans_num"]
+	patient = prepared.get("patient_num") or None
+	visit = prepared.get("visit_num") or None
+	practitioner = None
+	try:
+		practitioner = _resolve_practitioner_by_doctors_id(
+			prepared.get("psy_dr_id") or prepared.get("prepared_by_id")
+		)
+	except Exception:
+		practitioner = None
 	fields = {
 		"medical_report": 1,
 		"transaction_no": trans,
-		"letter_issue_date": _date_key(row.get("trans_date")) or None,
-		"visit_no": visit or None,
+		"letter_issue_date": _date_key(prepared.get("trans_date")) or None,
+		"visit_no": visit,
 		"patient": patient,
-		"age": _cell_text(row.get("age")) or None,
-		"visit_regularity": _cell_text(row.get("visit_regularity")) or None,
-		"given": _cell_text(row.get("given")) or None,
-		"prepared_by_id": _norm(row.get("prepared_by_id")) or None,
-		"psy_dr_id": _norm(row.get("psy_dr_id")) or None,
-		"branch_num": _norm(row.get("branch_num")) or None,
-		"details_notes": _cell_text(row.get("details_notes")) or None,
-		"reason_for_admission": _cell_text(row.get("details_notes")) or None,
+		"age": _cell_text(prepared.get("age")) or None,
+		"visit_regularity": _cell_text(prepared.get("visit_regularity")) or None,
+		"given": _cell_text(prepared.get("given")) or None,
+		"prepared_by_id": _norm(prepared.get("prepared_by_id")) or None,
+		"psy_dr_id": _norm(prepared.get("psy_dr_id")) or None,
+		"branch_num": _norm(prepared.get("branch_num")) or None,
+		"details_notes": _cell_text(prepared.get("details_notes")) or None,
+		"reason_for_admission": _cell_text(prepared.get("details_notes")) or None,
 		"practitioner": practitioner,
-		"cr_id": _norm(row.get("cr_id")) or None,
-		"cr_date": _format_legacy_datetime(row.get("cr_date")),
-		"up_id": _norm(row.get("up_id")) or None,
-		"up_date": _format_legacy_datetime(row.get("up_date")),
+		"cr_id": prepared.get("cr_id") or None,
+		"cr_date": _format_legacy_datetime(prepared.get("cr_date")),
+		"up_id": prepared.get("up_id") or None,
+		"up_date": _format_legacy_datetime(prepared.get("up_date")),
 		"report_status": "Issued",
 	}
 	fields = {key: value for key, value in fields.items() if value not in (None, "")}
 
-	existing = frappe.db.get_value("IP Medical Report", {"transaction_no": trans}, "name")
+	existing_rows = frappe.db.sql(
+		"select name from `tabIP Medical Report` where transaction_no=%s limit 1",
+		trans,
+	)
+	existing = existing_rows[0][0] if existing_rows else None
 	if existing:
 		return {"status": "updated", "name": existing, "trans_num": trans}
 
-	doc = frappe.get_doc({"doctype": "IP Medical Report", **fields})
-	doc.flags.ignore_mandatory = True
-	doc.flags.ignore_links = True
-	doc.flags.ignore_validate = True
-	doc.insert(ignore_permissions=True)
-	return {"status": "created", "name": doc.name, "trans_num": trans}
+	name = _sql_insert_ip_report(fields)
+	return {"status": "created", "name": name, "trans_num": trans}
 
 
 def _create_ip_report(row: dict) -> str:
@@ -417,7 +503,7 @@ ENTITIES: dict[str, dict[str, Any]] = {
 		"doctype": "Service Request",
 		"job_key": "service_request_reconcile",
 		"label": "Service Request",
-		"index_sql": "VISIT_NUM, SR_NUM, SERV_NUM, CR_DATE",
+		"index_sql": "VISIT_NUM, SR_NUM, SERV_GROUP_NUM, SERV_NUM, SERV_AMT_BOOK, SERV_AMT_ADD, SERV_AMT_DISC, SERV_AMT_NET, BRANCH_NUM, CR_ID, CR_DATE, UP_ID, UP_DATE",
 		"prepare": prepare_service_request_row,
 		"erp_sets": _service_request_sets,
 		"create": _create_service_request,
@@ -443,7 +529,7 @@ ENTITIES: dict[str, dict[str, Any]] = {
 		"prepare": prepare_complain_row,
 		"erp_sets": _complain_sets,
 		"create": _create_complain,
-		"where": "VISIT_NUM is not null and CODE_NUM is not null",
+		"where": "VISIT_NUM is not null",
 	},
 	"visit_positive_finding": {
 		"oracle_table": "VISIT_POSITIVE_FINDING_01",
@@ -465,18 +551,18 @@ ENTITIES: dict[str, dict[str, Any]] = {
 		"prepare": prepare_patient_report_row,
 		"erp_sets": _patient_report_sets,
 		"create": _create_patient_report,
-		"where": "TRANS_NUM is not null",
+		"where": "TRANS_NUM is not null or PATIENT_NUM is not null or VISIT_NUM is not null",
 	},
 	"ip_medical_report": {
 		"oracle_table": "MEDICAL_REPORT",
 		"doctype": "IP Medical Report",
 		"job_key": "ip_medical_report_reconcile",
 		"label": "IP Medical Report",
-		"index_sql": "TRANS_NUM, PATIENT_NUM, VISIT_NUM, DETAILS_NOTES, TRANS_DATE",
+		"index_sql": "TRANS_NUM, PATIENT_NUM, VISIT_NUM, DETAILS_NOTES, TRANS_DATE, AGE, VISIT_REGULARITY, GIVEN, PREPARED_BY_ID, PSY_DR_ID, BRANCH_NUM, CR_ID, CR_DATE, UP_ID, UP_DATE",
 		"prepare": prepare_ip_report_row,
 		"erp_sets": _ip_report_sets,
 		"create": _create_ip_report,
-		"where": "TRANS_NUM is not null",
+		"where": "PATIENT_NUM is not null",
 	},
 }
 
@@ -571,7 +657,9 @@ def _oracle_index_rows(spec: dict) -> list[dict]:
 def scan_entity(entity: str) -> dict[str, Any]:
 	spec = _entity(entity)
 	prepare: Callable = spec["prepare"]
-	ids, contents, erp_count = spec["erp_sets"]()
+	erp = spec["erp_sets"]()
+	ids, contents, erp_count = erp[0], erp[1], erp[2]
+	stale = erp[3] if len(erp) > 3 else set()
 	missing: list[dict] = []
 	matched = skipped_content = 0
 	oracle_rows = 0
@@ -580,21 +668,28 @@ def scan_entity(entity: str) -> dict[str, Any]:
 		if not row:
 			continue
 		oracle_rows += 1
-		if row["legacy_record_key"] in ids:
+		key = row["legacy_record_key"]
+		if key in ids and key not in stale:
 			matched += 1
 			continue
-		if row.get("content_key") and row["content_key"] in contents:
+		if (
+			key not in stale
+			and spec.get("match_content", True)
+			and row.get("content_key")
+			and row["content_key"] in contents
+		):
 			skipped_content += 1
 			continue
 		missing.append(
 			{
-				"key": row["legacy_record_key"],
+				"key": key,
 				"content_key": row.get("content_key") or "",
 				"visit_num": row.get("visit_num") or "",
 				"patient_num": row.get("patient_num") or "",
 			}
 		)
-		ids.add(row["legacy_record_key"])
+		ids.add(key)
+		stale.discard(key)
 		if row.get("content_key"):
 			contents.add(row["content_key"])
 	return {
@@ -625,7 +720,7 @@ def _patient_matches(item: dict, patient: str) -> bool:
 	resolved = _resolve_patient_visit(visit, patient) or _resolve_patient_visit(visit)
 	if not resolved:
 		return False
-	return frappe.db.get_value("Patient Visit", resolved, "patient") == patient
+	return sql_get_value("Patient Visit", resolved, "patient") == patient
 
 
 def _fetch_prepare_map(entity: str, chunk: list[dict]) -> dict[str, dict]:
@@ -636,7 +731,21 @@ def _fetch_prepare_map(entity: str, chunk: list[dict]) -> dict[str, dict]:
 		return {}
 	wanted = set(keys)
 	if entity in {"patient_medical_report", "ip_medical_report"}:
-		where = f"TRANS_NUM in ({_in_clause(keys)})"
+		oracle_trans = [key for key in keys if not key.startswith(("MR/", "PMR/"))]
+		patients = []
+		for key in keys:
+			if key.startswith(("MR/", "PMR/")):
+				parts = key.split("/")
+				if len(parts) >= 2 and parts[1] not in ("", "0"):
+					patients.append(parts[1])
+		clauses = []
+		if oracle_trans:
+			clauses.append(f"TRANS_NUM in ({_in_clause(oracle_trans)})")
+		if patients:
+			clauses.append(f"PATIENT_NUM in ({_in_clause(sorted(set(patients)))})")
+		if not clauses:
+			return {}
+		where = " or ".join(f"({clause})" for clause in clauses)
 	else:
 		visits = sorted({item.get("visit_num") for item in chunk if item.get("visit_num")})
 		if not visits:
@@ -666,7 +775,9 @@ def _process_chunk(entity: str, chunk: list[dict], progress: dict, *, dry_run: i
 			status = create(row)
 			if status == "created":
 				progress["created"] = cint(progress.get("created")) + 1
-			elif status in {"updated", "skip_existing_non_legacy"}:
+			elif status == "updated":
+				progress["updated"] = cint(progress.get("updated")) + 1
+			elif status in {"skip_existing", "skip_existing_non_legacy"}:
 				progress["skipped_existing"] = cint(progress.get("skipped_existing")) + 1
 			else:
 				progress["skipped"] = cint(progress.get("skipped")) + 1
@@ -689,6 +800,7 @@ def _summary(entity: str, progress: dict) -> str:
 		),
 		_("Missing: {0}").format(cint(progress.get("missing_total"))),
 		_("Created: {0}").format(cint(progress.get("created"))),
+		_("Updated: {0}").format(cint(progress.get("updated"))),
 	]
 	if dry:
 		lines.insert(1, _("DRY RUN - nothing was changed."))
@@ -700,6 +812,7 @@ def _summary(entity: str, progress: dict) -> str:
 
 
 def _run(entity: str, token: str, resume: int, dry_run: int, patient: str, files, limit: int) -> dict:
+	prepare_rq_job_language()
 	started = time.monotonic()
 	spec = _entity(entity)
 	progress = (_load_progress(entity) if cint(resume) else {}) or {}
@@ -716,6 +829,7 @@ def _run(entity: str, token: str, resume: int, dry_run: int, patient: str, files
 				"index": 0,
 				"processed": 0,
 				"created": 0,
+				"updated": 0,
 				"skipped": 0,
 				"skipped_existing": 0,
 				"failed": 0,

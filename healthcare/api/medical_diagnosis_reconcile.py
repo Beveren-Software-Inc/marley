@@ -17,7 +17,7 @@ from typing import Any
 
 import frappe
 from frappe import _
-from frappe.utils import cint, now_datetime, nowdate
+from frappe.utils import cint, now, now_datetime, nowdate
 
 from healthcare.api.oracle_excel_source import (
 	current_source,
@@ -186,7 +186,7 @@ def _op_index() -> dict[str, list[str]]:
 	)
 	index: dict[str, list[str]] = {}
 	for row in rows or []:
-		if not _cell_text(row.get("CODE_NUM")):
+		if not _clean_oracle_num(row.get("PATIENT_NUM")):
 			continue
 		key = op_identity(
 			row.get("PATIENT_NUM"),
@@ -299,15 +299,69 @@ def _scan(patient: str = "") -> dict:
 	}
 
 
+_MDE_COLUMNS = (
+	"patient",
+	"patient_name",
+	"inpatient_admission",
+	"visit_num",
+	"cost_center",
+	"diagnosis",
+	"diagnosis_name",
+	"group_code",
+	"details",
+	"diagnoses_flag",
+	"posting_date",
+	"trans_num",
+	"diagnoses_time",
+	"practitioner",
+	"practitioner_name",
+	"sr_no",
+	"source",
+	"username",
+	"cr_id",
+	"cd_date",
+	"up_id",
+	"up_date",
+)
+
+
+def _next_vd_name() -> str:
+	row = frappe.db.sql(
+		"""
+		select max(cast(substring(name, 4) as unsigned))
+		from `tabMedical Diagnosis Entry`
+		where name regexp '^VD-[0-9]+$'
+		"""
+	)
+	return "VD-{0:05d}".format(int(row[0][0] or 0) + 1)
+
+
 def _insert_entry(fields: dict) -> str:
-	doc = frappe.new_doc(DOCTYPE)
-	doc.update(fields)
-	doc.flags.ignore_validate = True
-	doc.flags.ignore_mandatory = True
-	doc.flags.ignore_links = True
-	doc.flags.legacy_import = True
-	doc.insert(ignore_permissions=True)
-	return doc.name
+	"""Insert without frappe.new_doc — RQ workers currently circular-import on DocType load."""
+	name = _next_vd_name()
+	user = getattr(getattr(frappe.local, "session", None), "user", None) or "Administrator"
+	stamp = now()
+	payload = {
+		"name": name,
+		"creation": stamp,
+		"modified": stamp,
+		"modified_by": user,
+		"owner": user,
+		"docstatus": 0,
+		"idx": 0,
+		"diagnoses_flag": 0,
+	}
+	for column in _MDE_COLUMNS:
+		if column in fields and fields[column] not in (None, ""):
+			payload[column] = fields[column]
+	columns = list(payload.keys())
+	placeholders = ", ".join(["%s"] * len(columns))
+	quoted = ", ".join(f"`{column}`" for column in columns)
+	frappe.db.sql(
+		f"insert into `tabMedical Diagnosis Entry` ({quoted}) values ({placeholders})",
+		tuple(payload[column] for column in columns),
+	)
+	return name
 
 
 def _op_row(raw: dict) -> dict:
@@ -350,13 +404,15 @@ def _load_op_rows(keys: list[str]) -> dict[str, dict]:
 def _create_prepared(key: str, op_rows: dict[str, dict]) -> str:
 	if not key.startswith("VD01/"):
 		return "skipped"
-	if frappe.db.exists(DOCTYPE, {"trans_num": key}):
+	from healthcare.api.visit_diagnoses_op_import import _find_existing_entry
+
+	if _find_existing_entry(key):
 		return "exists"
 	row = op_rows.get(key)
 	if not row:
 		return "skipped"
 	fields, _stats = _op_build_fields(row)
-	if not fields.get("diagnosis"):
+	if not fields.get("patient"):
 		return "skipped"
 	fields["trans_num"] = key
 	_insert_entry(fields)
@@ -506,7 +562,7 @@ def _run(token: str, resume: int, dry_run: int, patient: str, files) -> dict[str
 		missing_offset += len(chunk)
 		work["missing_offset"] = missing_offset
 		progress["processed"] = len(duplicates) + missing_offset
-		progress["message"] = _("{0} of {1}").format(progress["processed"], progress.get("total"))
+		progress["message"] = "{0} of {1}".format(progress["processed"], progress.get("total"))
 		_set_work(work)
 		_set_progress(progress)
 		frappe.db.commit()
@@ -602,6 +658,12 @@ def run_medical_diagnosis_reconcile(
 	patient: str = "",
 	files=None,
 ) -> dict[str, Any]:
+	# RQ workers have no desk session. `_()` would load User from Redis and
+	# unpickle frappe.auth, which currently circular-imports frappe.apps.
+	frappe.local.lang = getattr(frappe.local, "lang", None) or "en"
+	job = getattr(frappe.local, "job", None)
+	if job is not None:
+		job.lang_resolved = True
 	files = normalize_files(files)
 	if cint(resume):
 		if not _owns_lock(token):

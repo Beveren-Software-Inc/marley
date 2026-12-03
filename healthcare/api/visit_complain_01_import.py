@@ -100,14 +100,22 @@ def _row_key(row: dict) -> str:
 
 def _existing_visit_complain_name(row: dict) -> str | None:
 	visit_num = row.get("visit_num")
-	sr_num = row.get("sr_num")
-	code_num = row.get("code_num")
-	if not visit_num or not code_num:
+	if not visit_num:
 		return None
-	filters: dict[str, Any] = {"visit_num": visit_num, "code_num": code_num}
-	if sr_num not in (None, ""):
-		filters["sr_num"] = sr_num
-	return frappe.db.get_value(DOCTYPE, filters, "name")
+	sr_num = row.get("sr_num") or ""
+	code_num = row.get("code_num") or ""
+	found = frappe.db.sql(
+		"""
+		select name from `tabVISIT_COMPLAIN_01`
+		where visit_num=%s
+		  and ifnull(sr_num, '')=%s
+		  and ifnull(code_num, '')=%s
+		order by creation asc
+		limit 1
+		""",
+		(visit_num, sr_num, code_num),
+	)
+	return found[0][0] if found else None
 
 
 def _parse_sheet_rows(ws) -> list[dict]:
@@ -129,13 +137,12 @@ def _parse_sheet_rows(ws) -> list[dict]:
 			row[key] = raw[idx]
 
 		visit_num = _oracle_data_value(row.get("visit_num"))
-		code_num = _oracle_data_value(row.get("code_num"))
-		if not visit_num or not code_num:
+		if not visit_num:
 			continue
 
 		row["visit_num"] = visit_num
 		row["sr_num"] = _oracle_data_value(row.get("sr_num"))
-		row["code_num"] = code_num
+		row["code_num"] = _oracle_data_value(row.get("code_num"))
 		row["cr_id"] = _oracle_data_value(row.get("cr_id"))
 		row["up_id"] = _oracle_data_value(row.get("up_id"))
 		parsed.append(row)
@@ -189,9 +196,14 @@ def _build_fields(row: dict) -> dict[str, Any]:
 	if up_date:
 		fields["up_date"] = up_date
 
-	branch = _resolve_cost_center(row.get("branch_num"))
-	if branch:
-		fields["branch"] = branch
+	branch_raw = _oracle_data_value(row.get("branch_num"))
+	if branch_raw:
+		found = frappe.db.sql(
+			"select name from `tabCost Center` where name=%s limit 1",
+			branch_raw,
+		)
+		if found:
+			fields["branch"] = found[0][0]
 
 	return {key: value for key, value in fields.items() if value not in (None, "")}
 
@@ -204,30 +216,73 @@ def _apply_legacy_import_flags(doc) -> None:
 	doc.flags.legacy_import = True
 
 
+def _next_vc_name() -> str:
+	row = frappe.db.sql(
+		"""
+		select max(cast(substring(name, 4) as unsigned))
+		from `tabVISIT_COMPLAIN_01`
+		where name regexp '^VC-[0-9]+$'
+		"""
+	)
+	return "VC-{0:04d}".format(int(row[0][0] or 0) + 1)
+
+
+def _sql_insert_complain(fields: dict) -> str:
+	name = _next_vc_name()
+	user = getattr(getattr(frappe.local, "session", None), "user", None) or "Administrator"
+	from frappe.utils import now
+
+	stamp = now()
+	payload = {
+		"name": name,
+		"creation": stamp,
+		"modified": stamp,
+		"modified_by": user,
+		"owner": user,
+		"docstatus": 0,
+		"idx": 0,
+		"visit_complain_01": 1,
+	}
+	for column in (
+		"visit_num",
+		"sr_num",
+		"code_num",
+		"code_more_detail",
+		"branch",
+		"date",
+		"time",
+		"cr_date",
+		"cr_id",
+		"up_id",
+		"up_date",
+	):
+		if fields.get(column) not in (None, ""):
+			payload[column] = fields[column]
+	columns = list(payload.keys())
+	placeholders = ", ".join(["%s"] * len(columns))
+	quoted = ", ".join(f"`{column}`" for column in columns)
+	frappe.db.sql(
+		f"insert into `tabVISIT_COMPLAIN_01` ({quoted}) values ({placeholders})",
+		tuple(payload[column] for column in columns),
+	)
+	return name
+
+
 def upsert_visit_complain_from_row(row: dict) -> dict:
 	key = _row_key(row)
-	if not row.get("visit_num") or not row.get("code_num"):
+	if not row.get("visit_num"):
 		return {"status": "skip_no_key", "row_key": key}
 
 	fields = _build_fields(row)
-	if not fields:
+	if not fields.get("visit_num"):
 		return {"status": "skip_error", "row_key": key}
 
 	existing_name = _existing_visit_complain_name(row)
 	if existing_name:
-		doc = frappe.get_doc(DOCTYPE, existing_name)
-		for field, value in fields.items():
-			doc.set(field, value)
-		action = "updated"
-		_apply_legacy_import_flags(doc)
-		doc.save(ignore_permissions=True)
-	else:
-		doc = frappe.get_doc({"doctype": DOCTYPE, **fields})
-		action = "created"
-		_apply_legacy_import_flags(doc)
-		doc.insert(ignore_permissions=True)
+		return {"status": "exists", "row_key": key, "name": existing_name}
 
-	return {"status": action, "row_key": key, "name": doc.name}
+	name = _sql_insert_complain(fields)
+	return {"status": "created", "row_key": key, "name": name}
 
 
 def _preview_counts(rows: list[dict]) -> dict:

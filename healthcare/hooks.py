@@ -607,6 +607,10 @@ doc_events["Lab Test"]["on_trash"] = (
 	"healthcare.healthcare.lab_request_guard.block_delete_after_sample_collection"
 )
 
+before_job = [
+	"healthcare.api.rq_worker.prepare_rq_job_language",
+]
+
 scheduler_events = {
 	"all": [
 		"healthcare.healthcare.doctype.patient_appointment.patient_appointment.send_appointment_reminder",

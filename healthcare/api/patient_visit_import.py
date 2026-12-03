@@ -228,7 +228,7 @@ def ensure_patient_for_legacy_import(file_no: str) -> dict:
 	file_no = _clean_oracle_num(file_no)
 	if not file_no:
 		return {"status": "skip", "file_no": ""}
-	if frappe.db.exists("Patient", file_no):
+	if frappe.db.sql("select name from `tabPatient` where name=%s limit 1", file_no):
 		return {"status": "existing", "file_no": file_no, "patient": file_no}
 
 	doc = frappe.new_doc("Patient")
