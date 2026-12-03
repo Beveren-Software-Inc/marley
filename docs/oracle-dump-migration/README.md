@@ -86,7 +86,14 @@ Numbers are the **3 Dec 2026** counts: `Dump` = rows the button reads from `CLIN
     - **40 rows have both** a visit and a medicine but still no line: their visit was skipped by the importer (`skip_no_patient` / no resolvable Patient Visit), so they are the genuine remainder to re-run.
   - *IP `IP_ADMISSION_MEDICINE` 88,497 → 89,300* — this side is **above** the dump: **88,507** lines sit on admission prescriptions (**+10**) and **793** more carry the same IP `TRANS_NUM` on **776** visit prescriptions, because a depot / long-acting row is written on the admission prescription **and** as a long-acting line on the visit (**661** flagged `is_long_acting_medicine`). **3,091** prescriptions in total carry an IP `reference_no`.
   - Excluded from 282,379 and not missing: **40** cancelled prescriptions (**38** admission + **2** visit) keep **82** lines from HIS rebuilds, and **3,144** lines belong to prescriptions created in ERPNext (no legacy flag, no `reference_no`).
-- **Service Request −53** — 125,087 dump rows → 124,586 matched keys; all **501** unmatched rows are duplicate skips (**500** identical content, **1** same `SERV_NUM`), genuine leftover **0**. **110,314** of 124,715 matched keys still need the title update.
+- **Service Request −53 is −501 + 448, not 53 lost service lines** — the dump's `VISIT_00_02` has **125,087** rows (**125,087** distinct `VISIT_NUM|SR_NUM`, **122,974** distinct `VISIT_NUM|SERV_NUM`); **124,586** of them find their SR (`legacy_visit_num` + `sr_num`, else `patient_visit` + `sr_num`) while **125,034** SRs exist, i.e. `125,087 − 501 + 448 = 125,034`.
+  - *Why 501 dump rows have no SR of their own* — **500** + **1**:
+    - **500 are the same Oracle billing line stored twice** — identical `SERV_NUM`, `SERV_AMT_BOOK`, `SERV_AMT_NET` **and `CR_DATE` to the second**, only `SR_NUM` differs, and a copy of that exact line is already on the visit: `97382` repeats `OP-0145` 180.00 at `2023-09-05 13:25:10` under `SR_NUM` 1–4 and ERPNext keeps 1, `66050` repeats `OP-0094` 40.00 six times (`SR_NUM` 3–8), and **81** of the 500 sit on `2023-05-13` alone. The service is on the visit — nothing is missing.
+    - **1 is a real gap** — visit **858280**, `SR_NUM` 1 = `OP-0001` (3 Oct 2026): its `SR_NUM` 2 (`OP-0168`, 5.00) was imported on 2 Dec but the `OP-0001` line was not, so the visit shows 1 of its 2 dump lines → a **Service Request** re-run creates it.
+  - *Why 448 SRs are extra* — **319** + **129**:
+    - **319 have a blank `sr_num`** (never came from the dump): **228** raised by hospital staff in the ERPNext UI (172 draft / 55 submitted / 1 cancelled, **195** of them with no `patient_visit`), **51** test rows owned by `mania@beverensoftware.com` on 14 Oct, **40** by `Administrator` 24 Nov – 2 Dec (all draft, no visit).
+    - **129 are Oracle lines the 5 November export does not contain** — `HSR-43439`…`HSR-43567`, all `OP-0093`, patient **861414**, on Visits **135644–135772** (7 Aug – 13 Dec 2026): **91** are dated on or before 5 Nov yet are absent from the export (the tail of that daily booking was dropped in HIS after the July dump), **38** are dated after the snapshot. They were imported on 2 Jul 08:48 from the July `VISIT_00_01`/`VISIT_00_02` exports, so they sit **above** the dump — they are not duplicates.
+  - *Before re-running for titles* — **93,514** of **124,715** SRs still show a blank patient name / `None - …` title, but `upsert_service_request_from_row()` has **no service-level dedupe** (**1,613** same-visit repeats were kept by earlier runs), so a plain re-run rebuilds the **500** identical duplicates plus the `858280` line → **125,535** SRs. Add a “same `template_dn` + amount + `CR_DATE` already on the visit → skip” guard first, or accept **+500** duplicates.
 - **Appointments −90 is −134 + 44, not 90 lost appointments** — the dump figure is the row count of `APPOINTMENTS_INFO_01.xlsx` (md5 `34a7ec8087da62a12234805ac3ebe63f`, the exact file the import read): **150,679** distinct `APP_NUM`s, **1…642,957**. `Patient Appointment` is named by `trans_no` (`autoname: field:trans_no`), so **150,545** rows match one-to-one on `APP_NUM`, **134** dump `APP_NUM`s have no appointment and **44** appointments exist only in ERPNext (**642,958…643,001**): `150,679 − 134 + 44 = 150,589`.
   - *Why 134 dump rows are missing* — **20** + **114**:
     - **20 — no `APP_DATE` in Oracle.** `upsert_patient_appointment_from_row()` deliberately returns `skip_no_date` when a row has no date (`healthcare/api/patient_appointment_info_import.py:334`), so nothing is written. **12** of them do name a real patient (their booking simply has a NULL `APP_DATE`); **8** carry no `PATIENT_NUM` and only a free-text label (`DAY OFF`, `CLINICAL MEETING`, `ONLY EMERGENCY CASE WILL BOOK`, `UNDER DR. HAJI`, `SOBHY TEST`, …).
@@ -177,18 +184,21 @@ If Oracle `VISIT_NUM` has no Patient Visit with that `case_no`, ERPNext may alre
 | Distinct dump keys (`VISIT_NUM` + `SR_NUM`) | **125,087** |
 | Distinct dump keys (`VISIT_NUM` + `SERV_NUM`) | **122,974** |
 | ERPNext Service Request total | **125,034** |
-| Dump keys matched in ERPNext (`patient_visit` + `sr_num`) | **124,586** |
+| Dump keys matched in ERPNext (`legacy_visit_num` + `sr_num`, else `patient_visit` + `sr_num`) | **124,586** |
 | Unmatched dump keys | **501** on **185** visits |
-| Same visit + same service skipped (not missing) | **501** of those 501 — **500** by identical content (visit + date + `SERV_NUM`), **1** by the same `SERV_NUM` already on the visit |
-| Genuine leftover | **0** |
-| ERPNext SRs with a blank patient name or a `None - …` title | **110,314** of **124,715** matched keys — re-run **Service Request** to update titles |
+| — identical repeat of a line already on the visit (same `SERV_NUM` + amount + `CR_DATE`) | **500** |
+| — genuine gap | **1** — visit `858280`, `SR_NUM` 1 `OP-0001` (3 Oct 2026) |
+| ERPNext SRs with a blank `sr_num` (not from the dump) | **319** — 228 hospital staff, 51 `mania@beverensoftware.com` tests, 40 `Administrator` |
+| ERPNext SRs on Oracle visits the 5 November export does not contain | **129** — `OP-0093`, patient `861414`, visits `135644–135772` (91 dropped in HIS, 38 dated after the snapshot) |
+| ERPNext SRs with a blank patient name or a `None - …` title | **93,514** of **124,715** matched keys — re-run **Service Request** to update titles |
+| SRs carrying `legacy_visit_num` | **31,651** of **124,715** (blank on the rest until the title-update pass re-links them) |
 | Dump visits remapped via patient+date (`old_trans_num`) | **506** visit numbers |
 
 **Rules:**
 
-- Match by Oracle `VISIT_NUM|SR_NUM` — ERPNext stores the Oracle visit on `legacy_visit_num` (present on about **15,000** SRs and growing while the title-update pass re-links the rest) and the Oracle serial on `sr_num`; for remapped visits `legacy_visit_num` is blank, so match through the remapped `patient_visit`.
+- Match by Oracle `VISIT_NUM|SR_NUM` — ERPNext stores the Oracle visit on `legacy_visit_num` (**31,651** SRs and growing while the title-update pass re-links the rest) and the Oracle serial on `sr_num`; for remapped visits `legacy_visit_num` is blank, so match through the remapped `patient_visit`.
 - If `VISIT_NUM` is only on a remapped Patient Visit, link that visit; **update** existing SR (title / patient name); **do not create a second SR**.
-- Same service already on the visit → **skip** (duplicate).
+- Same service already on the visit → **skip** (duplicate). The **500** rows skipped this way are byte-identical repeats (service + amount + `CR_DATE`); **1,613** legitimate same-visit repeats were imported, so the current code does **not** apply this rule — see the warning under *Reading the numbers*.
 - Title must be `{patient_name} - {template}` (not `None - OP-…`). Re-run Service Request to **update** bad titles.
 
 ### VISIT_00_03 → Lab Test Line
@@ -319,7 +329,7 @@ Every button below targets **one** ERPNext doctype. Lab Tests, Observations, Vit
 - [x] Patients `PATIENT_INFO_01` → Patient (**18,970** vs **18,731** dump; **+239** = direct ERPNext registrations, 861446 merged into 861448)
 - [x] IP Admission `IP_ADMISSION_01` → Inpatient Admission (ERPNext ≥ dump)
 - [x] OP Visit `VISIT_00_01` → Patient Visit (**145,966** vs **139,366** dump; **+6,600** = **4,457** `Daily Auto Visit` queue rows + **2,293** staff visits — **0** double imports, `case_no` unique)
-- [x] `VISIT_00_02` Service Request (**124,586** of **125,087** dump keys matched; the other **501** are duplicate skips — **500** by identical content, **1** by the same `SERV_NUM` on the visit; genuine leftover **0**; remapped visits via `old_trans_num` / `legacy_visit_num`; title update on re-run)
+- [x] `VISIT_00_02` Service Request (**124,586** of **125,087** dump keys matched; **501** left — **500** byte-identical repeats of a line already on the visit, **1** genuine gap (`858280` `SR_NUM` 1 `OP-0001`); **+448** ERPNext-only SRs = **319** blank `sr_num` + **129** on visits the 5 Nov export no longer has; remapped visits via `old_trans_num` / `legacy_visit_num`; title update on re-run — add a duplicate-service guard first)
 - [x] `VISIT_00_03` Lab lines (**34,545** of **34,621** dump `visit|group|sub` keys; **76** left — 14 blank group/sub, 62 single missing rows)
 - [x] `VISIT_00_05` Session Schedule (**4,367**/4,367)
 - [x] `VISIT_DIAGNOSES_01` Medical Diagnosis Entry (**8,294**/8,294 dump keys)
@@ -330,9 +340,9 @@ Every button below targets **one** ERPNext doctype. Lab Tests, Observations, Vit
 
 ### Still watch / re-run if needed
 
-- [ ] Service Request titles: **110,314** of **124,715** matched keys still have a blank patient name or a `None - …` title → run **Service Request** once to **update** (not create)
+- [ ] Service Request titles: **93,514** of **124,715** matched keys still have a blank patient name or a `None - …` title → run **Service Request** once to **update** (not create). **Careful:** the importer has no service-level dedupe, so the run also re-creates the **500** byte-identical repeats (→ **125,535**) — add the “same `template_dn` + amount + `CR_DATE` already on the visit → skip” guard (and pick up the **1** real gap, visit `858280` `OP-0001`) before running
 - [ ] Prescription line remainders (**OP 3** rows on 3 visits, all `MEDICINE_CD = 0`; **37** OP rows blank `VISIT_CD`; HIS **1,249** rows = 1,206 blank `MEDICINE_CD` + 3 blank `VISIT_CD` + 40 not on a line; IP **0**) → **Reconcile Prescriptions**
-- [ ] Lab **62** single missing `V03/{visit}/1` rows → re-run **Lab Test (Visit)** (Service Request has **0** genuine leftovers)
+- [ ] Lab **62** single missing `V03/{visit}/1` rows → re-run **Lab Test (Visit)** (Service Request's only genuine leftover is **1** row, visit `858280` `OP-0001`)
 - [ ] Appointments: **134** dump `APP_NUM`s absent → **Analyze Appointment Import (APPOINTMENTS_INFO_01)** then *Create the 134 appointment(s)* — it recreates all of them (the 20 dateless rows fall back to `CR_DATE` → `UP_DATE` → today)
 - [x] These buttons were counted **one doctype at a time** (no combined “other tables” line) on 3 Dec 2026 — dump → ERPNext:
 
@@ -356,7 +366,7 @@ Every button below targets **one** ERPNext doctype. Lab Tests, Observations, Vit
   - [x] **Insurance Claims** `INSURANCE_00_01` **843** headers + `INSURANCE_00_02` **2,127** lines → **845** (+2)
   - [x] **Legacy Sales / Pharmacy Dispensed** `INV_00_01` IP/OP **117,158** + `INV_00_02` **860,563** lines → **118,121** (+963)
 
-  These are **count comparisons** (dump vs documents in the target doctype); the five buttons with a negative gap are explained in *Reading the numbers* above and are the only ones that still need work: Clinical Notes (**33,591 blank notes** + 373 history repeats = −33,964), Reconcile Prescriptions (OP 3 / HIS 1,249), Service Request (title update), Appointments (134 `APP_NUM`s: 20 dateless + 114 never processed) and Lab Test (Visit) (62 single rows).
+  These are **count comparisons** (dump vs documents in the target doctype); the five buttons with a negative gap are explained in *Reading the numbers* above and are the only ones that still need work: Clinical Notes (**33,591 blank notes** + 373 history repeats = −33,964), Reconcile Prescriptions (OP 3 / HIS 1,249), Service Request (title update on **93,514** SRs + **1** real gap, visit `858280` `OP-0001`), Appointments (134 `APP_NUM`s: 20 dateless + 114 never processed) and Lab Test (Visit) (62 single rows).
 
 ---
 
