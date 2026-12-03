@@ -1,7 +1,7 @@
 # Oracle dump → ERPNext migration report (serene)
 
-**Source:** Docker Oracle dump `oracle-free` / schema `CLINIC2` (not a new live export).  
-**Target:** ERPNext site **serene**, compared **3 Dec 2026**.
+**Source:** Docker Oracle dump `oracle-free` / schema `CLINIC2` — **dump taken on 5 November 2026** (a point-in-time snapshot, not a new live export; nothing entered in Oracle after 5 November is in it).  
+**Target:** ERPNext site **serene**, counted **3 Dec 2026** (so a positive `Gap` is normal: work created after the 5 November dump).
 
 ERPNext **should have more rows than the dump** (work created after the dump). Coverage means every dump key that can become an ERPNext document is present. Extra ERPNext rows are expected and are not a dump gap.
 
