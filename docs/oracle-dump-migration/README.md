@@ -87,7 +87,10 @@ Numbers are the **3 Dec 2026** counts: `Dump` = rows the button reads from `CLIN
   - *IP `IP_ADMISSION_MEDICINE` 88,497 → 89,300* — this side is **above** the dump: **88,507** lines sit on admission prescriptions (**+10**) and **793** more carry the same IP `TRANS_NUM` on **776** visit prescriptions, because a depot / long-acting row is written on the admission prescription **and** as a long-acting line on the visit (**661** flagged `is_long_acting_medicine`). **3,091** prescriptions in total carry an IP `reference_no`.
   - Excluded from 282,379 and not missing: **40** cancelled prescriptions (**38** admission + **2** visit) keep **82** lines from HIS rebuilds, and **3,144** lines belong to prescriptions created in ERPNext (no legacy flag, no `reference_no`).
 - **Service Request −53** — 125,087 dump rows → 124,586 matched keys; all **501** unmatched rows are duplicate skips (**500** identical content, **1** same `SERV_NUM`), genuine leftover **0**. **110,314** of 124,715 matched keys still need the title update.
-- **Appointments −90** — 150,679 Oracle rows → 150,589 appointments; **134** `APP_NUM`s are not on `trans_no` yet, the rest match on patient + doctor + date (+ time).
+- **Appointments −90** — 150,679 Oracle rows → 150,589 appointments, i.e. **−134 + 44**: the 134 dump `APP_NUM`s (**1…642,957**) with no appointment, and 44 appointments that exist only in ERPNext (**642,958…643,001**). `Patient Appointment` is named by `trans_no`, so the other **150,545** rows match one-to-one on `APP_NUM`.
+  - **20** dump rows have **no `APP_DATE`** in Oracle — the importer skips them by rule (`skip_no_date`); they are placeholders such as `DAY OFF` and `CLINICAL MEETING`.
+  - **114** dated rows were **never processed** (no import error is logged for them; the *Analyze Appointment Import* dialog reports them as `not_processed`): **42** carry no `PATIENT_NUM` (staff blocks / placeholders — `DAY OFF`, `CLINICAL MEETING`, `UNDER DR. HAJI`, `SOBHY TEST`) and **72** are a second booking for a patient who already has an appointment that day — **22** of those repeat an existing appointment's patient + date + `APP_TIME` under an adjacent `APP_NUM` (e.g. `639149` vs `639147`). A live probe of one row from each group inserted cleanly, so they are **re-runnable, not rejected**.
+  - **+44** appointments exist in ERPNext only: `trans_no` **642,958–643,001**, the next numbers after the dump's last `APP_NUM` (642,957), created **27 Nov – 2 Dec 2026** with blank `old_time` and `doc_code` — the two fields only the Oracle import fills — i.e. booked in ERPNext after the dump.
 - **Lab Test (Visit) −76** — 34,621 `visit|group|sub` keys → 34,545; 14 keys have a blank group/sub number and **62** are single missing `V03/{visit}/1` rows.
 
 Everything else is **≥ dump**, for example Vital Signs 98,257 → 100,692, IP Mental State 75,041 → 77,997, Medicine Given 143,496 → 145,175, **Discharge 2,373 → 2,395**, Legacy Sales 117,158 → 118,121, Insurance Claims 843 → 845. CPR and Signatures and Patient Documents have **no Oracle row count** (they read a folder + `manifest_final.csv`), so their numbers are ERPNext-side only: 4,710 patients with a CPR photo, 4 + 1,070 signature rows, 4,781 Legacy Visit Documents.
@@ -149,7 +152,7 @@ One run covers **OP + HIS + IP**.
 | `PATIENT_INFO_01` → Patient | **18,731** | **18,970** | **0** — the only Oracle number without its own Patient is **861446**, merged into **861448** (same name, CPR `1067620250`); 861446 has no visits, admissions, SRs, PMOs or reports | Live patients after dump |
 | `IP_ADMISSION_01` → Inpatient Admission | **2,405** | **2,412** | **0** | Extra live admissions |
 | `VISIT_00_01` → Patient Visit | **139,366** | **145,966** | **0** — 138,574 by `case_no`/`name`, **520** via `old_trans_num`, **272** as same patient + same date under another case number | Extra live visits; **1,639** Patient Visits carry `old_trans_num` (**1,074** differ from `name`) |
-| `APPOINTMENTS_INFO_01` → Patient Appointment | **150,679** | **150,589** | **134** Oracle `APP_NUM`s not on `trans_no` | **44** live appointments have no Oracle `APP_NUM`; re-run Appointment button if needed |
+| `APPOINTMENTS_INFO_01` → Patient Appointment | **150,679** | **150,589** | **134** dump `APP_NUM`s absent — **20** no `APP_DATE` (skipped by rule) + **114** never processed (**42** no `PATIENT_NUM`, **72** extra same-day bookings, **22** of them exact repeats) | **44** appointments booked in ERPNext after the dump (`642,958–643,001`, 27 Nov – 2 Dec 2026) |
 | `USR_00_01` → Oracle User | **329** | **329** | **0** | |
 | Clinical notes (OP + history + IP) | large | **305,320** Clinical Note | see Clinical Note button; **33,591 blank notes** in the dump (no text to store) + 373 history repeats | History dump **93,563** (`VISIT_00_01_HISTORY`) |
 
@@ -284,7 +287,7 @@ Every button below targets **one** ERPNext doctype. Lab Tests, Observations, Vit
 | Visit History | `VISIT_00_01_HISTORY` (staging doctype) | 93,563 → 93,563 | `VISIT_00_01_HISTORY` by visit number + CR date |
 | Patient History | Patient History | 2,382 → 2,392 | `IP_ADMISSION_02`; created only for admissions that still have no equivalent history |
 | Discharge | Discharge | 2,373 → 2,395 | discharged rows of `IP_ADMISSION_01`; existing discharges are never overwritten |
-| Appointments | Patient Appointment | 150,679 → 150,589 | `APPOINTMENTS_INFO_01` on patient + doctor + date (+ time when both sides have one); `APP_NUM` is not the match |
+| Appointments | Patient Appointment | 150,679 → 150,589 | `APPOINTMENTS_INFO_01` by `APP_NUM` = `trans_no` (the doctype is named by it); 150,545 one-to-one, 134 absent, 44 booked in ERPNext |
 | ECT Details | ECT Details | 3,115 → 3,117 | `ECT_00_01` + `ECT_00_02`; same date / same measure on the admission is skipped |
 | Session Schedule | Session Schedule | 4,367 → 4,833 | `VISIT_00_05`; same date + same content on the visit is skipped |
 | Insurance Register | Insurance Patient Register | 575 → 577 | `INSURANCE_00_01` header patients marked insured (TRICARE) and given a register when they have none |
@@ -324,7 +327,7 @@ Every button below targets **one** ERPNext doctype. Lab Tests, Observations, Vit
 - [ ] Service Request titles: **110,314** of **124,715** matched keys still have a blank patient name or a `None - …` title → run **Service Request** once to **update** (not create)
 - [ ] Prescription line remainders (**OP 3** rows on 3 visits, all `MEDICINE_CD = 0`; **37** OP rows blank `VISIT_CD`; HIS **1,249** rows = 1,206 blank `MEDICINE_CD` + 3 blank `VISIT_CD` + 40 not on a line; IP **0**) → **Reconcile Prescriptions**
 - [ ] Lab **62** single missing `V03/{visit}/1` rows → re-run **Lab Test (Visit)** (Service Request has **0** genuine leftovers)
-- [ ] Appointments: **134** Oracle `APP_NUM`s not yet on `trans_no` → run **Appointments** button
+- [ ] Appointments: **134** dump `APP_NUM`s absent → **Analyze Appointment Import (APPOINTMENTS_INFO_01)** then *Create the 134 appointment(s)* — it recreates all of them (the 20 dateless rows fall back to `CR_DATE` → `UP_DATE` → today)
 - [x] These buttons were counted **one doctype at a time** (no combined “other tables” line) on 3 Dec 2026 — dump → ERPNext:
 
   - [x] **Lab Tests** `LAB_00_03` **13,485** headers + `LAB_00_04` **137,537** result lines → **15,790** `is_legacy_import` Lab Tests (**16,204** total) — separate from **Lab Test (Visit)** (`VISIT_00_03`)
@@ -347,7 +350,7 @@ Every button below targets **one** ERPNext doctype. Lab Tests, Observations, Vit
   - [x] **Insurance Claims** `INSURANCE_00_01` **843** headers + `INSURANCE_00_02` **2,127** lines → **845** (+2)
   - [x] **Legacy Sales / Pharmacy Dispensed** `INV_00_01` IP/OP **117,158** + `INV_00_02` **860,563** lines → **118,121** (+963)
 
-  These are **count comparisons** (dump vs documents in the target doctype); the five buttons with a negative gap are explained in *Reading the numbers* above and are the only ones that still need work: Clinical Notes (**33,591 blank notes** + 373 history repeats = −33,964), Reconcile Prescriptions (OP 3 / HIS 1,249), Service Request (title update), Appointments (134 `APP_NUM`s) and Lab Test (Visit) (62 single rows).
+  These are **count comparisons** (dump vs documents in the target doctype); the five buttons with a negative gap are explained in *Reading the numbers* above and are the only ones that still need work: Clinical Notes (**33,591 blank notes** + 373 history repeats = −33,964), Reconcile Prescriptions (OP 3 / HIS 1,249), Service Request (title update), Appointments (134 `APP_NUM`s: 20 dateless + 114 never processed) and Lab Test (Visit) (62 single rows).
 
 ---
 
