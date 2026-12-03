@@ -20,7 +20,7 @@ Each button:
 
 **One row per button**, in the order the group shows them (**40** buttons). Each button has its own Oracle table(s), its own ERPNext doctype and its own numbers — no button is a catch-all, so nothing is hidden in an "other tables" line.
 
-Numbers are the **3 Dec 2026** counts: `Dump` = rows the button reads from `CLINIC2`, `ERPNext` = documents in the target doctype now, `Gap` = ERPNext − dump (positive is normal: work created after the dump; negative is the only place worth checking).
+Numbers are the **3 Dec 2026** counts: `Dump` = rows the button reads from `CLINIC2` in the **5 November 2026** snapshot, `ERPNext` = documents in the target doctype on 3 Dec 2026, `Gap` = ERPNext − dump (positive is normal: work created after the dump; negative is the only place worth checking).
 
 | Button | Oracle table(s) / source | ERPNext doctype | Dump | ERPNext | Gap |
 |---|---|---|---:|---:|---:|
@@ -65,7 +65,11 @@ Numbers are the **3 Dec 2026** counts: `Dump` = rows the button reads from `CLIN
 | Insurance Claims | `INSURANCE_00_01` 843 headers, `INSURANCE_00_02` 2,127 lines | Insurance Claim | 843 | 845 | +2 |
 | User | `USR_00_01` | Oracle User | 329 | 329 | 0 |
 
-**Reading the numbers (3 Dec 2026).** Every button's ERPNext count is **at or above** its dump count except five, and each of those five is explained — no button is silently short:
+**Reading the numbers (3 Dec 2026).** Two questions come up: why a button is **above** the dump, and why five are **below** it. Both are answered here — no button is silently short:
+
+- **Patients +239 is not a miss.** The button matches on `file_no` = Oracle `PATIENT_NUM`, and the reconciliation of the dump shows **0** Oracle patients without a Patient — the only exception is **861446**, merged into **861448** on purpose (same name, same CPR `1067620250`; 861446 has no visit, admission, SR, PMO or report). The **239** extra are people registered **directly in ERPNext**, so they cannot be in a 5 November dump: **284** Patients were created by hospital users between 2 Jul and 2 Dec 2026 (**79** of them after 5 Nov, with file numbers 862,480 → 862,491, 920,408,92x and 999,90x) and 1 is the `Default Cash Patient` placeholder. The import matched the rest of those 285 records by `file_no` and skipped them, which is why the net gap is **+239** and not +285.
+
+- **OP Visit +6,600 is not a double import.** `case_no` (Oracle `VISIT_NUM`) is **unique on all 145,966** Patient Visits, so **0** dump visits were imported twice, and there are **0** cancelled visits. **139,216** visits are owned by the dump import (one per Oracle `VISIT_00_01` row, plus **150** dump visits that were matched to a record the hospital had already created); the other **6,750** were created in ERPNext by hospital users and `Administrator` — **4,457** are `Daily Auto Visit` queue records made by the *Daily Patient Visit* button and **2,293** are real staff visits (Followup 936, Pharmacy 573, Psychology 330, New Visit 186, Lab 81, ECT 70 …). **2,685** of those app visits fall on the same patient + date as an imported visit and **2,495** of them are the auto shells — of those, **2,492** are still `Open`, **0** are invoiced and only **69** carry a Service Request, i.e. empty queue rows, not a second consultation. The other **4,065** app visits have no dump visit at all, and **1,102** visits are dated after 5 Nov. Same patient + same date is normal in this dump anyway: its **139,216** imported rows collapse to **133,578** distinct patient + date + doctor + time slots (**5,638** same-slot repeats) because HIS stores no time of day, and adding all **6,750** app visits only takes the site to **137,944** slots — **4,366** genuinely new patient/day/doctor slots.
 
 - **Clinical Notes −33,964** — `VISIT_00_01_HISTORY` rows that only repeat the current visit diagnosis are skipped by default (dialog option *Skip history rows that only repeat the current diagnosis*), so ERPNext is smaller on purpose: 339,284 dump rows → 305,320 notes.
 - **Reconcile Prescriptions −472** — OP 164,807 → 164,781 (3 rows on 3 visits with `MEDICINE_CD = 0`, plus **37** rows with a blank `VISIT_CD`), HIS 29,547 → 28,298 (**1,249** = 1,206 blank `MEDICINE_CD` + 3 blank `VISIT_CD` + 40 not on a line), IP 88,497 → 89,300 lines carrying `reference_no` (+803 lines over 3,091 PMOs).
@@ -290,9 +294,9 @@ Every button below targets **one** ERPNext doctype. Lab Tests, Observations, Vit
 
 ### Visits & services
 
-- [x] Patients `PATIENT_INFO_01` → Patient (ERPNext ≥ dump)
+- [x] Patients `PATIENT_INFO_01` → Patient (**18,970** vs **18,731** dump; **+239** = direct ERPNext registrations, 861446 merged into 861448)
 - [x] IP Admission `IP_ADMISSION_01` → Inpatient Admission (ERPNext ≥ dump)
-- [x] OP Visit `VISIT_00_01` → Patient Visit (ERPNext ≥ dump)
+- [x] OP Visit `VISIT_00_01` → Patient Visit (**145,966** vs **139,366** dump; **+6,600** = **4,457** `Daily Auto Visit` queue rows + **2,293** staff visits — **0** double imports, `case_no` unique)
 - [x] `VISIT_00_02` Service Request (**124,586** of **125,087** dump keys matched; the other **501** are duplicate skips — **500** by identical content, **1** by the same `SERV_NUM` on the visit; genuine leftover **0**; remapped visits via `old_trans_num` / `legacy_visit_num`; title update on re-run)
 - [x] `VISIT_00_03` Lab lines (**34,545** of **34,621** dump `visit|group|sub` keys; **76** left — 14 blank group/sub, 62 single missing rows)
 - [x] `VISIT_00_05` Session Schedule (**4,367**/4,367)
