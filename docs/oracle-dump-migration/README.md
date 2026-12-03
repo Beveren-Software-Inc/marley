@@ -11,32 +11,69 @@ ERPNext **should have more rows than the dump** (work created after the dump). C
 
 Open **Healthcare Settings** → group **Oracle → ERPNext**.
 
-Each green button:
+Each button:
 
 1. Opens a dialog (patient filter optional, Excel upload optional).
 2. Reads **live Oracle** (`CLINIC2`) or an uploaded Excel of the same table(s).
 3. Runs a **background RQ job** (`long` queue) with progress polling.
 4. **Creates only what is missing** (or updates titles / links where the button says so). Existing good rows are not deleted.
 
-| Button | Oracle table(s) | ERPNext doctype |
-|---|---|---|
-| Patients | `PATIENT_INFO_01` | Patient |
-| IP Admission | `IP_ADMISSION_01` | Inpatient Admission |
-| OP Visit | `VISIT_00_01` | Patient Visit |
-| Daily Patient Visit | daily setup / auto visit tables | Daily Patient Visit Setup / Patient Visit |
-| **Reconcile Prescriptions** | `PATIENT_VISIT_PRESCRIPTION`, `PATIENT_VISIT_PRESCRIPTION_HIS`, `IP_ADMISSION_MEDICINE` | Patient Medication Order |
-| Reconcile Long Acting Medicine | `VISIT_00_04` | Long Acting Medicine + Give Out |
-| Clinical Notes | `VISIT_00_01`, `VISIT_00_01_HISTORY`, `IP_ADMISSION_DIAGNOSES` | Clinical Note |
-| Medical Diagnosis Entry | `VISIT_DIAGNOSES_01` | Medical Diagnosis Entry |
-| Session Schedule | `VISIT_00_05` | Session Schedule |
-| Service Request | `VISIT_00_02` | Service Request |
-| Lab Test (Visit) | `VISIT_00_03` | Lab Test + Lab Test Line |
-| Visit Complain | `VISIT_COMPLAIN_01` | VISIT_COMPLAIN_01 |
-| Visit Positive Finding | `VISIT_POSITIVE_FINDING_01` | Visit Positive Finding |
-| Patient Medical Report | `PATIENT_MEDICAL_REPORT_01` | Patient Medical Report |
-| IP Medical Report | `MEDICAL_REPORT` | IP Medical Report |
-| Lab Tests / Observations / Vitals / … | matching CLINIC2 tables | matching doctypes |
-| User | `USR_00_01` | Oracle User |
+**One row per button**, in the order the group shows them (**40** buttons). Each button has its own Oracle table(s), its own ERPNext doctype and its own numbers — no button is a catch-all, so nothing is hidden in an "other tables" line.
+
+Numbers are the **3 Dec 2026** counts: `Dump` = rows the button reads from `CLINIC2`, `ERPNext` = documents in the target doctype now, `Gap` = ERPNext − dump (positive is normal: work created after the dump; negative is the only place worth checking).
+
+| Button | Oracle table(s) / source | ERPNext doctype | Dump | ERPNext | Gap |
+|---|---|---|---:|---:|---:|
+| Patients | `PATIENT_INFO_01` | Patient | 18,731 | 18,970 | +239 |
+| Insurance Register | `INSURANCE_00_01` (distinct patients) | Insurance Patient Register (+ Patient marked insured / TRICARE) | 575 | 577 | +2 |
+| IP Admission | `IP_ADMISSION_01` | Inpatient Admission | 2,405 | 2,412 | +7 |
+| OP Visit | `VISIT_00_01` | Patient Visit | 139,366 | 145,966 | +6,600 |
+| Daily Patient Visit Setup | `DAILY_PATIENTS_01` (191), `DAILY_PATIENTS_02` (605) | Daily Patient Visit Setup / Patient Visit (daily auto visit) | 191 | 200 | +9 |
+| Cleanup IP Admission | `IP_ADMISSION_01` (Excel) | Inpatient Admission — restores branch / admission date / admission time only, `admitted_datetime` untouched, creates no documents | — | — | — |
+| **Reconcile Prescriptions** | `PATIENT_VISIT_PRESCRIPTION` 164,807 + `PATIENT_VISIT_PRESCRIPTION_HIS` 29,547 + `IP_ADMISSION_MEDICINE` 88,497 | Patient Medication Order (OP / HIS / IP lines) | 282,851 | 282,379 | −472 |
+| Reconcile Long Acting Medicine | `VISIT_00_04` | Long Acting Medicine + Give Out | 3,935 | 3,957 | +22 |
+| Clinical Notes | `VISIT_00_01` 139,366 + `VISIT_00_01_HISTORY` 93,563 + `IP_ADMISSION_DIAGNOSES` 106,355 | Clinical Note | 339,284 | 305,320 | −33,964 |
+| Visit History | `VISIT_00_01_HISTORY` | `VISIT_00_01_HISTORY` (staging doctype, keyed by visit number + CR date) | 93,563 | 93,563 | 0 |
+| Nursing Notes | `IP_NURSING` | Main Nursing Note | 430,276 | 433,702 | +3,426 |
+| Warning Messages | `PATIENT_WARNING_MESSAGES` | Warning Message | 573 | 1,974 | +1,401 |
+| Allergies | `PATIENT_INFO_01` (`ALLERGIES_HISTORY`) 1,260 patients, `VISIT_00_01` (`VISIT_ALLERGIES_HISTORY`) 1 visit | Warning Message with `is_allergy = 1` (+ blank `Patient.allergies`) | 1,260 | 1,369 | +109 |
+| Lab Tests | `LAB_00_03` headers 13,485, `LAB_00_04` result lines 137,537 | Lab Test (+ Lab Test Line), `is_legacy_import = 1` | 13,485 | 15,790 | +2,305 |
+| Observations | `IP_OBSERVATION_LEVEL` | Observation | 1,165 | 1,165 | 0 |
+| Vital Signs | `IP_PATIENT_VITALS` | Vital Signs | 98,257 | 100,692 | +2,435 |
+| Physical Examination | `IP_ADMISSION_PHY_EXAM` | Physical Examination | 2,118 | 2,125 | +7 |
+| IP Grooming Chart | `IP_GROOMING_CHART` | IP Grooming Chart | 36,796 | 37,271 | +475 |
+| IP Mental State | `IP_MENTAL_STATE` | Mental State | 75,041 | 77,997 | +2,956 |
+| IP Admission Transfer | `IP_ADMISSION_TRANSFER` | Transfer Admission Event | 120 | 121 | +1 |
+| Medical Diagnosis Entry | `VISIT_DIAGNOSES_01` | Medical Diagnosis Entry | 8,294 | 8,402 | +108 |
+| Morse Fall Scale | `MORSE_FALL_SCALE_01` | Morse Fall Scale | 681 | 684 | +3 |
+| Patient Assessment | `IP_PATIENT_ASSESSMENT` (1,245 admissions, 1,256 rows) | Patient Assessment (one per admission, latest `TRANS_NUM`) | 1,245 | 1,276 | +31 |
+| Medicine Given | `IP_ADMISSION_MEDICINE_SHEET` 142,775 + `IP_ADMISSION_MEDICINE_SHEET_23` 721 given rows | Medicine Given (`GIVEN_YN = Y` rows only) | 143,496 | 145,175 | +1,679 |
+| Legacy Sales / Pharmacy Dispensed | `INV_00_01` IP/OP headers 117,158, `INV_00_02` lines 860,563 | Legacy Sales Transactions (+ item lines) | 117,158 | 118,121 | +963 |
+| Appointments | `APPOINTMENTS_INFO_01` | Patient Appointment | 150,679 | 150,589 | −90 |
+| CPR and Signatures | patient image folder (`SIGN`, `CPR FRONT`, `CPR BACK`) | Patient `cprigama_front_photo` / `cprigama_back_photo` 4,710 patients, signature rows 1,074 (4 Patient + 1,070 Inpatient Admission) | — | 4,710 photos | — |
+| Patient Documents | PDF folder + `manifest_final.csv` | Legacy Visit Document | — | 4,781 | — |
+| ECT Details | `ECT_00_01` 3,115 headers, `ECT_00_02` 91 attribute lines | ECT Details | 3,115 | 3,117 | +2 |
+| Session Schedule | `VISIT_00_05` | Session Schedule | 4,367 | 4,833 | +466 |
+| Service Request | `VISIT_00_02` | Service Request | 125,087 | 125,034 | −53 |
+| Lab Test (Visit) | `VISIT_00_03` 34,743 rows / 34,621 keys | Lab Test + Lab Test Line (keyed by `trans_num`) | 34,621 | 34,545 | −76 |
+| Visit Complain | `VISIT_COMPLAIN_01` | VISIT_COMPLAIN_01 | 106 | 106 | 0 |
+| Visit Positive Finding | `VISIT_POSITIVE_FINDING_01` | Visit Positive Finding | 117 | 117 | 0 |
+| Patient Medical Report | `PATIENT_MEDICAL_REPORT_01` | Patient Medical Report | 888 | 888 | 0 |
+| IP Medical Report | `MEDICAL_REPORT` | IP Medical Report | 330 | 334 | +4 |
+| Patient History | `IP_ADMISSION_02` (2,382 admissions, 44,861 rows) | Patient History | 2,382 | 2,392 | +10 |
+| Discharge | `IP_ADMISSION_01` discharged rows (`ADMISION_STATUS` 2) | Discharge | 2,373 | 2,395 | +22 |
+| Insurance Claims | `INSURANCE_00_01` 843 headers, `INSURANCE_00_02` 2,127 lines | Insurance Claim | 843 | 845 | +2 |
+| User | `USR_00_01` | Oracle User | 329 | 329 | 0 |
+
+**Reading the numbers (3 Dec 2026).** Every button's ERPNext count is **at or above** its dump count except five, and each of those five is explained — no button is silently short:
+
+- **Clinical Notes −33,964** — `VISIT_00_01_HISTORY` rows that only repeat the current visit diagnosis are skipped by default (dialog option *Skip history rows that only repeat the current diagnosis*), so ERPNext is smaller on purpose: 339,284 dump rows → 305,320 notes.
+- **Reconcile Prescriptions −472** — OP 164,807 → 164,781 (3 rows on 3 visits with `MEDICINE_CD = 0`, plus **37** rows with a blank `VISIT_CD`), HIS 29,547 → 28,298 (**1,249** = 1,206 blank `MEDICINE_CD` + 3 blank `VISIT_CD` + 40 not on a line), IP 88,497 → 89,300 lines carrying `reference_no` (+803 lines over 3,091 PMOs).
+- **Service Request −53** — 125,087 dump rows → 124,586 matched keys; all **501** unmatched rows are duplicate skips (**500** identical content, **1** same `SERV_NUM`), genuine leftover **0**. **110,314** of 124,715 matched keys still need the title update.
+- **Appointments −90** — 150,679 Oracle rows → 150,589 appointments; **134** `APP_NUM`s are not on `trans_no` yet, the rest match on patient + doctor + date (+ time).
+- **Lab Test (Visit) −76** — 34,621 `visit|group|sub` keys → 34,545; 14 keys have a blank group/sub number and **62** are single missing `V03/{visit}/1` rows.
+
+Everything else is **≥ dump**, for example Vital Signs 98,257 → 100,692, IP Mental State 75,041 → 77,997, Medicine Given 143,496 → 145,175, **Discharge 2,373 → 2,395**, Legacy Sales 117,158 → 118,121, Insurance Claims 843 → 845. CPR and Signatures and Patient Documents have **no Oracle row count** (they read a folder + `manifest_final.csv`), so their numbers are ERPNext-side only: 4,710 patients with a CPR photo, 4 + 1,070 signature rows, 4,781 Legacy Visit Documents.
 
 **Dialog rules (common):**
 
@@ -57,7 +94,7 @@ One run covers **OP + HIS + IP**.
 |---|---|---|
 | OP | `PATIENT_VISIT_PRESCRIPTION` | PMO with `patient_visit_prescription = 1`, keyed by visit (`visit_cd`) |
 | HIS | `PATIENT_VISIT_PRESCRIPTION_HIS` | PMO with `patient_visit_prescription_his = 1` |
-| IP | `IP_ADMISSION_MEDICINE` | PMO linked to inpatient admission (`written_inpatient_admission` / `reference_no` = legacy `TRANS_NUM`) |
+| IP | `IP_ADMISSION_MEDICINE` | PMO linked to inpatient admission (`written_inpatient_admission` on the header); child line `reference_no` = legacy `TRANS_NUM` |
 
 ### Rules
 
@@ -75,16 +112,16 @@ One run covers **OP + HIS + IP**.
 
 | | Oracle dump | ERPNext |
 |---|---:|---:|
-| OP lines (`PATIENT_VISIT_PRESCRIPTION`) | **164,807** | **164,781** lines on OP PMOs |
+| OP lines (`PATIENT_VISIT_PRESCRIPTION`) | **164,807** (8 blank `MEDICINE_CD`, **37** blank `VISIT_CD`) | **164,781** lines on OP PMOs |
 | OP visits with a prescription | **79,305** | **79,307** OP PMOs (`visit_cd`) |
-| HIS lines | **29,547** | **28,298** lines on HIS PMOs |
+| HIS lines (`PATIENT_VISIT_PRESCRIPTION_HIS`) | **29,547** (1,206 blank `MEDICINE_CD`, **3** blank `VISIT_CD`) | **28,298** lines on HIS PMOs |
 | HIS visits | **5,871** | **5,871** HIS PMOs |
-| HIS lines that also exist on OP (`PRESCRIP_ID`) | **27,255** | flagged `is_deduplicate` on child (**889** currently ticked; re-run can refresh flags) |
-| IP medicine lines | **88,497** | **86,975** lines on IP-linked PMOs |
-| IP admissions with medicine | **2,302** | **2,267** IP-linked PMOs |
-| Patient Medication Order total | — | **89,992** |
+| HIS lines that also exist on OP (`PRESCRIP_ID`) | **27,255** lines / **10,344** `PRESCRIP_ID`s | **889** HIS child lines flagged `is_deduplicate = 1` (re-run to refresh flags) |
+| IP medicine lines (`IP_ADMISSION_MEDICINE`) | **88,497** (88,457 with `MEDICINE_NUM`, **40** blank) | **88,497** dump `TRANS_NUM`s present as line `reference_no` — **0 missing** |
+| IP admissions with medicine | **2,302** | all **2,302** admissions present; **2,266** PMOs carry `written_inpatient_admission` (**86,948** lines), **3,091** PMOs hold IP lines by `reference_no` (**89,300** lines) |
+| Patient Medication Order total | — | **89,992** (**89,952** not cancelled) |
 
-**Gaps (small):** a few OP/HIS/IP lines may lack patient/visit/admission resolution or medicine template. Re-run **Reconcile Prescriptions** (optionally per patient) to close them. Do not delete HIS duplicates to “fix” counts — hide them with **Hide Deduplicate Prescription**.
+**Remainders:** OP has **3** dump rows on **3** visits still without a PMO line — `PRESCRIP_ID` 54778 (visit 35638), 113847 (visit 84143), 169436 (visit 854787), all `MEDICINE_CD = 0` with no medicine text, so no template can be resolved. Separately, **37** OP rows (and **3** HIS rows) have a **blank `VISIT_CD`**: they can never attach to a visit, so they are not a PMO gap. The **8** OP rows with a blank `MEDICINE_CD` are blank lines. HIS has **1,249** dump rows without a HIS line: **1,206** blank `MEDICINE_CD` + **3** blank `VISIT_CD` + **40** addressable rows (**28,341** with medicine − **3** blank visit = **28,338** vs **28,298** ERP lines). IP is complete: every dump `TRANS_NUM` (including the 40 blank-`MEDICINE_NUM` rows) is present as a line `reference_no`. Re-run **Reconcile Prescriptions** (optionally per patient) after mapping the missing medicines. Do not delete HIS duplicates to “fix” counts — hide them with **Hide Deduplicate Prescription**.
 
 ---
 
@@ -92,10 +129,10 @@ One run covers **OP + HIS + IP**.
 
 | Oracle | Dump | ERPNext | Missing dump keys | Notes |
 |---|---:|---:|---|---|
-| `PATIENT_INFO_01` → Patient | **18,731** | **18,970** | **0** (ERPNext has more) | Live patients after dump |
+| `PATIENT_INFO_01` → Patient | **18,731** | **18,970** | **0** — the only Oracle number without its own Patient is **861446**, merged into **861448** (same name, CPR `1067620250`); 861446 has no visits, admissions, SRs, PMOs or reports | Live patients after dump |
 | `IP_ADMISSION_01` → Inpatient Admission | **2,405** | **2,412** | **0** | Extra live admissions |
-| `VISIT_00_01` → Patient Visit | **139,366** | **145,966** | covered by case_no / same patient+date+type | Duplicate Oracle visits map via `old_trans_num` |
-| `APPOINTMENTS_INFO_01` → Patient Appointment | **150,679** | **150,589** | small remainder | Re-run Appointment button if needed |
+| `VISIT_00_01` → Patient Visit | **139,366** | **145,966** | **0** — 138,574 by `case_no`/`name`, **520** via `old_trans_num`, **272** as same patient + same date under another case number | Extra live visits; **1,639** Patient Visits carry `old_trans_num` (**1,074** differ from `name`) |
+| `APPOINTMENTS_INFO_01` → Patient Appointment | **150,679** | **150,589** | **134** Oracle `APP_NUM`s not on `trans_no` | **44** live appointments have no Oracle `APP_NUM`; re-run Appointment button if needed |
 | `USR_00_01` → Oracle User | **329** | **329** | **0** | |
 | Clinical notes (OP + history + IP) | large | **305,320** Clinical Note | see Clinical Note button | History dump **93,563** (`VISIT_00_01_HISTORY`) |
 
@@ -110,36 +147,48 @@ If Oracle `VISIT_NUM` has no Patient Visit with that `case_no`, ERPNext may alre
 
 | | Count |
 |---|---:|
-| Oracle dump | **125,087** |
+| Oracle dump rows | **125,087** |
+| Distinct dump keys (`VISIT_NUM` + `SR_NUM`) | **125,087** |
+| Distinct dump keys (`VISIT_NUM` + `SERV_NUM`) | **122,974** |
 | ERPNext Service Request total | **125,034** |
-| Matched / covered (non-duplicate) | **all dump keys that are not same-service duplicates** |
-| Same visit + same `SERV_NUM` skipped (not missing) | **500** |
-| Dump visits remapped via patient+date (`old_trans_num`) | **~516** visit numbers |
+| Dump keys matched in ERPNext (`patient_visit` + `sr_num`) | **124,586** |
+| Unmatched dump keys | **501** on **185** visits |
+| Same visit + same service skipped (not missing) | **501** of those 501 — **500** by identical content (visit + date + `SERV_NUM`), **1** by the same `SERV_NUM` already on the visit |
+| Genuine leftover | **0** |
+| ERPNext SRs with a blank patient name or a `None - …` title | **110,314** of **124,715** matched keys — re-run **Service Request** to update titles |
+| Dump visits remapped via patient+date (`old_trans_num`) | **506** visit numbers |
 
 **Rules:**
 
-- Match by Oracle `VISIT_NUM|SR_NUM` (`legacy_visit_num` + `sr_num`).
+- Match by Oracle `VISIT_NUM|SR_NUM` — ERPNext stores the Oracle visit on `legacy_visit_num` (present on about **15,000** SRs and growing while the title-update pass re-links the rest) and the Oracle serial on `sr_num`; for remapped visits `legacy_visit_num` is blank, so match through the remapped `patient_visit`.
 - If `VISIT_NUM` is only on a remapped Patient Visit, link that visit; **update** existing SR (title / patient name); **do not create a second SR**.
 - Same service already on the visit → **skip** (duplicate).
 - Title must be `{patient_name} - {template}` (not `None - OP-…`). Re-run Service Request to **update** bad titles.
 
 ### VISIT_00_03 → Lab Test Line
 
-| Grain | Dump | On Lab Test Lines | Gap |
+| Grain | Dump | ERPNext (on Oracle visits) | Gap |
 |---|---:|---:|---|
-| Visits with any lab parent | 3,093 | 3,086 | **7 visits** (blank group+sub only) |
-| Child `visit\|group\|sub` | 34,621 | 34,606 | blank group/sub |
-| Dump rows | 34,743 | — | 14 blank group/sub |
+| Rows | 34,743 | 34,736 Lab Test Lines | 122 dump rows are repeats of another `visit\|group\|sub` |
+| Distinct `visit\|group\|sub` keys | 34,621 | 34,647 keys | **76** dump keys on **76** visits (34,545 matched) |
+| Visits with any lab row | 3,093 | 3,065 visits | **28** visits with no lab line at all |
 
-Do **not** compare dump rows to `visit_00_03` Lab Test document count. Children belong on **Lab Test Line**.
+- Of the 76 missing keys, **14** are the dump rows with **blank `LAB_GROUP_NUM` + `LAB_SUB_NUM`** (14 rows on 14 visits, intentionally skipped).
+- The other **62** are single `visit|group|sub` rows whose Lab Test was never created on that visit (typically `V03/{visit}/1`, e.g. visit 133761 `LAB-001-001`, visit 135000 `LAB-002-001`).
+- Visit lab rows live on **5,567 Lab Tests with `patient_visit`**; only **2,298** of those are named `V03/{visit}/{sr_num}` (`visit_00_03 = 1`, on 235 visits).
+
+Do **not** compare dump rows to the `visit_00_03` Lab Test document count (**2,298**) or to the Lab Test total (**16,204**) — children belong on **Lab Test Line**.
 
 ### VISIT_00_04 → Long Acting Give Out
 
 | | Dump | ERPNext |
 |---|---:|---:|
-| Give Out / `TRANS_NUM` | **3,935** | **3,957** (more than dump) |
-| Cancelled kept | **8** | **8** |
+| Rows | **3,935** | **3,957** rows / **3,934** distinct `TRANS_NUM` (more rows than dump) |
+| Distinct `TRANS_NUM`s imported | **3,935** | **3,934** (skips `4161`) |
+| Cancelled rows kept | **8** (`IS_CANCELLED = Y`) | **8** (all 8 dump cancellations present with `is_cancelled = 1`) |
+| Rows with blank `MEDICATION` | **8** (`2087`, `2492`, `3018`, `3021`, `3342`, `3377`, `3782`, `4161`; only **3342** is cancelled) | **7** created with blank medication (all except `4161`) |
 | Skipped empty med | **1** (`4161`) | — |
+| Long Acting Medicine masters | — | **717** |
 
 ### VISIT_00_05 → Session Schedule
 
@@ -155,8 +204,8 @@ Do **not** compare dump rows to `visit_00_03` Lab Test document count. Children 
 | | Count |
 |---|---:|
 | Dump | **8,294** (7,833 coded + **461** blank code) |
-| In ERPNext | **8,294** dump keys |
-| ERPNext MDE total | **8,402** |
+| In ERPNext | **8,294** dump keys — **8,313** rows carry a `VD01/…` key (**19** extra live rows) |
+| ERPNext MDE total | **8,402** (**89** older `IP_ADMISSION_DIAGNOSES` rows not keyed `VD01/…`) |
 | Missing | **0** |
 
 ### VISIT_COMPLAIN_01
@@ -192,7 +241,41 @@ Do **not** compare dump rows to `visit_00_03` Lab Test document count. Children 
 | ERPNext total | **334** (**4** extra) |
 | Missing | **0** |
 
-Blank-trans rows use key `MR/{patient}/{visit or 0}/-`.
+Blank-`TRANS_NUM` rows (8) were imported with `transaction_no = MR/{patient}/0/-` and `visit_no` empty — documents `IPMR-2026-06653` … `IPMR-2026-06660`, all present.
+
+---
+
+## Register buttons — one doctype each (no catch-all)
+
+Every button below targets **one** ERPNext doctype. Lab Tests, Observations, Vital Signs, Physical Examination, the IP charts, the registers and the document jobs are **separate buttons with separate tables** — none of them is a shared “other tables” import, so a gap on one doctype never hides a gap on another. The numbers are the same **Dump → ERPNext** counts as the button table above (3 Dec 2026); this table repeats them next to the match rule each button uses.
+
+| Button | Target doctype | Dump → ERPNext | Match / skip rule |
+|---|---|---|---|
+| Lab Tests | Lab Test (+ Lab Test Line) | 13,485 → 15,790 | `LAB_00_03` header + `LAB_00_04` results; creates missing orders, fills blanks (test name, result table, remarks, cost centre), merges app-created copies of the same order |
+| Observations | Observation | 1,165 → 1,165 | `IP_OBSERVATION_LEVEL`; creates missing orders, fills blanks, merges duplicate copies of the same order |
+| Vital Signs | Vital Signs | 98,257 → 100,692 | `IP_PATIENT_VITALS`; a row whose date **and** readings already exist on the admission is skipped (double entry after ~2 Jul) |
+| Physical Examination | Physical Examination | 2,118 → 2,125 | `IP_ADMISSION_PHY_EXAM`; same date + same exam content on the admission is skipped |
+| IP Grooming Chart | IP Grooming Chart | 36,796 → 37,271 | `IP_GROOMING_CHART` by `TRANS_NUM` |
+| IP Mental State | Mental State | 75,041 → 77,997 | `IP_MENTAL_STATE` by `TRANS_NO` |
+| IP Admission Transfer | Transfer Admission Event | 120 → 121 | `IP_ADMISSION_TRANSFER` by `TRANS_NUM` |
+| Morse Fall Scale | Morse Fall Scale | 681 → 684 | `MORSE_FALL_SCALE_01` by `TRANS_NUM` |
+| Patient Assessment | Patient Assessment | 1,245 → 1,276 | `IP_PATIENT_ASSESSMENT`; one assessment per admission (latest `TRANS_NUM`) |
+| Medicine Given | Medicine Given | 143,496 → 145,175 | `IP_ADMISSION_MEDICINE_SHEET` + `IP_ADMISSION_MEDICINE_SHEET_23`, only `GIVEN_YN = Y`; `_23` rows tick the `_23` checkbox |
+| Nursing Notes | Main Nursing Note | 430,276 → 433,702 | `IP_NURSING` by `TRANS_NUM`; a trans number owned by another admission becomes `<trans>-N` |
+| Warning Messages | Warning Message | 573 → 1,974 | `PATIENT_WARNING_MESSAGES` by number; a number owned by an app record becomes `<num>-W` |
+| Allergies | Warning Message (`is_allergy = 1`) | 1,260 → 1,369 | free text from `PATIENT_INFO_01.ALLERGIES_HISTORY` and `VISIT_00_01.VISIT_ALLERGIES_HISTORY`; same words already on a warning are skipped, blank `Patient.allergies` is filled |
+| Visit History | `VISIT_00_01_HISTORY` (staging doctype) | 93,563 → 93,563 | `VISIT_00_01_HISTORY` by visit number + CR date |
+| Patient History | Patient History | 2,382 → 2,392 | `IP_ADMISSION_02`; created only for admissions that still have no equivalent history |
+| Discharge | Discharge | 2,373 → 2,395 | discharged rows of `IP_ADMISSION_01`; existing discharges are never overwritten |
+| Appointments | Patient Appointment | 150,679 → 150,589 | `APPOINTMENTS_INFO_01` on patient + doctor + date (+ time when both sides have one); `APP_NUM` is not the match |
+| ECT Details | ECT Details | 3,115 → 3,117 | `ECT_00_01` + `ECT_00_02`; same date / same measure on the admission is skipped |
+| Session Schedule | Session Schedule | 4,367 → 4,833 | `VISIT_00_05`; same date + same content on the visit is skipped |
+| Insurance Register | Insurance Patient Register | 575 → 577 | `INSURANCE_00_01` header patients marked insured (TRICARE) and given a register when they have none |
+| Insurance Claims | Insurance Claim | 843 → 845 | `INSURANCE_00_01` + `INSURANCE_00_02` by `TRANS_NUM` |
+| Legacy Sales / Pharmacy Dispensed | Legacy Sales Transactions (+ item lines) | 117,158 → 118,121 | `INV_00_01` + `INV_00_02`, `TRANS_SOURCE` IP / OP only (EMP staff purchases and Rose retail excluded); amount `NET_BILL_AMOUNT`, quantity `ITEM_SMALL_QTY` |
+| CPR and Signatures | Patient images / signature rows | — → 4,710 photos | file name starts with the patient file number: `SIGN` → signature, `CPR FRONT` / `CPR BACK` → `cprigama_front_photo` / `cprigama_back_photo`; an image already on the patient is skipped |
+| Patient Documents | Legacy Visit Document | — → 4,781 | every PDF in the nested folder; `manifest_final.csv` supplies the patient file number; old OCR Legacy Visit Documents are deleted first |
+| Cleanup IP Admission | Inpatient Admission (update only) | — → update only | restores branch / admission date / admission time from `IP_ADMISSION_01`; `admitted_datetime` is never changed and no document is created |
 
 ---
 
@@ -200,25 +283,54 @@ Blank-trans rows use key `MR/{patient}/{visit or 0}/-`.
 
 ### Prescriptions & medicines
 
-- [x] OP `PATIENT_VISIT_PRESCRIPTION` → OP PMOs (~79,305 visits / ~164.8k lines)
-- [x] HIS `PATIENT_VISIT_PRESCRIPTION_HIS` → HIS PMOs (**5,871** visits); duplicates kept + `is_deduplicate` + UI hide setting
-- [x] IP `IP_ADMISSION_MEDICINE` → IP PMOs (~2.3k admissions / ~87k lines); small remainder → re-run
-- [x] Long acting `VISIT_00_04` → Give Out (**3,934**/3,935; skip empty `4161`)
+- [x] OP `PATIENT_VISIT_PRESCRIPTION` → OP PMOs (**79,307** visits / **164,781** lines)
+- [x] HIS `PATIENT_VISIT_PRESCRIPTION_HIS` → HIS PMOs (**5,871** visits / **28,298** lines); duplicates kept + `is_deduplicate` + UI hide setting
+- [x] IP `IP_ADMISSION_MEDICINE` → IP PMOs (**2,302** admissions / **88,497** lines; every dump `TRANS_NUM` matched by line `reference_no`)
+- [x] Long acting `VISIT_00_04` → Give Out (**3,934** distinct `TRANS_NUM` of **3,935**; skip empty `4161`; all 8 cancellations kept)
 
 ### Visits & services
 
-- [x] Patients / IP Admission / OP Visit (ERPNext ≥ dump)
-- [x] `VISIT_00_02` Service Request (non-duplicate dump covered; remapped visits via `old_trans_num` / `legacy_visit_num`; title update on re-run)
-- [x] `VISIT_00_03` Lab lines (blank group/sub intentionally skipped)
+- [x] Patients `PATIENT_INFO_01` → Patient (ERPNext ≥ dump)
+- [x] IP Admission `IP_ADMISSION_01` → Inpatient Admission (ERPNext ≥ dump)
+- [x] OP Visit `VISIT_00_01` → Patient Visit (ERPNext ≥ dump)
+- [x] `VISIT_00_02` Service Request (**124,586** of **125,087** dump keys matched; the other **501** are duplicate skips — **500** by identical content, **1** by the same `SERV_NUM` on the visit; genuine leftover **0**; remapped visits via `old_trans_num` / `legacy_visit_num`; title update on re-run)
+- [x] `VISIT_00_03` Lab lines (**34,545** of **34,621** dump `visit|group|sub` keys; **76** left — 14 blank group/sub, 62 single missing rows)
 - [x] `VISIT_00_05` Session Schedule (**4,367**/4,367)
-- [x] Diagnoses / complain / positive finding / medical reports (all dump rows)
+- [x] `VISIT_DIAGNOSES_01` Medical Diagnosis Entry (**8,294**/8,294 dump keys)
+- [x] `VISIT_COMPLAIN_01` (**106**/106)
+- [x] `VISIT_POSITIVE_FINDING_01` (**117**/117)
+- [x] `PATIENT_MEDICAL_REPORT_01` (**888**/888)
+- [x] `MEDICAL_REPORT` IP Medical Report (**330**/330, **4** extra live rows)
 
 ### Still watch / re-run if needed
 
-- [ ] Service Request titles still `None - …` on older rows → run **Service Request** once to **update** (not create)
-- [ ] Prescription line remainders (OP ~26 lines, IP ~1.5k lines) → **Reconcile Prescriptions**
-- [ ] Appointments small gap vs dump
-- [ ] Lab / observation / vitals / warning / allergy / ECT / discharge / insurance — use their own buttons; not fully re-counted in this pass
+- [ ] Service Request titles: **110,314** of **124,715** matched keys still have a blank patient name or a `None - …` title → run **Service Request** once to **update** (not create)
+- [ ] Prescription line remainders (**OP 3** rows on 3 visits, all `MEDICINE_CD = 0`; **37** OP rows blank `VISIT_CD`; HIS **1,249** rows = 1,206 blank `MEDICINE_CD` + 3 blank `VISIT_CD` + 40 not on a line; IP **0**) → **Reconcile Prescriptions**
+- [ ] Lab **62** single missing `V03/{visit}/1` rows → re-run **Lab Test (Visit)** (Service Request has **0** genuine leftovers)
+- [ ] Appointments: **134** Oracle `APP_NUM`s not yet on `trans_no` → run **Appointments** button
+- [x] These buttons were counted **one doctype at a time** (no combined “other tables” line) on 3 Dec 2026 — dump → ERPNext:
+
+  - [x] **Lab Tests** `LAB_00_03` **13,485** headers + `LAB_00_04` **137,537** result lines → **15,790** `is_legacy_import` Lab Tests (**16,204** total) — separate from **Lab Test (Visit)** (`VISIT_00_03`)
+  - [x] **Observations** `IP_OBSERVATION_LEVEL` **1,165** → **1,165**
+  - [x] **Vital Signs** `IP_PATIENT_VITALS` **98,257** → **100,692** (+2,435)
+  - [x] **Physical Examination** `IP_ADMISSION_PHY_EXAM` **2,118** → **2,125** (+7)
+  - [x] **IP Grooming Chart** `IP_GROOMING_CHART` **36,796** → **37,271** (+475)
+  - [x] **IP Mental State** `IP_MENTAL_STATE` **75,041** → **77,997** (+2,956)
+  - [x] **IP Admission Transfer** `IP_ADMISSION_TRANSFER` **120** → **121** (+1)
+  - [x] **Morse Fall Scale** `MORSE_FALL_SCALE_01` **681** → **684** (+3)
+  - [x] **Patient Assessment** `IP_PATIENT_ASSESSMENT` **1,245** admissions (**1,256** rows) → **1,276** (+31)
+  - [x] **Medicine Given** `IP_ADMISSION_MEDICINE_SHEET` **142,775** + `_23` **721** given rows → **145,175** (+1,679)
+  - [x] **Nursing Notes** `IP_NURSING` **430,276** → **433,702** (+3,426)
+  - [x] **Warning Messages** `PATIENT_WARNING_MESSAGES` **573** → **1,974** (**605** non-allergy + **1,369** allergy)
+  - [x] **Allergies** `PATIENT_INFO_01.ALLERGIES_HISTORY` **1,260** patients + `VISIT_00_01` **1** visit → **1,369** allergy warnings (+109)
+  - [x] **Patient History** `IP_ADMISSION_02` **2,382** admissions (**44,861** rows) → **2,392** (+10)
+  - [x] **Discharge** `IP_ADMISSION_01` discharged (`ADMISION_STATUS` 2) **2,373** → **2,395** (+22)
+  - [x] **ECT Details** `ECT_00_01` **3,115** + `ECT_00_02` **91** lines → **3,117** (+2)
+  - [x] **Insurance Register** `INSURANCE_00_01` **575** distinct patients → **577** registers (+2)
+  - [x] **Insurance Claims** `INSURANCE_00_01` **843** headers + `INSURANCE_00_02` **2,127** lines → **845** (+2)
+  - [x] **Legacy Sales / Pharmacy Dispensed** `INV_00_01` IP/OP **117,158** + `INV_00_02` **860,563** lines → **118,121** (+963)
+
+  These are **count comparisons** (dump vs documents in the target doctype); the five buttons with a negative gap are explained in *Reading the numbers* above and are the only ones that still need work: Clinical Notes (dedupe by design), Reconcile Prescriptions (OP 3 / HIS 1,249), Service Request (title update), Appointments (134 `APP_NUM`s) and Lab Test (Visit) (62 single rows).
 
 ---
 
@@ -233,10 +345,10 @@ Blank-trans rows use key `MR/{patient}/{visit or 0}/-`.
 
 ## Point 4 blank / skip examples (kept for audit)
 
-**Visit Complain blank codes:** `VC-0103`–`VC-0106` (visits 60241, 45877, 53829, 66243).
+**Visit Complain blank `CODE_NUM` (4 rows, imported with blank `code_num`):** visits 60241, 45877, 53829, 66243 (the last one only has free text “feeling down,  bored, disturbed sleep”).
 
 **IP Medical Report blank `TRANS_NUM`:** patients 184740, 851705, 854846, 857938, 858069, 858187, 858336, 858381 → `MR/{patient}/0/-`.
 
-**Lab blank group/sub (7 visits, no Lab Test):** 46188, 48127, 48753, 73333, 86132, 102338, 859338.
+**Lab blank group/sub (14 rows on 14 visits; skipped at import):** 102338, 104775, 46188, 47560, 48127, 48753, 49019, 52104, 56807, 57277, 57983, 73333, 859338, 86132.
 
-**Long acting skip:** `TRANS_NUM` **4161** (empty medication).
+**Long acting skip:** `TRANS_NUM` **4161** (empty medication). The other 7 blank-medication rows (2087, 2492, 3018, 3021, 3342, 3377, 3782) were imported; 3342 is flagged cancelled. `TRANS_NUM` **3370** is not blank — its `MEDICATION` text is literally “System error” and was imported as text.
