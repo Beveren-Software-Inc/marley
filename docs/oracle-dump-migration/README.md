@@ -1,7 +1,7 @@
 # Oracle dump → ERPNext migration report (serene)
 
 **Source:** Docker Oracle dump `oracle-free` / schema `CLINIC2` — **dump taken on 5 November 2026** (a point-in-time snapshot, not a new live export; nothing entered in Oracle after 5 November is in it).  
-**Target:** ERPNext site **serene**, first audited **3 Dec 2026** and **re-counted 4 Dec 2026** after the follow-up fixes (visit-less prescriptions, visit-less lab tests, Service Request titles, appointments) — every ERPNext figure below is the **4 Dec 2026** count, the dump figures stay the 5 November snapshot (so a positive `Gap` is normal: work created after the dump).
+**Target:** ERPNext site **serene**, first audited **3 Dec 2026**, **re-counted 4 Dec 2026** after the follow-up fixes (visit-less prescriptions, visit-less lab tests, appointments, and the IP Medical Report re-run) — every ERPNext figure below is the **4 Dec 2026** count, the dump figures stay the 5 November snapshot (so a positive `Gap` is normal: work created after the dump). The **27,516** Service Request titles that read `None - …` are **left as-is by choice** (cosmetic only — the documents and lines are all imported).
 
 ERPNext **should have more rows than the dump** (work created after the dump). Coverage means every dump key that can become an ERPNext document is present. Extra ERPNext rows are expected and are not a dump gap.
 
@@ -11,9 +11,9 @@ ERPNext **should have more rows than the dump** (work created after the dump). C
 |---|---:|---:|---|
 | Prescriptions without a visit (`VISIT_CD` blank) | 0 imported | **37 OP + 3 HIS = 40** documents / 40 lines | **0** |
 | Lab Tests with no `patient_visit` (Oracle visit only on `legacy_visit_num`) | **63** | **1** (62 linked: 49 by visit number + **13** by patient + lab date) | **1** — `LAB/2026/01249` |
-| Service Request titles `None - …` | 93,514 | 27,516 | **27,516** (their Patient Visit has a blank `patient_name`) |
+| Service Request titles `None - …` | 93,514 | 27,516 | **accepted as-is** — the SRs and lines are all present, only the title text lacks the name |
 | Patient Appointment missing `APP_NUM`s | 134 | **0** (150,723 = 150,679 + 44 booked in ERPNext) | **0** |
-| IP Medical Report | 334 | 325 (322 numbered + 3 app rows) | **8** blank-`TRANS_NUM` reports to re-create |
+| IP Medical Report | 334 | **333** (322 numbered + 8 `MR/{patient}/0/-` + 3 app rows) | **0** — the 8 blank-`TRANS_NUM` rows were re-created on 4 Dec |
 
 ---
 
@@ -72,7 +72,7 @@ Numbers are the **4 Dec 2026** counts: `Dump` = rows the button reads from `CLIN
 | Visit Complain | `VISIT_COMPLAIN_01` | VISIT_COMPLAIN_01 | 106 | 106 | 0 |
 | Visit Positive Finding | `VISIT_POSITIVE_FINDING_01` | Visit Positive Finding | 117 | 117 | 0 |
 | Patient Medical Report | `PATIENT_MEDICAL_REPORT_01` | Patient Medical Report | 888 | 888 | 0 |
-| IP Medical Report | `MEDICAL_REPORT` | IP Medical Report | 330 | 325 | −5 |
+| IP Medical Report | `MEDICAL_REPORT` | IP Medical Report | 330 | 333 | +3 |
 | Patient History | `IP_ADMISSION_02` (2,382 admissions, 44,861 rows) | Patient History | 2,382 | 2,392 | +10 |
 | Discharge | `IP_ADMISSION_01` discharged rows (`ADMISION_STATUS` 2) | Discharge | 2,373 | 2,397 | +24 |
 | Insurance Claims | `INSURANCE_00_01` 843 headers, `INSURANCE_00_02` 2,127 lines | Insurance Claim | 843 | 845 | +2 |
@@ -108,7 +108,7 @@ Numbers are the **4 Dec 2026** counts: `Dump` = rows the button reads from `CLIN
   - *Why 460 SRs are extra* — **331** + **129**:
     - **331 have a blank `sr_num`** (never came from the dump; **+12** since the 3 Dec audit): **228** raised by hospital staff in the ERPNext UI (draft / submitted, **195** of them with no `patient_visit`), **51** test rows owned by `mania@beverensoftware.com` on 14 Oct, and **40** by `Administrator` 24 Nov – 2 Dec (all draft, no visit), plus the handful created on 3–4 Dec (**246** SRs in total have no `patient_visit`, all of them blank-`sr_num` rows).
     - **129 are Oracle lines the 5 November export does not contain** — `HSR-43439`…`HSR-43567`, all `OP-0093`, patient **861414**, on Visits **135644–135772** (7 Aug – 13 Dec 2026): **91** are dated on or before 5 Nov yet are absent from the export (the tail of that daily booking was dropped in HIS after the July dump), **38** are dated after the snapshot. They were imported on 2 Jul 08:48 from the July `VISIT_00_01`/`VISIT_00_02` exports, so they sit **above** the dump — they are not duplicates.
-  - *Titles — 27,516 left, and why* — the 3 Dec run updated **97,212** SRs (title = `{patient_name} - {template_dn}`, `legacy_visit_num` re-linked), which took the bad-title count from **93,514** to **27,516** and raised `legacy_visit_num` coverage from **31,651** to **97,200** SRs. The remaining **27,516** all have a `patient` **and** a `patient_visit`, but the visit is an imported one whose **`patient_name` is blank** (`Patient Visit.patient_name` is `fetch_from: patient.patient_name`; the batch `VISIT_00_01` import writes SQL rows without it, which is why **138,658** of the **146,020** visits carry no name, while every visit created through the app does). So the title builder has no name to print and writes `None - OP-…`. **27,335** of the 27,516 sit on those imported visits (**20,271** distinct visits). Fix = fill `Patient Visit.patient_name` from `Patient.patient_name` for the imported visits, then re-run **Service Request** to update the titles — no SR is created or duplicated by that pass (**0** duplicate `(visit, sr_num)` keys today).
+  - *Titles — 27,516 left, and why* — the 3 Dec run updated **97,212** SRs (title = `{patient_name} - {template_dn}`, `legacy_visit_num` re-linked), which took the bad-title count from **93,514** to **27,516** and raised `legacy_visit_num` coverage from **31,651** to **97,200** SRs. The remaining **27,516** all have a `patient` **and** a `patient_visit`, but the visit is an imported one whose **`patient_name` is blank** (`Patient Visit.patient_name` is `fetch_from: patient.patient_name`; the batch `VISIT_00_01` import writes SQL rows without it, which is why **138,658** of the **146,020** visits carry no name, while every visit created through the app does). So the title builder has no name to print and writes `None - OP-…`. **27,335** of the 27,516 sit on those imported visits (**20,271** distinct visits). **Decision (4 Dec): left as-is** — every SR and every line is on the site, only the title text lacks the name, so no backfill / re-run is planned. (If it is ever wanted: fill `Patient Visit.patient_name` from `Patient.patient_name` for the imported visits, then re-run **Service Request** to update the titles — no SR is created or duplicated by that pass, **0** duplicate `(visit, sr_num)` keys today.)
 - **Appointments +44 is now exact — 0 dump `APP_NUM`s missing** — the dump figure is the row count of `APPOINTMENTS_INFO_01.xlsx` (md5 `34a7ec8087da62a12234805ac3ebe63f`, the exact file the import read): **150,679** distinct `APP_NUM`s, **1…642,957**. `Patient Appointment` is named by `trans_no` (`autoname: field:trans_no`), so the site now holds **150,723** appointments, of which **150,679** carry a dump-range `trans_no` (**≤ 642,957**) — i.e. **150,679 = 150,679**, nothing is missing — plus **44** above it (**642,958…643,001**): `150,679 + 44 = 150,723`. The **134** that were absent on 3 Dec are the difference between then (**150,589**) and now: they are all created.
   - *The 134 that were missing — created on 3 Dec* — **20** + **114**:
     - **20 — no `APP_DATE` in Oracle.** They are not skipped: the batched import calls `force_upsert_patient_appointment_from_row()`, which falls back to `CR_DATE` → `UP_DATE` → today instead of returning `skip_no_date`, so the appointment is created on the booking date Oracle does know. **12** of them name a real patient (their booking simply has a NULL `APP_DATE`); **8** carry no `PATIENT_NUM` and only a free-text label (`DAY OFF`, `CLINICAL MEETING`, `ONLY EMERGENCY CASE WILL BOOK`, `UNDER DR. HAJI`, `SOBHY TEST`, …).
@@ -121,7 +121,7 @@ Numbers are the **4 Dec 2026** counts: `Dump` = rows the button reads from `CLIN
   - *How the 134 were closed* — **Healthcare Settings → Oracle → ERPNext → Appointments (Excel)** (added for this; the older *Migration Analysis → Analyze: Appointments not imported* and *Direct Upload → Patient appointment - APPOINTMENTS_INFO_01* buttons are hidden by `hide_legacy_setting_buttons()`), upload `APPOINTMENTS_INFO_01.xlsx`, then press its *Create the N appointment(s)* button (`import_missing_patient_appointment_info_rows`). That path is `APP_NUM`-level and ends in `force_upsert_patient_appointment_from_row()`, so the 20 dateless rows are created on `CR_DATE` (→ `UP_DATE` → today) instead of being skipped; the same import also runs in the background from **Data Migration Jobs → Import Patient Appointment (APPOINTMENTS_INFO_01)** (`start_patient_appointment_info_import_migration` → `run_patient_appointment_info_import_batch`). **Not** the *Oracle → ERPNext → Appointments* reconcile dialog, which matches by patient + doctor + day and therefore reports 0. Verified on 3 Dec 2026 with `APPOINTMENTS_INFO_01.xlsx`: **150,545** of the file's **150,679** `APP_NUM`s were already present and **134** were created (**114** dated + **20** dateless, **50** of them without a `PATIENT_NUM`), **20** using the fallback date (e.g. `519139` → **2019-04-09**, `514886` → 2018-12-09), **0** errors. The live site confirms it: **134** appointments were created since the 3 Dec count, **150,679** carry a dump-range `trans_no`, and **0** `APP_NUM` is missing. Because `Patient Appointment` is named by `trans_no = APP_NUM`, a re-run updates instead of duplicating.
 - **Lab Test (Visit) −15 is 14 blank codes + 1 re-priced line, not 15 lost lab rows** — 34,621 `visit|group|sub` keys → **34,606** present as Lab Test Lines: **14** dump rows carry a blank `LAB_GROUP_NUM` *and* `LAB_SUB_NUM` (no code → no item → no line), and the last one is visit **85907** `LAB-045`/`LAB-045-001` (12.00), which `LAB_00_04` recorded as **`LAB-024-001`** on the same `sr_num` 1 — `LAB/2022/01145` has only `LAB-024-001`, `LAB-023-001`, `LAB-025-001`, and all three are in ERPNext, so the row is a price/substitution difference, not a lost lab. The earlier **−76** was largely a **join artefact**: **61** of those 62 keys sat on **61 Lab Tests with an empty `patient_visit`** whose Oracle visit was kept on `legacy_visit_num` (written by `lab_test_legacy_import.py:341` when the Patient Visit did not exist yet), so a key that only follows `patient_visit.case_no` / `old_trans_num` could not see them — and the create-missing job skipped them too, because its id test is `visit::sr_num` and those `sr_num`s were already taken. That gap is now closed on the site: **62 of the 63** labs carry a `patient_visit` (**49** linked by Oracle visit number, **13** by the same patient + lab test date with the oracle-series / claimed-`old_trans_num` guards), **623** lines sit on those 63 labs, and only **1** lab is still unlinked (`LAB/2026/01249`, Oracle visit **857904**, patient **859775** — two Lab Visits that day, `1003635` and `1003636`). With the visit read from `case_no`, the Patient Visit name, `old_trans_num` **and** `legacy_visit_num`: **34,606** of **34,621** keys match, **0** dump visits are left without a lab line, and **112** ERPNext-only keys remain on those visits (40 `LAB-013`, 29 `LAB-001` — `LAB_00_04` result lines, 52 of them on two blank-code visits).
 
-Everything else is **≥ dump**, for example Vital Signs 98,257 → 100,705, IP Mental State 75,041 → 78,028, Medicine Given 143,496 → 145,220, **Discharge 2,373 → 2,397**, Legacy Sales 117,158 → 118,121, Session Schedule 4,367 → 4,842, Insurance Claims 843 → 845. **IP Medical Report is the one new negative (−5)**: the **8** blank-`TRANS_NUM` reports imported on 3 Dec (`IPMR-2026-06653`…`06660`) are no longer on the site, so the count is **325** = **322** reports that carry a dump `TRANS_NUM` (all **322** dump numbered rows) + **3** app-created drafts for patient **858567**; re-running *IP Medical Report* re-creates the 8 from their `content_key` (patient + visit + note text). CPR and Signatures and Patient Documents have **no Oracle row count** (they read a folder + `manifest_final.csv`), so their numbers are ERPNext-side only: 4,710 patients with a CPR photo, 4 + 1,070 signature rows, 4,781 Legacy Visit Documents.
+Everything else is **≥ dump**, for example Vital Signs 98,257 → 100,705, IP Mental State 75,041 → 78,028, Medicine Given 143,496 → 145,220, **Discharge 2,373 → 2,397**, Legacy Sales 117,158 → 118,121, Session Schedule 4,367 → 4,842, Insurance Claims 843 → 845. **IP Medical Report is +3 (330 → 333)**: the **8** blank-`TRANS_NUM` reports that vanished after 3 Dec were re-created on 4 Dec (`IPMR-2026-06652`…`06659`, `transaction_no = MR/{patient}/0/-`, full note text), so all **330** dump rows are now covered — **322** numbered + **8** restored — plus **3** app-created drafts for patient **858567**. CPR and Signatures and Patient Documents have **no Oracle row count** (they read a folder + `manifest_final.csv`), so their numbers are ERPNext-side only: 4,710 patients with a CPR photo, 4 + 1,070 signature rows, 4,781 Legacy Visit Documents.
 
 **Dialog rules (common):**
 
@@ -178,7 +178,7 @@ The `Reconcile Prescriptions` button walks visit by visit (and rebuilds a submit
 
 - The run **updated** 97,212 SRs in place (title `{patient_name} - {template_dn}`, `legacy_visit_num` linked) — it created nothing but the one missing `858280` line, so the **500** byte-identical repeats were **not** re-created (no service-level dedupe blow-up: **0** duplicate keys).
 - The **27,516** still titled `None - OP-…` are not a selection problem: every one of them has a `patient` **and** a `patient_visit`, but the visit is an **imported** visit whose `patient_name` is blank. `Patient Visit.patient_name` is `fetch_from: patient.patient_name`, and the batch `VISIT_00_01` import writes SQL rows without it — **138,658** of the **146,020** visits have no `patient_name`, while every visit created through the app does. **27,335** of the 27,516 sit on those imported visits (**20,271** distinct visits).
-- **Next step:** fill `Patient Visit.patient_name` from `Patient.patient_name` for the imported visits (one SQL/ORM backfill, no document is created), then run **Service Request** once more — it updates the titles in place.
+- **Decision (4 Dec): the titles stay as they are.** The Service Request documents and all their lines are present — only the title text reads `None - OP-…` instead of the patient name, which is cosmetic, so no rename / backfill is planned. (If it is ever wanted: fill `Patient Visit.patient_name` from `Patient.patient_name` for the imported visits — one SQL/ORM backfill, no document is created — then run **Service Request** once; it updates the titles in place, **0** duplicates.)
 
 ### 4. Appointments — **Appointments (Excel)**
 
@@ -191,15 +191,20 @@ The 134 dump `APP_NUM`s that were absent on 3 Dec were created with the workbook
 | Dump `APP_NUM`s missing | 134 | **0** |
 | Appointments above the snapshot | 44 | **44** |
 
-### 5. IP Medical Report — **needs one more run**
+### 5. IP Medical Report — **done: the 8 were re-created on 4 Dec**
 
-| | 3 Dec | 4 Dec |
-|---|---:|---:|
-| IP Medical Report | 334 | **325** |
-| Carrying a dump `TRANS_NUM` | 322 | **322** (all 322 dump numbered rows) |
-| Blank-`TRANS_NUM` dump rows | 8 | **0** |
+| | 3 Dec | 4 Dec (before the run) | 4 Dec (after the run) |
+|---|---:|---:|---:|
+| IP Medical Report | 334 | 325 | **333** |
+| Carrying a dump `TRANS_NUM` | 322 | 322 (all 322 dump numbered rows) | **322** |
+| Blank-`TRANS_NUM` dump rows | 8 | 0 | **8** (`MR/{patient}/0/-`) |
+| App drafts for patient 858567 | 3 | 3 | **3** |
 
-The **8** blank-`TRANS_NUM` reports written on 3 Dec (`IPMR-2026-06653`…`06660`, patients 184740, 851705, 854846, 857938, 858069, 858187, 858336, 858381) are **no longer on the site**; the 3 remaining reports without a number are app drafts for patient **858567** (1 Sep 2026). Re-running **IP Medical Report** re-creates the 8 — the reconcile matches them on `content_key` (patient + visit + note text) when the `TRANS_NUM` is blank, so they do not duplicate the 322 numbered ones.
+- The **8** blank-`TRANS_NUM` reports written on 3 Dec (`IPMR-2026-06653`…`06660`, patients 184740, 851705, 854846, 857938, 858069, 858187, 858336, 858381) were **no longer on the site** on 4 Dec, so the button was re-run with `MEDICAL_REPORT.xlsx` (the 5 November export, **330** rows, **8** with a blank `TRANS_NUM`): **created 8, updated 0, skipped 0, failed 0**.
+- The 8 come back as **`IPMR-2026-06652` … `IPMR-2026-06659`** (numbering restarts from the current maximum, so it is a lower block than 3 Dec), `transaction_no = MR/{patient}/0/-` (the synthetic key the button uses when Oracle has no `TRANS_NUM`), `report_status = Issued`, `visit_no` empty (the dump has no `VISIT_NUM` on those rows) and the full Oracle note text (**613–2,155** characters; the longest is Arabic, 2,786 bytes). All 8 open cleanly in the ORM / list view.
+- **3** of the 8 (851705, 858069, 854846) have no `TRANS_DATE` in the dump, so `letter_issue_date` falls back to the import date (4 Dec 2026); the other 5 keep their dump date (2023-03-01 / 2023-03-02, and 858381's `0023-03-02` typo straight from Oracle).
+- Verified idempotent: a second preview reports **Oracle 330 / ERPNext 333 / matched 330 / missing 0 / in sync** — the `content_key` (patient + visit + note text) and the `MR/…` key both match, so nothing duplicates.
+- The 3 rows without a number are **app drafts for patient 858567** (1 Sep 2026: 2 Draft + 1 Cancelled) — they never came from the dump.
 
 ---
 
@@ -368,11 +373,11 @@ Do **not** compare dump rows to the `visit_00_03` Lab Test document count (**2,2
 | | Count |
 |---|---:|
 | Dump | **330** (322 with `TRANS_NUM` + **8** blank) |
-| ERPNext dump coverage | **322** numbered rows + **0** of the 8 blank ones |
-| ERPNext total | **325** (**322** numbered dump rows + **3** app drafts for patient `858567`) |
-| Missing | **8** — the blank-`TRANS_NUM` reports, to re-create |
+| ERPNext dump coverage | **330** — **322** numbered rows + the **8** blank ones re-created (`MR/{patient}/0/-`) |
+| ERPNext total | **333** (**322** numbered dump rows + **8** restored + **3** app drafts for patient `858567`) |
+| Missing | **0** |
 
-The 8 blank-`TRANS_NUM` rows were imported on 3 Dec as `IPMR-2026-06653` … `IPMR-2026-06660` (`transaction_no = MR/{patient}/0/-`, `visit_no` empty) but are **no longer on the site** on 4 Dec; the reconcile re-creates them from `content_key` (patient + visit + note text) because a blank number cannot be matched. The 3 reports without a number that remain are app drafts for patient **858567** (1 Sep 2026).
+The 8 blank-`TRANS_NUM` rows were imported on 3 Dec as `IPMR-2026-06653` … `IPMR-2026-06660` (`transaction_no = MR/{patient}/0/-`, `visit_no` empty) and had **disappeared from the site by 4 Dec**; the button was re-run on 4 Dec 2026 and re-created them as **`IPMR-2026-06652` … `IPMR-2026-06659`** with their full note text. A blank number cannot be matched, so they are created with the synthetic `MR/{patient}/{visit}/-` key and matched afterwards on `content_key` (patient + visit + note text) — the second preview reports **matched 330 / missing 0**. The 3 numbered-less reports that also remain are app drafts for patient **858567** (1 Sep 2026).
 
 ---
 
@@ -436,14 +441,14 @@ Every button below targets **one** ERPNext doctype. Lab Tests, Observations, Vit
 - [x] `VISIT_POSITIVE_FINDING_01` (**117**/117)
 - [x] `PATIENT_MEDICAL_REPORT_01` (**888**/888)
 - [x] Patient Appointment `APPOINTMENTS_INFO_01` (**150,723** = **150,679** dump + **44**; **0** dump `APP_NUM` missing)
-- [ ] `MEDICAL_REPORT` IP Medical Report (**322** of **330**; the 8 blank-`TRANS_NUM` rows were removed after 3 Dec → re-run the button)
+- [x] `MEDICAL_REPORT` IP Medical Report (**330** of **330**; the **8** blank-`TRANS_NUM` rows removed after 3 Dec were re-created on 4 Dec as `IPMR-2026-06652`…`06659` — second preview: matched **330**, missing **0**)
 
 ### Still watch / re-run if needed
 
-- [ ] Service Request titles: **27,516** of **124,716** numbered SRs still read `None - …` (blank `patient_name`). The cause is the **Patient Visit** they hang on, not the SR: **138,658** of the **146,020** visits written by the `VISIT_00_01` import have a blank `patient_name` (`fetch_from: patient.patient_name` is not filled by the batch SQL import). Fill it from `Patient.patient_name`, then run **Service Request** once to **update** the titles (it updates in place — 97,212 SRs were updated on 3 Dec with **0** duplicate keys, and the visit `858280` gap is closed)
+- [ ] Service Request titles — **accepted, left as-is (4 Dec)**: **27,516** of **124,716** numbered SRs read `None - …` because the **Patient Visit** they hang on has a blank `patient_name` (**138,658** of **146,020** visits were written by the batch `VISIT_00_01` SQL import, which never fills `fetch_from: patient.patient_name`). Every SR and every line is present, so this is a cosmetic title only and **no backfill / rename is planned**. (If it is ever wanted: fill `patient_name` from `Patient.patient_name`, then run **Service Request** once — it updates in place, 97,212 updated on 3 Dec with **0** duplicate keys.)
 - [ ] Prescription line remainders — **OP 0 missing** (all **37** blank-`VISIT_CD` rows are now imported; ERPNext is **11 lines above** the visit rows: 5 repeats of 3 `MEDICINE_CD = 0` rows + 6 ids the November export no longer holds); **HIS 435** rows that have a medicine and no line, on **312** short visits (the 1,206 blank `MEDICINE_CD` rows can never import; the **3** blank `VISIT_CD` rows are imported; the **395** empty lines from the 3 Jul / 6 Nov Excel runs are rebuilt away); IP **0** → **Reconcile Prescriptions**
 - [ ] Lab: **1** Lab Test is still without a visit — `LAB/2026/01249` (Oracle visit **857904**, patient **859775**, 2026-09-26) has **two** Lab Visits that day (`1003635`, `1003636`, created 40 s apart), so the link needs a human decision. Re-running *Lab Test (Visit)* adds nothing (a replay of the create-missing scan reproduces exactly the **2,298** tests it already created on 2 Dec), and no dump lab row is left to create — the only unpresent key is visit `85907` `LAB-045-001`, which `LAB_00_04` recorded as `LAB-024-001`
-- [ ] IP Medical Report: the **8** blank-`TRANS_NUM` dump rows (`IPMR-2026-06653`…`06660`) are no longer on the site → run **IP Medical Report** once (the reconcile matches them on `content_key`, not on the empty number)
+- [x] IP Medical Report: the **8** blank-`TRANS_NUM` dump rows that disappeared after 3 Dec (`IPMR-2026-06653`…`06660`) were **re-created on 4 Dec** (`IPMR-2026-06652`…`06659`, `transaction_no = MR/{patient}/0/-`, full note text) — second preview: Oracle **330** / ERPNext **333** / matched **330** / missing **0** / in sync
 - [x] Appointments: the **134** dump `APP_NUM`s that were absent were created on 3 Dec with **Appointments (Excel)** (114 dated + 20 dateless on `CR_DATE` → `UP_DATE` → today), so ERPNext ended at **150,723** with **0** `APP_NUM` missing
 - [x] These buttons were counted **one doctype at a time** (no combined “other tables” line) on 4 Dec 2026 — dump → ERPNext:
 
@@ -468,13 +473,14 @@ Every button below targets **one** ERPNext doctype. Lab Tests, Observations, Vit
   - [x] **Legacy Sales / Pharmacy Dispensed** `INV_00_01` IP/OP **117,158** + `INV_00_02` **860,563** lines → **118,121** (+963)
   - [x] **Patient Appointment** `APPOINTMENTS_INFO_01` **150,679** → **150,723** (+44, **0** missing)
 
-  These are **count comparisons** (dump vs documents in the target doctype); the five buttons with a negative gap are explained in *Reading the numbers* above and are the only ones that still need work: Clinical Notes (**33,591 blank notes** + 373 history repeats = −33,937), Reconcile Prescriptions (OP +11 / HIS −1,246 / IP +843 = −392), Service Request (titles on **27,516** SRs), Lab Test (Visit) (14 blank codes + 1 re-priced `LAB-045` → `LAB-024` line) and IP Medical Report (**8** blank-`TRANS_NUM` rows to re-create).
+  These are **count comparisons** (dump vs documents in the target doctype). Four buttons still sit below the dump, and each is explained in *Reading the numbers* above — none of them is a lost row: Clinical Notes (−33,937 = **33,591 blank notes** + 373 history repeats), Reconcile Prescriptions (−392 = OP +11 / HIS −1,246 / IP +843), Lab Test (Visit) (−15 = 14 blank codes + 1 re-priced `LAB-045` → `LAB-024` line) and Service Request (−40 = −500 byte-identical repeats, +460 ERPNext-only). **IP Medical Report is no longer negative**: it read −5 at the 4 Dec re-count and is **+3** now that the **8** blank-`TRANS_NUM` reports were re-created (330 dump → 333 ERPNext); the only open item there is cosmetic (the **27,516** `None - …` SR titles, left as-is by choice).
 
 ---
 
 ## Operator notes
 
 1. Prefer **live Oracle** on serene when Docker `oracle-free` is the dump. Excel is for offline / another site.
+   - **Check this first:** when the Docker daemon is not running, SQL\*Plus never starts and every Oracle query returns **0 rows** instead of an error, so a reconcile looks like "nothing missing". The 4 Dec IP Medical Report re-run was therefore fed the uploaded `/files/MEDICAL_REPORT.xlsx` (330 rows) and reported Oracle 330 / matched 330 / created 8.
 2. **Never** switch Desktop Settings to fix missing icons; Healthcare is seeded for both Apps and Desktop Icons.
 3. RQ worker circular imports: Healthcare `before_job` sets language; long imports use SQL where ORM unpickling fails.
 4. After deleting test Service Requests, re-scan uses `legacy_visit_num` + remapped visit so missing rows reappear; update path fixes titles without duplicates.
@@ -485,7 +491,7 @@ Every button below targets **one** ERPNext doctype. Lab Tests, Observations, Vit
 
 **Visit Complain blank `CODE_NUM` (4 rows, imported with blank `code_num`):** visits 60241, 45877, 53829, 66243 (the last one only has free text “feeling down,  bored, disturbed sleep”).
 
-**IP Medical Report blank `TRANS_NUM`:** patients 184740, 851705, 854846, 857938, 858069, 858187, 858336, 858381 → `MR/{patient}/0/-`. They were imported on 3 Dec (`IPMR-2026-06653`…`06660`) and are **no longer on the site** on 4 Dec — re-run **IP Medical Report** to re-create them (see [Follow-up fixes](#5-ip-medical-report--needs-one-more-run)).
+**IP Medical Report blank `TRANS_NUM`:** patients 184740, 851705, 854846, 857938, 858069, 858187, 858336, 858381 → `MR/{patient}/0/-`. They were imported on 3 Dec (`IPMR-2026-06653`…`06660`), had disappeared by 4 Dec, and were **re-created on 4 Dec** as `IPMR-2026-06652`…`06659` (see *Follow-up fixes* §5).
 
 **Lab blank group/sub (14 rows on 14 visits; skipped at import):** 102338, 104775, 46188, 47560, 48127, 48753, 49019, 52104, 56807, 57277, 57983, 73333, 859338, 86132. Seven of them (**104775**, **47560**, **49019**, **52104**, **56807**, **57277**, **57983**) still carry `LAB_00_04` result lines, so only the blank billing row is absent; the other seven (**102338**, **46188**, **48127**, **48753**, **73333**, **859338**, **86132**) have no lab line at all.
 
