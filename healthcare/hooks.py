@@ -12,6 +12,8 @@ app_license = "GNU GPL V3"
 required_apps = ["frappe/erpnext"]
 
 # Apps
+# 
+# More apps
 # ------------------
 
 add_to_apps_screen = [
