@@ -326,14 +326,15 @@ _MDE_COLUMNS = (
 
 
 def _next_vd_name() -> str:
-	row = frappe.db.sql(
-		"""
-		select max(cast(substring(name, 4) as unsigned))
-		from `tabMedical Diagnosis Entry`
-		where name regexp '^VD-[0-9]+$'
-		"""
+	from healthcare.healthcare.doctype.medical_diagnosis_entry.medical_diagnosis_entry import (
+		sync_vd_naming_series,
 	)
-	return "VD-{0:05d}".format(int(row[0][0] or 0) + 1)
+
+	max_n = sync_vd_naming_series()
+	n = max_n + 1
+	# Keep Series in step with SQL inserts so desk/UI autoname never collides.
+	frappe.db.sql("update `tabSeries` set `current`=%s where name=%s", (n, "VD-"))
+	return "VD-{0:05d}".format(n)
 
 
 def _insert_entry(fields: dict) -> str:
