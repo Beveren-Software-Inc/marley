@@ -227,7 +227,7 @@ One run covers **OP + HIS + IP**.
 3. **HIS vs OP duplicate (`PRESCRIP_ID` on both tables):**
    - Line is **kept** on the HIS PMO.
    - Child field **`is_deduplicate = 1`** is set.
-   - On the UI, **Healthcare Settings → Hide Deduplicate Prescription** hides those child lines on the form. Backend still has them.
+   - On the UI, **Healthcare Settings → Hide Deduplicate Prescription** hides those child lines on the form. Backend still has them. See *Duplicates in the UI — how prescriptions and Clinical Notes are displayed* for every switch and rule.
 4. **HIS-only `PRESCRIP_ID`:** imported with `is_deduplicate = 0`.
 5. **IP:** missing admission medicine lines are created (including depot / long-acting). Existing PMOs only grow; headers are not rewritten.
 6. Re-run only finds what is still missing.
@@ -252,6 +252,117 @@ One run covers **OP + HIS + IP**.
 - **IP — complete:** every dump `TRANS_NUM` (including the 40 blank-`MEDICINE_NUM` rows) is present as a line `reference_no` (**88,622** distinct `reference_no`s on non-cancelled prescriptions against **88,497** dump rows).
 
 The **−392** headline is the net of those three tables (OP **+11**, HIS **−1,246**, IP **+843**) against a dump of 282,851 rows; the only actionable item is the **HIS 435** (run **Reconcile Prescriptions**).
+
+---
+
+## Duplicates in the UI — how prescriptions and Clinical Notes are displayed
+
+The migration **never deletes** an Oracle row to keep a screen tidy. Duplicates stay in the database and are **collapsed while the screen is built**, so every count in this report is a **stored-row** count while the prescription and note screens show one row per real clinical entry. Each collapse is a **Healthcare Settings** checkbox: untick it and the rows come back, because nothing is written when a switch is toggled. The only collapse with no switch behind it is the blank-prescription-line filter listed as *(always)* below.
+
+### The switches (Healthcare Settings → Data Migration)
+
+| Setting | Field | Live on serene (5 Dec 2026) |
+|---|---|---:|
+| Hide Deduplicate Prescription | `hide_deduplicate_prescription` | **1** |
+| Prioritize Main Prescription over HIS | `prioritize_main_prescription_over_his` | **1** |
+| Hide Prescription from HIS | `hide_prescription_from_his` | **0** |
+| Hide Duplicate Notes | `hide_duplicate_notes` | **1** |
+| Prioritize Visit Date on Visit History | `prioritize_visit_date_on_visit_history` | **1** |
+| Hide Notes where Visit History is not linked to Visit Completely | `hide_unlinked_visit_history_notes` | **1** |
+| Hide Notes where Reference is VISIT_00_01_HISTORY | `hide_notes_where_reference_is_visit_00_01_history` | **0** |
+| Hide Note with No Visit | `hide_note_with_no_visit` | **0** |
+
+All of them are plain `Check` fields in `healthcare_settings.json`; the first one (`hide_note_with_no_visit`) sits just above the **Data Migration** section break, the other seven inside it. They are **display switches only** — no import, patch or background job reads them.
+
+### Prescriptions
+
+**Stored.** Every HIS row is kept (see *Rules* above): a HIS line whose `PRESCRIP_ID` also sits on `PATIENT_VISIT_PRESCRIPTION` carries `is_deduplicate = 1` — live **889** lines on **404** HIS PMOs. Nothing is deleted from a HIS PMO to make it look like the OP one.
+
+**Shown.** `get_medication_orders()` in `healthcare/api/patient_medication_order.py` applies, in this order:
+
+| # | Switch | Rule |
+|---|---|---|
+| 1 | `prioritize_main_prescription_over_his` | Per visit (key = `visit_cd`, else `patient_encounter`): if the visit has a non-HIS PMO, **every HIS PMO for that visit is dropped**; if the visit has only HIS, **one line per `PRESCRIP_ID`** survives (medicine code / name when the id is blank), the newest `cr_date` winning. A HIS PMO with no visit key is never dropped (the **3** visit-less HIS rows stay visible). Live: **5,738** HIS PMOs / **27,933** lines sit on a visit that already has a main prescription. |
+| 2 | `hide_deduplicate_prescription` | Across the loaded lines, keep the newest of each duplicate group: (a) a flagged `is_deduplicate` copy of an OP line — a flagged line is hidden even when its OP twin is outside the loaded set, so a visit never shows the HIS half alone; (b) the same `PRESCRIP_ID` repeated on the same calendar day; (c) the same medicine + same written frequency on the same day under a **new** `PRESCRIP_ID` (a second HIS script). "Newest" = `cr_date` → `trans_date` → `creation` → line name. A parent left with no line is dropped, so no empty shell stays on the visit panel. |
+| 3 | `hide_prescription_from_his` | Drops **every** HIS PMO from the list / visit panel. Off on serene, so a HIS script still shows where the visit has no main prescription. |
+| — | *(always)* | Lines with no drug name at all (`drug_name`, `medication`, `old_medicine_name` blank or `-`) are never sent: **5,562** stored lines on **4,646** PMOs — **5,302** on `legacy` PMOs (the **395** empty HIS lines from the Excel runs are inside that number) and **260** on other PMOs — and an empty parent disappears with them. |
+
+The same collapse runs in `get_medication_order_by_id()` (opening one prescription) and `get_medication_order_by_inpatient_or_encounter()` (Current Prescription, merged lines). The Desk form applies it visually too: `patient_medication_order.js → apply_deduplicate_prescription_visibility()` calls `hide()` on every grid row with `is_deduplicate = 1` (the row stays in the document — it is only hidden). The React screens (Prescriptions, Patient Visit panel, OP clinical timeline through `_prescriptions_for_patient`) render what the API returns; there is **no** second dedupe in the frontend.
+
+**Worked example — patient 861610** (the patient with the most flagged lines):
+
+| Switch state | Prescriptions (PMO) | Lines |
+|---|---:|---:|
+| — (stored / nothing hidden) | 18 | 84 |
+| only `hide_deduplicate_prescription` | 8 | 17 |
+| only `prioritize_main_prescription_over_his` | 11 | 44 |
+| only `hide_prescription_from_his` | 11 | 44 |
+| **live (all three as set above)** | **8** | **17** |
+
+The switches overlap — a HIS copy can be hidden by 1 *and* 2 — so the columns are not additive.
+
+### Clinical Notes
+
+**Stored.** **305,347** Clinical Notes; **92,444** of them reference `VISIT_00_01_HISTORY`, because Oracle writes the same progress note into a new version row instead of updating the old one.
+
+**Shown.** `_dedupe_progress_notes()` in `healthcare/api/op_clinical_timeline.py` (called by `get_clinical_notes()` in `healthcare/api/clinical_note.py`):
+
+| Switch | Rule |
+|---|---|
+| `hide_duplicate_notes` | Group by **patient + calendar day**, then union the notes whose text is **equal or nested** (HTML stripped, `\r\n` normalised, runs of spaces / newlines collapsed, lower-cased). One note survives per group, in this order: a **Patient Visit** note → else a **blank-reference** note → else another reference → else the **latest `VISIT_00_01_HISTORY`** copy (`posting_date` → `creation` → `name`). Live floor: **≥ 72,515** rows share their day + text with another row (**29,100** groups); nested text hides more. |
+| `prioritize_visit_date_on_visit_history` | A history note linked to a Patient Visit is shown on the **visit date** (time from `CR_DATE` kept) and **one note per visit** survives: the visit's own progress note wins, otherwise the latest history copy. |
+| `hide_unlinked_visit_history_notes` | Drops history notes whose `VISIT_00_01_HISTORY` row has no `patient_visit` and no `visit_num` that matches a Patient Visit — live **384** notes. |
+| `hide_notes_where_reference_is_visit_00_01_history` | Drops every history-referenced note that has a Patient Visit / blank twin, and keeps only the latest when every copy is history. **Off** on serene. |
+| `hide_note_with_no_visit` | Drops OP notes with no visit link at all (unresolved `OPDX-*` rows). **Off** on serene, and OP visit listings keep unlinked notes anyway (`include_notes_without_visit`). |
+
+`get_clinical_note()` (open one note) also applies the visit-date rule, so the drawer shows the same date as the list.
+
+**Totals and paging.** With any of these on, the endpoint loads the filtered set, collapses it, and only then slices `limit` / `offset` — so `total_count` is the **collapsed** count and the pager matches the rows on screen. With all of them off the count is a plain `get_all` count and paging happens in SQL (cheaper); switching one on therefore makes that first query heavier, but it is a per-patient / per-filter scan, never a site-wide pass.
+
+**Worked example — patient 858598** (236 non-blank notes; **63** of them dated 2023-06-14 with just **2** distinct texts):
+
+| Switch state | Notes shown |
+|---|---:|
+| — (stored / nothing hidden) | 236 |
+| only `hide_duplicate_notes` | 54 |
+| only `hide_notes_where_reference_is_visit_00_01_history` | 45 |
+| only `hide_unlinked_visit_history_notes` | 236 (all his history rows are linked) |
+| only `prioritize_visit_date_on_visit_history` | 37 |
+| **live (all four as set above)** | **37** |
+
+### Using this when someone reports "missing" data
+
+1. A row hidden by a switch **is still there** — find it in the doctype's List view, or with the SQL below. Opening the PMO in Desk with **Hide Deduplicate Prescription** unticked shows the flagged line.
+2. One row is often hidden by **two** switches (a flagged HIS copy on a visit that also has a main Rx), so never add the columns up.
+3. Counts on the prescription / note screens are **expected** to be lower than the dump; the tables in this report are SQL counts, so compare those.
+4. Re-importing or deleting to "fix" a screen only creates a real duplicate. If a switch hides too much, untick it — no data changes.
+
+Read-only checks (the figures quoted above):
+
+```sql
+-- 1) HIS lines the OP table also holds (what Hide Deduplicate Prescription hides)
+--    expected: 889 lines on 404 HIS PMOs
+select count(*) from `tabInpatient Medication Order Entry` l
+  join `tabPatient Medication Order` p on p.name = l.parent
+ where p.docstatus < 2 and ifnull(l.is_deduplicate, 0) = 1;
+
+-- 2) HIS prescriptions on a visit that already has a main prescription
+--    expected: 5,738 PMOs / 27,933 lines
+select count(distinct p.name) from `tabPatient Medication Order` p
+ where p.docstatus < 2 and ifnull(p.patient_visit_prescription_his, 0) = 1
+   and coalesce(nullif(p.visit_cd, ''), p.patient_encounter) <> ''
+   and exists (select 1 from `tabPatient Medication Order` q
+                where q.docstatus < 2 and ifnull(q.patient_visit_prescription_his, 0) = 0
+                  and coalesce(nullif(q.visit_cd, ''), q.patient_encounter)
+                    = coalesce(nullif(p.visit_cd, ''), p.patient_encounter));
+
+-- 3) Clinical Notes sharing day + text with another note (collapse floor)
+--    expected: 72,515 extra rows in 29,100 groups
+select sum(c - 1) from (
+  select count(*) c from `tabClinical Note`
+   where docstatus < 2 and ifnull(note, '') <> ''
+   group by patient, date(posting_date), md5(note) having c > 1) t;
+```
 
 ---
 
@@ -422,7 +533,7 @@ Every button below targets **one** ERPNext doctype. Lab Tests, Observations, Vit
 ### Prescriptions & medicines
 
 - [x] OP `PATIENT_VISIT_PRESCRIPTION` → OP PMOs (**79,307** visits / **164,818** lines, incl. the **37** visit-less prescriptions)
-- [x] HIS `PATIENT_VISIT_PRESCRIPTION_HIS` → HIS PMOs (**5,871** visits / **28,301** lines, incl. the **3** visit-less prescriptions); duplicates kept + `is_deduplicate` + UI hide setting
+- [x] HIS `PATIENT_VISIT_PRESCRIPTION_HIS` → HIS PMOs (**5,871** visits / **28,301** lines, incl. the **3** visit-less prescriptions); duplicates kept + `is_deduplicate` + UI hide setting (*see Duplicates in the UI*)
 - [x] IP `IP_ADMISSION_MEDICINE` → IP PMOs (**2,302** admissions / **88,497** lines; every dump `TRANS_NUM` matched by line `reference_no` — **88,622** distinct numbers)
 - [x] Prescriptions without a visit → **40** PMOs / **40** lines (**37** OP + **3** HIS) via **Prescriptions without visit**
 - [x] Long acting `VISIT_00_04` → Give Out (**3,934** distinct `TRANS_NUM` of **3,935**; skip empty `4161`; all 8 cancellations kept)
