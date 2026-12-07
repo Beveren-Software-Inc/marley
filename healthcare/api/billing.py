@@ -2998,13 +2998,15 @@ def list_dispatched_employee_medication(limit_start=0, limit_page_length=100):
 
 @frappe.whitelist()
 def create_internal_employee_invoice_from_sales_order(sales_order_name):
-    """Create draft internal-employee Sales Invoice from a dispatched POS sales order."""
-    from healthcare.api.sales_order import _load_billable_sales_orders_by_names
-    from healthcare.api.sales_order_cost_center import (
-        apply_accounting_dimensions_from_sales_order_to_sales_invoice,
-        cost_center_from_sales_order,
-        finalize_sales_invoice_cost_centers,
-        sales_invoice_item_from_sales_order_item,
+    """Create draft internal-employee Sales Invoice from a dispatched POS sales order.
+
+    POS pharmacy lines are fulfilled on a Delivery Note first. Those must be
+    invoiced from the DN (same as normal SO billing) — SO→SI mapping skips them
+    so a DN-only order used to throw "No items found".
+    """
+    from healthcare.api.sales_order import (
+        _create_invoices_for_one_sales_order,
+        _load_billable_sales_orders_by_names,
     )
 
     sales_order_name = (sales_order_name or "").strip()
@@ -3021,42 +3023,40 @@ def create_internal_employee_invoice_from_sales_order(sales_order_name):
     so = sales_orders[0]
 
     if not int(getattr(so, "custom_internal_employee_dispensing", 0) or 0):
-        frappe.throw(_("Sales Order {0} is not an internal employee dispensing order").format(sales_order_name))
+        frappe.throw(
+            _("Sales Order {0} is not an internal employee dispensing order").format(sales_order_name)
+        )
 
-    invoice = frappe.new_doc("Sales Invoice")
-    invoice.customer = so.customer
-    if so.company:
-        invoice.company = so.company
-    invoice.posting_date = nowdate()
-    invoice.due_date = invoice.posting_date
-    invoice.custom_internal_employee = 1
-    if getattr(so, "patient", None) and frappe.db.exists("Patient", so.patient):
-        invoice.patient = so.patient
-
-    apply_accounting_dimensions_from_sales_order_to_sales_invoice(so, invoice)
-
-    items_added = 0
-    for item in so.items:
-        line = sales_invoice_item_from_sales_order_item(so, item)
-        if not line:
-            continue
-        invoice.append("items", line)
-        items_added += 1
-
-    if not items_added:
+    created = _create_invoices_for_one_sales_order(so)
+    if not created:
         frappe.throw(_("No items found on Sales Order {0}").format(sales_order_name))
 
-    finalize_sales_invoice_cost_centers(invoice, cost_center_from_sales_order(so))
-    from healthcare.api.receptionist_shift import stamp_receptionist_shift_on_doc
+    invoice_names = []
+    for row in created:
+        name = (row or {}).get("invoice")
+        if not name:
+            continue
+        if frappe.db.has_column("Sales Invoice", "custom_internal_employee"):
+            frappe.db.set_value(
+                "Sales Invoice",
+                name,
+                "custom_internal_employee",
+                1,
+                update_modified=False,
+            )
+        invoice_names.append(name)
+        _assert_invoice_cost_centers_permitted(frappe.get_doc("Sales Invoice", name))
 
-    stamp_receptionist_shift_on_doc(invoice)
-    _assert_invoice_cost_centers_permitted(invoice)
-    invoice.insert(ignore_permissions=True)
+    if not invoice_names:
+        frappe.throw(_("No items found on Sales Order {0}").format(sales_order_name))
+
+    primary = frappe.get_doc("Sales Invoice", invoice_names[0])
     return {
-        "name": invoice.name,
-        "customer": invoice.customer,
-        "grand_total": invoice.grand_total,
+        "name": primary.name,
+        "customer": primary.customer,
+        "grand_total": primary.grand_total,
         "sales_order": so.name,
+        "invoices": invoice_names,
     }
 
 
