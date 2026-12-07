@@ -155,11 +155,14 @@ def _encounter_time_from_row(row: dict) -> str:
 
 def _build_patient_visit_fields(row: dict) -> dict[str, Any]:
 	patient = row.get("patient")
-	encounter_date = row.get("encounter_date")
-	if isinstance(encounter_date, datetime):
-		encounter_date = getdate(encounter_date)
-	elif not encounter_date:
-		encounter_date = _parse_date_value(row.get("encounter_date"))
+	# Excel / Oracle text dates like "03-JUL-26" must be parsed — MySQL rejects them raw.
+	raw_encounter = row.get("encounter_date")
+	if isinstance(raw_encounter, datetime):
+		encounter_date = getdate(raw_encounter)
+	elif isinstance(raw_encounter, date):
+		encounter_date = raw_encounter
+	else:
+		encounter_date = _parse_date_value(raw_encounter)
 
 	fields: dict[str, Any] = {
 		"case_no": row.get("case_no"),
@@ -185,7 +188,14 @@ def _build_patient_visit_fields(row: dict) -> dict[str, Any]:
 		"daily_transfer_no": _clean_oracle_num(row.get("daily_transfer_no")),
 	}
 
-	practitioner = _resolve_practitioner_by_doctors_id(row.get("visit_doctor_num"))
+	# Always keep Oracle VISIT_DOCTOR_NUM. Practitioner link is best-effort — if the
+	# Healthcare Practitioner did not exist at import time (or is missing), UI falls
+	# back to Oracle User via old_visit_doctor.
+	doctor_num = _clean_oracle_num(row.get("visit_doctor_num"))
+	if doctor_num:
+		fields["old_visit_doctor"] = doctor_num
+
+	practitioner = _resolve_practitioner_by_doctors_id(doctor_num)
 	if practitioner:
 		fields["practitioner"] = practitioner
 		practitioner_name = practitioner_name_from_link(practitioner)
@@ -242,7 +252,165 @@ def ensure_patient_for_legacy_import(file_no: str) -> dict:
 	return {"status": "created", "file_no": file_no, "patient": file_no}
 
 
+def _is_sr_stub_patient_visit(doc_or_row) -> bool:
+	"""True for Service Request auto-created stubs (safe to patch patient too).
+
+	Normal July/Nov VISIT_00_01 imports also have a blank visit_type, so creation
+	day + patient=visit collision are required — never treat the bulk import as stubs.
+	"""
+	patient = (getattr(doc_or_row, "patient", None) or "").strip()
+	name = (getattr(doc_or_row, "name", None) or "").strip()
+	case_no = (getattr(doc_or_row, "case_no", None) or "").strip()
+	if patient and patient in {name, case_no}:
+		return True
+	creation = getattr(doc_or_row, "creation", None)
+	created_day = str(creation)[:10] if creation else ""
+	visit_type = (getattr(doc_or_row, "visit_type", None) or "").strip()
+	return created_day == "2026-12-02" and not visit_type
+
+
+# Never overwrite these on an existing / identity-matched visit.
+_EXISTING_VISIT_LOCK_KEYS = frozenset(
+	{
+		"name",
+		"case_no",
+		"patient",
+		"patient_name",
+		"encounter_date",
+		"encounter_time",
+		"status",
+		"docstatus",
+		"naming_series",
+		"company",
+		"visit_type",  # desk visit type link stays; old_visit_type_ can still blank-fill
+	}
+)
+
+
+def _blank_fill_existing_patient_visit(visit_name: str, fields: dict[str, Any]) -> dict:
+	"""Fill only blank fields on an existing visit. Never duplicates or overwrites."""
+	meta = frappe.get_meta("Patient Visit")
+	wanted = ["name", "case_no", "patient", "visit_type", "creation", "docstatus"]
+	for key in fields:
+		if key in _EXISTING_VISIT_LOCK_KEYS:
+			continue
+		if meta.has_field(key) and key not in wanted:
+			wanted.append(key)
+	# Always load the common blank-fill targets even if absent from this row.
+	for key in (
+		"cost_center",
+		"old_visit_doctor",
+		"practitioner",
+		"practitioner_name",
+		"old_visit_type_",
+		"encounter_comment",
+		"patient_name",
+	):
+		if key not in wanted and meta.has_field(key):
+			wanted.append(key)
+
+	current = frappe.db.get_value("Patient Visit", visit_name, wanted, as_dict=True)
+	if not current:
+		return {"status": "exists_skip", "case_no": visit_name, "submitted": False}
+
+	sets: list[str] = []
+	vals: list = []
+
+	# SR stubs only: correct wrong patient=visit collision.
+	if _is_sr_stub_patient_visit(current):
+		incoming_patient = fields.get("patient")
+		if incoming_patient and (current.patient or "") != incoming_patient:
+			sets.append("patient=%s")
+			vals.append(incoming_patient)
+			if meta.has_field("patient_name"):
+				from healthcare.api.service_request_visit_import import _patient_display_name
+
+				pname = _patient_display_name(incoming_patient) or incoming_patient
+				sets.append("patient_name=%s")
+				vals.append(pname)
+
+	for key, incoming in fields.items():
+		if key in _EXISTING_VISIT_LOCK_KEYS or incoming in (None, ""):
+			continue
+		if not meta.has_field(key):
+			continue
+		if current.get(key) not in (None, ""):
+			continue
+		sets.append(f"`{key}`=%s")
+		vals.append(incoming)
+
+	if not sets:
+		return {
+			"status": "exists_skip",
+			"case_no": visit_name,
+			"submitted": cint(current.docstatus) == 1,
+		}
+
+	vals.append(visit_name)
+	frappe.db.sql(
+		f"update `tabPatient Visit` set {', '.join(sets)} where name=%s",
+		tuple(vals),
+	)
+	return {
+		"status": "updated",
+		"case_no": visit_name,
+		"submitted": cint(current.docstatus) == 1,
+	}
+
+
+def _existing_visit_by_identity(
+	patient: str,
+	encounter_date,
+	visit_type_code: str | None,
+	*,
+	oracle_case_no: str | None = None,
+) -> str | None:
+	"""Same patient + date + visit type (legacy code or Patient Visit Type.legacy_code).
+
+	Desk visits often use a new case_no (e.g. 1005174) while Oracle still has 859204.
+	Also matches when the original already stores Oracle VISIT_NUM in old_trans_num.
+	"""
+	oracle_case_no = _clean_oracle_num(oracle_case_no)
+	if oracle_case_no and frappe.db.has_column("Patient Visit", "old_trans_num"):
+		by_oracle = frappe.db.get_value(
+			"Patient Visit",
+			{"old_trans_num": oracle_case_no, "docstatus": ("<", 2)},
+			"name",
+		)
+		if by_oracle:
+			return by_oracle
+
+	patient = (patient or "").strip()
+	day = str(getdate(encounter_date))[:10] if encounter_date else ""
+	type_key = _clean_oracle_num(visit_type_code)
+	if not patient or not day or not type_key:
+		return None
+	rows = frappe.db.sql(
+		"""
+		select pv.name
+		from `tabPatient Visit` pv
+		left join `tabPatient Visit Type` pvt on pvt.name = pv.visit_type
+		where pv.docstatus < 2
+			and pv.patient = %s
+			and pv.encounter_date = %s
+			and (
+				ifnull(pv.old_visit_type_, '') = %s
+				or ifnull(pvt.legacy_code, '') = %s
+			)
+		order by pv.creation asc
+		limit 1
+		""",
+		(patient, day, type_key, type_key),
+	)
+	return rows[0][0] if rows else None
+
+
 def upsert_patient_visit_from_row(row: dict) -> dict:
+	"""Create only when no visit exists for this case_no or identity.
+
+	If a visit already exists (same case_no, or same patient + date + visit type),
+	never create another — only blank-fill missing values from Oracle.
+	"""
 	case_no = row.get("case_no")
 	patient = row.get("patient")
 	patient_created = False
@@ -259,25 +427,38 @@ def upsert_patient_visit_from_row(row: dict) -> dict:
 	if not fields.get("encounter_date"):
 		return {"status": "skip_no_date", "case_no": case_no}
 
+	existing_name = None
 	if frappe.db.exists("Patient Visit", case_no):
-		doc = frappe.get_doc("Patient Visit", case_no)
-		for key, value in fields.items():
-			if key == "case_no":
-				continue
-			doc.set(key, value)
-		doc.flags.ignore_mandatory = True
-		doc.flags.ignore_links = True
-		doc.flags.from_legacy_import = True
-		doc.save(ignore_permissions=True)
-		action = "updated"
+		existing_name = case_no
 	else:
-		doc = frappe.new_doc("Patient Visit")
-		doc.update(fields)
-		doc.flags.ignore_mandatory = True
-		doc.flags.ignore_links = True
-		doc.flags.from_legacy_import = True
-		doc.insert(ignore_permissions=True)
-		action = "created"
+		existing_name = _existing_visit_by_identity(
+			patient,
+			fields.get("encounter_date"),
+			fields.get("old_visit_type_") or row.get("old_visit_type_"),
+			oracle_case_no=case_no,
+		)
+
+	if existing_name:
+		outcome = _blank_fill_existing_patient_visit(existing_name, fields)
+		outcome["patient_created"] = False
+		outcome["matched_visit"] = existing_name
+		if existing_name != case_no:
+			try:
+				from healthcare.api.visit_diagnosis_sync import _remember_oracle_visit_number
+
+				_remember_oracle_visit_number(existing_name, case_no)
+			except Exception:
+				pass
+			outcome["identity_match"] = 1
+		return outcome
+
+	doc = frappe.new_doc("Patient Visit")
+	doc.update(fields)
+	doc.flags.ignore_mandatory = True
+	doc.flags.ignore_links = True
+	doc.flags.from_legacy_import = True
+	doc.insert(ignore_permissions=True)
+	action = "created"
 
 	submitted = False
 	if doc.docstatus == 0:
@@ -377,7 +558,7 @@ def run_patient_visit_import_batch(offset: int = 0) -> dict:
 	if not batch_keys:
 		return {"processed": offset, "done": True, "batch_count": 0}
 
-	created = updated = skip_no_patient = skip_no_date = submitted = patients_created = 0
+	created = updated = exists_skip = skip_no_patient = skip_no_date = submitted = patients_created = 0
 	errors: list[str] = []
 
 	for case_no in batch_keys:
@@ -389,6 +570,8 @@ def run_patient_visit_import_batch(offset: int = 0) -> dict:
 				created += 1
 			elif status == "updated":
 				updated += 1
+			elif status == "exists_skip":
+				exists_skip += 1
 			elif status == "skip_no_patient":
 				skip_no_patient += 1
 			elif status == "skip_no_date":
@@ -409,9 +592,93 @@ def run_patient_visit_import_batch(offset: int = 0) -> dict:
 		"batch_count": len(batch_keys),
 		"created": created,
 		"updated": updated,
+		"exists_skip": exists_skip,
 		"skip_no_patient": skip_no_patient,
 		"skip_no_date": skip_no_date,
 		"submitted": submitted,
 		"patients_created": patients_created,
 		"errors": len(errors),
+	}
+
+
+@frappe.whitelist()
+def backfill_old_visit_doctor_from_dump(dry_run: int | bool = 0) -> dict:
+	"""Fill ``old_visit_doctor`` on visits that have no Consultation Doctor.
+
+	Only updates rows where ``practitioner`` is blank and ``old_visit_doctor`` is
+	blank. Source is Desktop / uploaded VISIT_00_01 (VISIT_DOCTOR_NUM). Does not
+	rewrite practitioner or other fields.
+	"""
+	_require_admin()
+	dry_run = int(dry_run or 0)
+
+	from healthcare.api.stub_visit_patient_cleanup import _dump_visit_row_map
+
+	targets = frappe.db.sql(
+		"""
+		select name, case_no
+		from `tabPatient Visit`
+		where ifnull(practitioner, '') = ''
+			and ifnull(old_visit_doctor, '') = ''
+		""",
+		as_dict=True,
+	)
+	keys: set[str] = set()
+	for row in targets:
+		for key in (row.case_no, row.name):
+			cleaned = _clean_oracle_num(key)
+			if cleaned:
+				keys.add(cleaned)
+
+	dump_rows = _dump_visit_row_map(keys)
+	updates: list[tuple[str, str]] = []
+	missing_dump = 0
+	for row in targets:
+		doctor = None
+		for key in (_clean_oracle_num(row.case_no), _clean_oracle_num(row.name)):
+			if not key:
+				continue
+			raw = dump_rows.get(key) or {}
+			doctor = _clean_oracle_num(raw.get("visit_doctor_num"))
+			if doctor:
+				break
+		if not doctor:
+			missing_dump += 1
+			continue
+		updates.append((doctor, row.name))
+
+	if dry_run:
+		return {
+			"dry_run": 1,
+			"blank_practitioner": len(targets),
+			"will_update": len(updates),
+			"missing_dump_doctor": missing_dump,
+			"sample": [{"visit": v, "old_visit_doctor": d} for d, v in updates[:20]],
+		}
+
+	updated = 0
+	for start in range(0, len(updates), 500):
+		chunk = updates[start : start + 500]
+		for doctor, visit_name in chunk:
+			frappe.db.sql(
+				"""
+				update `tabPatient Visit`
+				set old_visit_doctor=%s
+				where name=%s
+					and ifnull(practitioner, '') = ''
+					and ifnull(old_visit_doctor, '') = ''
+				""",
+				(doctor, visit_name),
+			)
+			updated += 1
+		frappe.db.commit()
+
+	return {
+		"blank_practitioner": len(targets),
+		"updated": updated,
+		"missing_dump_doctor": missing_dump,
+		"sample": [{"visit": v, "old_visit_doctor": d} for d, v in updates[:20]],
+		"message": _("Updated old_visit_doctor on {0} Patient Visits (blank Consultation Doctor only).").format(
+			updated
+		),
 	}

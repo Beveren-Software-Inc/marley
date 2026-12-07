@@ -12,6 +12,39 @@ function patient_visit_set_grid_editable_fields(frm, fieldname, editable_fields)
 	}
 }
 
+/** When Consultation Doctor is blank, show Oracle User name for old_visit_doctor. */
+function apply_legacy_visit_doctor_fallback(frm) {
+	if (!frm || !frm.doc) {
+		return;
+	}
+	if (frm.doc.practitioner) {
+		frm.set_df_property('practitioner', 'description', '');
+		return;
+	}
+	const doctor_num = (frm.doc.old_visit_doctor || '').toString().trim();
+	if (!doctor_num) {
+		frm.set_df_property('practitioner', 'description', '');
+		return;
+	}
+	frappe.call({
+		method: 'healthcare.api.usr_00_01_import.get_oracle_user_name',
+		args: { user_num: doctor_num },
+		callback(r) {
+			const name = ((r && r.message) || '').toString().trim();
+			const label = name || doctor_num;
+			if (!(frm.doc.practitioner_name || '').toString().trim()) {
+				frm.doc.practitioner_name = label;
+				frm.refresh_field('practitioner_name');
+			}
+			frm.set_df_property(
+				'practitioner',
+				'description',
+				__('Legacy Oracle doctor {0}: {1}', [doctor_num, label])
+			);
+		},
+	});
+}
+
 frappe.ui.form.on('Patient Visit', {
 	onload: function(frm) {
 		if (!frm.doc.__islocal && frm.doc.docstatus === 1 &&
@@ -224,6 +257,8 @@ frappe.ui.form.on('Patient Visit', {
 			);
 		}
 
+		apply_legacy_visit_doctor_fallback(frm);
+
 		var table_list = ["drug_prescription", "lab_test_prescription", "procedure_prescription", "therapies"]
 			.filter((field) => patient_visit_has_field(frm, field));
 		apply_code_sm_filter_to_child(frm, "priority", table_list, "Priority")
@@ -241,7 +276,14 @@ frappe.ui.form.on('Patient Visit', {
 	practitioner: function(frm) {
 		if (!frm.doc.practitioner) {
 			frm.set_value('practitioner_name', '');
+			apply_legacy_visit_doctor_fallback(frm);
+		} else {
+			frm.set_df_property('practitioner', 'description', '');
 		}
+	},
+
+	old_visit_doctor: function(frm) {
+		apply_legacy_visit_doctor_fallback(frm);
 	},
 	set_appointment_fields: function(frm) {
 		if (frm.doc.appointment) {

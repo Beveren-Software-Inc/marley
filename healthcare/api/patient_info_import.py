@@ -207,7 +207,14 @@ def _parse_date_value(value: Any, *, datemode: int = 0):
 	try:
 		return getdate(text)
 	except Exception:
-		return None
+		pass
+	# Oracle / Excel exports often use DD-MON-YY (e.g. 03-JUL-26).
+	for fmt in ("%d-%b-%y", "%d-%b-%Y", "%d/%b/%y", "%d/%b/%Y", "%Y-%m-%d"):
+		try:
+			return datetime.strptime(text, fmt).date()
+		except ValueError:
+			continue
+	return None
 
 
 def _parse_datetime_value(value: Any, *, datemode: int = 0) -> datetime | None:

@@ -957,14 +957,78 @@ def _op_visit_diff() -> dict[str, Any]:
 	}
 
 
+def _erpnext_visits_needing_doctor_or_branch() -> list[dict]:
+	"""Existing visits missing Consultation Doctor and/or Cost Center (blank-fill candidates)."""
+	return frappe.db.sql(
+		"""
+		select name, case_no, patient, practitioner, old_visit_doctor, cost_center
+		from `tabPatient Visit`
+		where docstatus < 2
+			and (
+				ifnull(practitioner, '') = ''
+				or ifnull(cost_center, '') = ''
+			)
+		""",
+		as_dict=True,
+	)
+
+
+def _op_visit_patch_keys() -> list[str]:
+	"""Visit numbers that exist in ERPNext but still need doctor and/or branch from Oracle."""
+	candidates = _erpnext_visits_needing_doctor_or_branch()
+	if not candidates:
+		return []
+	keys: list[str] = []
+	seen: set[str] = set()
+	for row in candidates:
+		for raw in (row.case_no, row.name):
+			key = _norm_key(raw)
+			if key and key not in seen:
+				seen.add(key)
+				keys.append(key)
+	if not keys:
+		return []
+
+	# Only keep keys Oracle actually has (and has doctor and/or branch to fill).
+	oracle_rows = _visit_rows_for_keys(keys)
+	by_key = {_norm_key(r.get("VISIT_NUM")): r for r in oracle_rows if _norm_key(r.get("VISIT_NUM"))}
+	patchable: list[str] = []
+	cand_by_key = {}
+	for row in candidates:
+		for raw in (row.case_no, row.name):
+			key = _norm_key(raw)
+			if key and key not in cand_by_key:
+				cand_by_key[key] = row
+
+	for key, erp in cand_by_key.items():
+		raw = by_key.get(key)
+		if not raw:
+			continue
+		doctor = _clean_oracle_num(raw.get("VISIT_DOCTOR_NUM"))
+		branch = _clean_oracle_num(raw.get("BRANCH_NUM"))
+		needs_doctor = not (erp.practitioner or "").strip()
+		needs_branch = not (erp.cost_center or "").strip()
+		# Doctor: fill practitioner when possible, else at least old_visit_doctor.
+		if (needs_doctor and doctor) or (needs_branch and branch):
+			patchable.append(key)
+	return sorted(patchable, key=_sort_key)
+
+
 def _visit_rows_for_keys(keys: list[str]) -> list[dict[str, str]]:
 	if not keys:
 		return []
-	return _fetch_rows(
-		OP_VISIT_SYNC.oracle_table,
-		where=f"{OP_VISIT_SYNC.oracle_key} in ({_in_clause(keys)})",
-		order_by=OP_VISIT_SYNC.oracle_key,
-	)
+	rows: list[dict[str, str]] = []
+	chunk_size = 400
+	for start in range(0, len(keys), chunk_size):
+		chunk = keys[start : start + chunk_size]
+		rows.extend(
+			_fetch_rows(
+				OP_VISIT_SYNC.oracle_table,
+				where=f"{OP_VISIT_SYNC.oracle_key} in ({_in_clause(chunk)})",
+				order_by=OP_VISIT_SYNC.oracle_key,
+			)
+		)
+	return rows
 
 
 def _row_from_oracle_visit(raw: dict[str, str]) -> dict[str, Any]:
@@ -1018,6 +1082,8 @@ def _compare_op_visits(sample_limit: int) -> dict:
 			}
 		)
 
+	patch_keys = _op_visit_patch_keys()
+
 	return {
 		"label": OP_VISIT_SYNC.label,
 		"doctype": OP_VISIT_SYNC.doctype,
@@ -1027,12 +1093,14 @@ def _compare_op_visits(sample_limit: int) -> dict:
 		"source_count": len(oracle_keys),
 		"target_count": len(erpnext_keys),
 		"missing_count": len(missing_keys),
+		"patchable_count": len(patch_keys),
 		"extra_count": len(extra_keys),
 		"matched_by_identity": len(diff["matched_oracle"]),
 		"match_note": _(
 			"VISIT_NUM ↔ case_no, or the same patient, date and visit type"
 		),
 		"missing_keys": sample_keys,
+		"patchable_keys": patch_keys[:sample_limit] if sample_limit else patch_keys,
 		"extra_keys": extra_keys[:sample_limit] if sample_limit else extra_keys,
 		"missing": missing,
 		"importable_count": len(missing_keys),
@@ -1122,11 +1190,18 @@ def _import_op_visits(dry_run: int, limit: int, files=None) -> dict:
 	limit = cint(limit)
 
 	missing_keys = sorted(_op_visit_diff()["missing_keys"], key=_sort_key)
+	patch_keys = _op_visit_patch_keys()
+	# Create missing first, then blank-fill doctor/branch on existing (no duplicates).
+	all_keys = list(missing_keys)
+	missing_set = set(missing_keys)
+	for key in patch_keys:
+		if key not in missing_set:
+			all_keys.append(key)
 	if limit:
-		missing_keys = missing_keys[:limit]
+		all_keys = all_keys[:limit]
 
 	if dry_run:
-		rows = _visit_rows_for_keys(missing_keys[:SAMPLE_LIMIT])
+		rows = _visit_rows_for_keys(all_keys[:SAMPLE_LIMIT])
 		patients = _patient_names([_clean_oracle_num(row.get("VISIT_PATIENT_NUM")) for row in rows])
 		preview = []
 		for row in rows:
@@ -1139,9 +1214,15 @@ def _import_op_visits(dry_run: int, limit: int, files=None) -> dict:
 					"encounter_date": (row.get("VISIT_DATE") or "")[:19],
 				}
 			)
-		return {"dry_run": True, "total": len(missing_keys), "preview": preview}
+		return {
+			"dry_run": True,
+			"total": len(all_keys),
+			"missing_count": len(missing_keys),
+			"patchable_count": len(patch_keys),
+			"preview": preview,
+		}
 
-	if not missing_keys:
+	if not all_keys:
 		_set_progress("op_visit", {"state": "finished", "processed": 0, "total": 0, "created": 0})
 		return {
 			"queued": False,
@@ -1155,24 +1236,37 @@ def _import_op_visits(dry_run: int, limit: int, files=None) -> dict:
 			},
 		}
 
-	if len(missing_keys) > INLINE_IMPORT_LIMIT:
-		_set_progress("op_visit", {"state": "queued", "processed": 0, "total": len(missing_keys)})
+	if len(all_keys) > INLINE_IMPORT_LIMIT:
+		_set_progress("op_visit", {"state": "queued", "processed": 0, "total": len(all_keys)})
 		frappe.enqueue(
 			"healthcare.api.oracle_sync.run_op_visit_import",
 			queue="long",
 			timeout=7200,
-			keys=missing_keys,
+			keys=all_keys,
 			files=files,
 		)
-		return {"queued": True, "total": len(missing_keys), "job_key": "op_visit"}
+		return {
+			"queued": True,
+			"total": len(all_keys),
+			"missing_count": len(missing_keys),
+			"patchable_count": len(patch_keys),
+			"job_key": "op_visit",
+		}
 
-	return {"queued": False, "result": _import_op_visit_rows(missing_keys)}
+	return {"queued": False, "result": _import_op_visit_rows(all_keys)}
 
 
 def run_op_visit_import(keys: list[str] | None = None, files=None) -> dict:
 	"""Background entry point (also callable from the bench console)."""
 	with excel_source(files, tables=[OP_VISIT_SYNC.oracle_table]):
-		keys = keys or sorted(_op_visit_diff()["missing_keys"], key=_sort_key)
+		if keys is None:
+			missing_keys = sorted(_op_visit_diff()["missing_keys"], key=_sort_key)
+			patch_keys = _op_visit_patch_keys()
+			keys = list(missing_keys)
+			missing_set = set(missing_keys)
+			for key in patch_keys:
+				if key not in missing_set:
+					keys.append(key)
 		return _import_op_visit_rows(keys)
 
 
