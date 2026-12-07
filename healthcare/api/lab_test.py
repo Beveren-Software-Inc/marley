@@ -2430,22 +2430,37 @@ def get_lab_test(name):
 		}
 		for r in sample_instances
 	]
-	# Include normal_test_items child table (compound test results)
+	# Include normal_test_items child table (compound test results).
+	# When the Lab Test already has a plain scalar custom_result, drop child rows
+	# whose event/name is not this test (sibling formula bleed, e.g. ANC on BASOPHILS).
 	normal_items = getattr(lab_test, 'normal_test_items', None) or []
-	out['normal_test_items'] = [
-		{
-			'lab_test_name': getattr(r, 'lab_test_name', None) or '',
-			'lab_test_event': getattr(r, 'lab_test_event', None) or '',
-			'result_value': getattr(r, 'result_value', None) or '',
-			'result_status': getattr(r, 'result_status', None) or '',
-			'lab_test_uom': getattr(r, 'lab_test_uom', None) or '',
-			'normal_range': getattr(r, 'normal_range', None) or '',
-			'lab_test_comment': getattr(r, 'lab_test_comment', None) or '',
-			'collection_name': getattr(r, 'collection_name', None) or '',
-			'template': getattr(r, 'template', None) or '',
-		}
-		for r in normal_items
-	]
+	scalar_result = (getattr(lab_test, 'custom_result', None) or '').strip()
+	has_plain_scalar = bool(scalar_result) and '<' not in scalar_result
+	own_labels = {
+		(getattr(lab_test, 'lab_test_name', None) or '').strip().lower(),
+		(getattr(lab_test, 'template', None) or '').strip().lower(),
+	}
+	own_labels.discard('')
+	out['normal_test_items'] = []
+	for r in normal_items:
+		event = (getattr(r, 'lab_test_event', None) or '').strip()
+		row_name = (getattr(r, 'lab_test_name', None) or '').strip()
+		label = (event or row_name).strip().lower()
+		if has_plain_scalar and label and label not in own_labels:
+			continue
+		out['normal_test_items'].append(
+			{
+				'lab_test_name': row_name,
+				'lab_test_event': event,
+				'result_value': getattr(r, 'result_value', None) or '',
+				'result_status': getattr(r, 'result_status', None) or '',
+				'lab_test_uom': getattr(r, 'lab_test_uom', None) or '',
+				'normal_range': getattr(r, 'normal_range', None) or '',
+				'lab_test_comment': getattr(r, 'lab_test_comment', None) or '',
+				'collection_name': getattr(r, 'collection_name', None) or '',
+				'template': getattr(r, 'template', None) or '',
+			}
+		)
 	out['is_legacy_import'] = cint(getattr(lab_test, 'is_legacy_import', 0))
 	if out.get('practitioner') and not (out.get('practitioner_name') or '').strip():
 		out['practitioner_name'] = (

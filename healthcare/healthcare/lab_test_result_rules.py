@@ -1538,16 +1538,17 @@ def apply_rules_to_doc(
 		defer_formula_warnings=defer_formula_warnings,
 		result_overrides=result_overrides,
 	)
+	calculated_targets = result.get("calculated_targets") or {}
 	calculated_updates = _sync_calculated_targets_to_lab_tests(
 		doc,
 		rules_dict,
-		result.get("calculated_targets") or {},
+		calculated_targets,
 		service_request=getattr(doc, "service_request", None),
 		lab_test_group=getattr(doc, "lab_test_group", None) or panel_template,
 		persist=persist_siblings,
 	)
 	result["calculated_updates"] = calculated_updates
-	result["calculated_targets"] = result.get("calculated_targets") or {}
+	result["calculated_targets"] = calculated_targets
 	by_event = {
 		_norm_key(r.get("lab_test_event") or r.get("lab_test_name")): r for r in result["items"]
 	}
@@ -1557,24 +1558,35 @@ def apply_rules_to_doc(
 		if updated and updated.get("result_value") is not None:
 			row.result_value = updated["result_value"]
 
-	# Append any new calculated rows not already on the doc
+	# Append new calculated rows that belong on THIS compound lab test only.
+	# Panel sibling formula targets (e.g. ANC while saving NEUTROPHILS) already
+	# sync via custom_result — never copy them onto this doc's normal_test_items
+	# or doctor review shows "BASOPHILS · Neutrophils Absolute Count (ANC)".
 	existing = {_norm_key(r.lab_test_event or r.lab_test_name) for r in doc.normal_test_items or []}
+	calculated_keys = {_norm_key(label) for label in calculated_targets}
 	for item in result["items"]:
 		key = _norm_key(item.get("lab_test_event") or item.get("lab_test_name"))
-		if key and key not in existing:
-			doc.append(
-				"normal_test_items",
-				{
-					"lab_test_name": item.get("lab_test_name") or item.get("lab_test_event"),
-					"lab_test_event": item.get("lab_test_event") or item.get("lab_test_name"),
-					"result_value": item.get("result_value") or "",
-					"lab_test_uom": item.get("lab_test_uom") or "",
-					"normal_range": item.get("normal_range") or "",
-					"lab_test_comment": item.get("lab_test_comment") or "",
-					"template": item.get("template") or doc.template,
-					"require_result_value": 1,
-				},
-			)
+		if not key or key in existing:
+			continue
+		target_label = (item.get("lab_test_event") or item.get("lab_test_name") or "").strip()
+		if key in calculated_keys:
+			sibling_tpl = _template_for_event_label(target_label, panel_template)
+			# Resolves to a Lab Test Template → owned by that sibling (or self via custom_result)
+			if sibling_tpl:
+				continue
+		doc.append(
+			"normal_test_items",
+			{
+				"lab_test_name": item.get("lab_test_name") or item.get("lab_test_event"),
+				"lab_test_event": item.get("lab_test_event") or item.get("lab_test_name"),
+				"result_value": item.get("result_value") or "",
+				"lab_test_uom": item.get("lab_test_uom") or "",
+				"normal_range": item.get("normal_range") or "",
+				"lab_test_comment": item.get("lab_test_comment") or "",
+				"template": item.get("template") or doc.template,
+				"require_result_value": 1,
+			},
+		)
 
 	return result
 

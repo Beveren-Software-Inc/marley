@@ -30,7 +30,24 @@ type NestedResultRow = {
   collection?: string
 }
 
+/**
+ * True when the Lab Test stores its own single value on custom_result.
+ * Sibling formula writes (e.g. ANC) sometimes copy foreign normal_test_items onto
+ * other panel children — those must not win over the test's own scalar result.
+ */
+function hasPlainScalarCustomResult(test: LabTest): boolean {
+  const raw = typeof test.custom_result === 'string' ? test.custom_result.trim() : ''
+  if (!raw || raw.includes('<')) return false
+  return Boolean(stripHtmlToText(raw).trim())
+}
+
 function nestedRowsForTest(test: LabTest): NestedResultRow[] {
+  // Prefer the lab test's own scalar result over contaminated neighbour rows
+  // (same rule as lab print: custom_result wins over repeated normal_test_items).
+  if (hasPlainScalarCustomResult(test)) {
+    return []
+  }
+
   const items = test.normal_test_items || []
   if (items.length > 0) {
     const rows = items
@@ -87,6 +104,11 @@ function referenceRangeLabel(
 }
 
 function flatResultForTest(test: LabTest): string {
+  if (hasPlainScalarCustomResult(test)) {
+    const preview = labTestResultPreview(test)
+    return preview === '—' ? '' : preview
+  }
+
   const items = test.normal_test_items || []
   if (items.length === 1) {
     const value = (items[0].result_value || '').trim()
