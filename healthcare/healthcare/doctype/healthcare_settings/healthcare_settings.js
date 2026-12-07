@@ -2568,165 +2568,7 @@ frappe.ui.form.on('Healthcare Settings', {
 			});
 		}, __('Direct Upload'));
 
-		frm.add_custom_button(__('Lab Price List (OP / IP / BRMC)'), () => {
-			open_direct_sync_excel_upload({
-				dialog_title: __('Lab Price List (OP / IP / BRMC)'),
-				preview_method: 'healthcare.api.lab_test_template_price_update.preview_lab_price_list_update',
-				import_method: 'healthcare.api.lab_test_template_price_update.update_lab_price_list_from_excel',
-				build_confirm_message: (counts) => {
-					const updateSample = (counts.samples_updates || []).join('\n') || __('None');
-					const missingSample = (counts.samples_missing || []).join('\n') || __('None');
-					return __(
-						'Update lab prices from this sheet?\n\n'
-							+ 'Child test OP Price → template OP rate\n'
-							+ 'Child test IP Price → template IP rate\n'
-							+ 'Group line OP → group template OP rate\n'
-							+ 'Group line IP Total → group template IP rate\n'
-							+ 'BrMC → British Medical Center branch OP rate ({0})\n'
-							+ 'A BrMC of 0 clears that branch rate so the group OP rate is used.\n\n'
-							+ 'Excel rows: {1}\n'
-							+ 'Matched groups: {2}\n'
-							+ 'Matched tests: {3}\n'
-							+ 'Templates to change: {4}\n'
-							+ 'OP changes: {5}\n'
-							+ 'IP changes: {6}\n'
-							+ 'BRMC branch changes: {7}\n'
-							+ 'Already matching: {8}\n'
-							+ 'Missing templates: {9}\n\n'
-							+ 'Sample updates:\n{10}\n\n'
-							+ 'Sample missing:\n{11}',
-						[
-							counts.branch || 'British Medical Center W.L.L - SPH',
-							counts.excel_rows || 0,
-							counts.matched_groups || 0,
-							counts.matched_tests || 0,
-							counts.templates_needing_update || 0,
-							counts.would_update_op || 0,
-							counts.would_update_ip || 0,
-							counts.would_update_brmc || 0,
-							counts.unchanged || 0,
-							counts.missing || 0,
-							updateSample,
-							missingSample,
-						]
-					);
-				},
-				build_result_message: (result) => {
-					const updateSample = (result.samples_updates || []).join('\n') || __('None');
-					const missingSample = (result.samples_missing || []).join('\n') || __('None');
-					return __(
-						'Lab price list finished.\n\n'
-							+ 'Updated: {0}\n'
-							+ 'OP: {1}\n'
-							+ 'IP: {2}\n'
-							+ 'BRMC branch: {3}\n'
-							+ 'Unchanged: {4}\n'
-							+ 'Missing: {5}\n'
-							+ 'Errors: {6}\n\n'
-							+ 'Sample updates:\n{7}\n\n'
-							+ 'Sample missing:\n{8}',
-						[
-							result.updated || 0,
-							result.updated_op || 0,
-							result.updated_ip || 0,
-							result.updated_brmc || 0,
-							result.unchanged || 0,
-							result.missing || 0,
-							result.errors || 0,
-							updateSample,
-							missingSample,
-						]
-					);
-				},
-			});
-		}, __('Price Lists'));
-
-		frm.add_custom_button(__('Healthcare Service Prices'), () => {
-			open_direct_sync_excel_upload({
-				dialog_title: __('Healthcare Service Prices'),
-				preview_method:
-					'healthcare.api.healthcare_service_price_update.preview_healthcare_service_price_update',
-				import_method:
-					'healthcare.api.healthcare_service_price_update.update_healthcare_service_prices_from_excel',
-				build_confirm_message: (counts) => {
-					const updateSample = (counts.samples_updates || []).join('\n') || __('None');
-					const missingSample = (counts.samples_missing || []).join('\n') || __('None');
-					return __(
-						'Update Healthcare Service Templates from this price list?\n\n'
-							+ 'Department → IP / OP / IOP\n'
-							+ 'Item Group → template and linked Item\n'
-							+ 'GL Code → Service Income GL Code\n'
-							+ 'Branch Juffair → Serene Hospital - SPH\n'
-							+ 'Branch Jau → Jau Hospital - SPH\n'
-							+ 'Branch All → no cost center\n'
-							+ 'Duration (mins) → Duration, including values stored as text (e.g. IP-0084 = 60)\n'
-							+ 'Doctor Income (Y/N) → Doctor Income\n'
-							+ 'Notes → Notes\n'
-							+ 'NORMAL-REGULAR → IP Rate and Regular category rate\n'
-							+ 'ROYAL/VIP-REGULAR → VIP category rate\n'
-							+ 'OP-STANDARD → OP Rate\n'
-							+ 'JAU HOSPITAL-PATIENTS → IP Rate when NORMAL-REGULAR is empty\n\n'
-							+ 'Excel rows: {0}\n'
-							+ 'Matched templates: {1}\n'
-							+ 'Missing templates: {2}\n'
-							+ 'Templates to change: {3}\n'
-							+ 'IP changes: {4}\n'
-							+ 'OP changes: {5}\n'
-							+ 'Category rate changes: {6}\n'
-							+ 'Item group changes: {7}\n'
-							+ 'Duration changes: {8}\n'
-							+ 'Already matching: {9}\n\n'
-							+ 'Sample updates:\n{10}\n\n'
-							+ 'Sample missing:\n{11}',
-						[
-							counts.excel_rows || 0,
-							counts.matched || 0,
-							counts.missing || 0,
-							counts.templates_needing_update || 0,
-							counts.would_update_ip || 0,
-							counts.would_update_op || 0,
-							counts.would_update_category || 0,
-							counts.would_update_group || 0,
-							counts.would_update_duration || 0,
-							counts.unchanged || 0,
-							updateSample,
-							missingSample,
-						]
-					);
-				},
-				build_result_message: (result) => {
-					const updateSample = (result.samples_updates || []).join('\n') || __('None');
-					const missingSample = (result.samples_missing || []).join('\n') || __('None');
-					return __(
-						'Healthcare service price list finished.\n\n'
-							+ 'Updated: {0}\n'
-							+ 'IP: {1}\n'
-							+ 'OP: {2}\n'
-							+ 'Category rates: {3}\n'
-							+ 'Item groups: {4}\n'
-							+ 'Duration: {5}\n'
-							+ 'Unchanged: {6}\n'
-							+ 'Missing: {7}\n'
-							+ 'Errors: {8}\n\n'
-							+ 'Sample updates:\n{9}\n\n'
-							+ 'Sample missing:\n{10}',
-						[
-							result.updated || 0,
-							result.updated_ip || 0,
-							result.updated_op || 0,
-							result.updated_category || 0,
-							result.updated_group || 0,
-							result.updated_duration || 0,
-							result.unchanged || 0,
-							result.missing || 0,
-							result.errors || 0,
-							updateSample,
-							missingSample,
-						]
-					);
-				},
-			});
-		}, __('Price Lists'));
+		// Price Lists menu removed (Lab Price List / Healthcare Service Prices).
 
 		frm.add_custom_button(__('Admission Transfer - IP_ADMISSION_TRANSFER'), () => {
 			open_direct_excel_upload({
@@ -3008,7 +2850,9 @@ frappe.ui.form.on('Healthcare Settings', {
 							+ 'Visits (Visit No): {1}\n'
 							+ 'Existing visits: {2}\n'
 							+ '{3}'
-							+ 'Visits are created with status Completed and submitted when possible.\n'
+							+ 'Missing visits are created (Completed / submitted when possible). '
+							+ 'Existing visits are never duplicated — only blank Consultation Doctor '
+							+ 'and Cost Center are filled when the Excel has doctor / branch.\n'
 							+ 'Sample Visit Nos: {4}\n\nContinue?',
 						[
 							counts.excel_rows || 0,
@@ -3365,6 +3209,188 @@ frappe.ui.form.on('Healthcare Settings', {
 
 		frm.add_custom_button(__('Repair OP PMO Header Dates'), () => {
 			open_op_pmo_header_date_cleanup(frm);
+		}, __('Cleanup'));
+
+		frm.add_custom_button(__('Cleanup Visit-Number Placeholder Patients'), () => {
+			frappe.call({
+				method: 'healthcare.api.placeholder_patient_cleanup.preview_placeholder_patient_cleanup',
+				freeze: true,
+				freeze_message: __('Scanning placeholder Patients…'),
+				callback(preview) {
+					const counts = preview.message || {};
+					const pmoSample = (counts.pmo_repair_sample || [])
+						.map(
+							(row) =>
+								`PMO ${row.pmo}: ${row.from_patient} → ${row.to_patient} (${row.to_patient_name || ''}) via visit ${row.visit}`
+						)
+						.join('\n');
+					const apptSample = (counts.appointment_sample || [])
+						.map(
+							(row) =>
+								`Appt ${row.appointment}: keep Patient ${row.patient} (${row.patient_name || ''}) on ${row.appointment_date || ''}`
+						)
+						.join('\n');
+					frappe.confirm(
+						__(
+							'These 31 IDs are Oracle visit numbers that were also created as Patient files.\n\n'
+								+ 'Step 1 — Repair leftover links:\n'
+								+ 'Medication Orders still on a placeholder are moved to the visit\'s real patient.\n'
+								+ 'Appointments whose Oracle PATIENT_NUM is that ID stay on that Patient (e.g. BRIANT @ 857892).\n\n'
+								+ 'Step 2 — Delete only empty placeholders (+ orphan Customer).\n\n'
+								+ 'Placeholders existing: {0}\n'
+								+ 'PMO repairs: {1}\n'
+								+ 'Appointments that block delete: {2}\n'
+								+ 'Deletable after repair: {3}\n'
+								+ 'Still blocked after repair: {4}\n'
+								+ 'Customers removable with deletable patients: {5}\n\n'
+								+ 'PMO sample:\n{6}\n\nAppointment sample:\n{7}\n\n'
+								+ 'Run repair + delete empty placeholders?',
+							[
+								counts.existing || 0,
+								counts.pmo_repairs || 0,
+								counts.appointment_blocks || 0,
+								counts.deletable_after_repair || 0,
+								counts.blocked_after_repair || 0,
+								counts.customers_to_remove || 0,
+								pmoSample || __('(none)'),
+								apptSample || __('(none)'),
+							]
+						),
+						() => {
+							frappe.call({
+								method: 'healthcare.api.placeholder_patient_cleanup.run_placeholder_patient_cleanup',
+								args: { dry_run: 0, delete_empty: 1 },
+								freeze: true,
+								freeze_message: __('Repairing links and deleting empty placeholders…'),
+								callback(r) {
+									const m = r.message || {};
+									const deleted = (m.deleted_sample || [])
+										.map((row) => row.patient)
+										.join(', ');
+									const blocked = (m.blocked_sample || [])
+										.map((row) => `${row.patient}: ${row.reason || ''}`)
+										.join('<br>');
+									frappe.msgprint({
+										title: __('Placeholder Patient Cleanup'),
+										indicator: m.patients_deleted || m.pmos_updated ? 'green' : 'orange',
+										message: __(
+											'{0}<br><br>PMOs updated: {1}<br>Patients deleted: {2}<br>Still blocked: {3}.{4}{5}',
+											[
+												(m.message || __('Done.')).replace(/\n/g, '<br>'),
+												m.pmos_updated || 0,
+												m.patients_deleted || 0,
+												m.still_blocked || 0,
+												deleted ? `<br><br><b>${__('Deleted')}</b>: ${frappe.utils.escape_html(deleted)}` : '',
+												blocked ? `<br><br><b>${__('Blocked')}</b><br>${blocked}` : '',
+											]
+										),
+									});
+								},
+							});
+						}
+					);
+				},
+			});
+		}, __('Cleanup'));
+
+		frm.add_custom_button(__('Fix Stub Visit Patients (SR auto-create)'), () => {
+			frappe.call({
+				method: 'healthcare.api.stub_visit_patient_cleanup.preview_stub_visit_patient_cleanup',
+				freeze: true,
+				freeze_message: __('Scanning stub Patient Visits…'),
+				callback(preview) {
+					const counts = preview.message || {};
+					const sample = (counts.sample || [])
+						.map((row) => {
+							const bits = [`Visit ${row.visit}`];
+							if (row.fix_patient) {
+								bits.push(
+									`patient ${row.wrong_patient || '—'} → ${row.correct_patient || '—'} (${row.correct_patient_name || ''})`
+								);
+							}
+							if (row.enrich) {
+								bits.push('backfill cost center/doctor/etc');
+							}
+							return bits.join(': ');
+						})
+						.join('\n');
+					frappe.confirm(
+						__(
+							'Only updates SR auto-created stub visits (wrong patient = visit no, or Dec 2 blank visit type). '
+							+ 'Does not rewrite the bulk VISIT_00_01 import.\n\n'
+							+ 'Corrects patient from VISIT_00_01 when still wrong, and blank-fills cost center, '
+							+ 'practitioner, diagnosis comment, etc. from Desktop/uploaded VISIT_00_01. '
+							+ 'Linked Service Requests are updated when patient changes.\n\n'
+							+ 'Stub visits in scope: {0}\n'
+							+ 'Will update: {1} (patient fixes: {2}, field backfills: {3})\n'
+							+ 'Linked Service Requests (patient change): {4}\n'
+							+ 'Already OK: {5}\n'
+							+ 'Unresolved: {6}\n\n'
+							+ 'Sample:\n{7}\n\nContinue?',
+							[
+								counts.stub_visits || 0,
+								counts.fixable || 0,
+								counts.patient_fixes || 0,
+								counts.enrich_count || 0,
+								counts.linked_service_requests || 0,
+								counts.already_ok || 0,
+								counts.unresolved || 0,
+								sample || __('(none)'),
+							]
+						),
+						() => {
+							if (!(counts.fixable > 0)) {
+								frappe.show_alert({
+									message: __('Nothing to fix'),
+									indicator: 'blue',
+								});
+								return;
+							}
+							frappe.call({
+								method: 'healthcare.api.stub_visit_patient_cleanup.run_stub_visit_patient_cleanup',
+								args: { dry_run: 0 },
+								freeze: true,
+								freeze_message: __('Fixing stub visits…'),
+								callback(r) {
+									const m = r.message || {};
+									const doneSample = (m.sample || [])
+										.slice(0, 15)
+										.map((row) => {
+											const bits = [row.visit];
+											if (row.fix_patient) {
+												bits.push(
+													`${row.from_patient || '—'} → ${row.to_patient || '—'} (${row.to_patient_name || ''})`
+												);
+											}
+											if (row.enrich) {
+												bits.push('enriched');
+											}
+											return bits.join(': ');
+										})
+										.join('<br>');
+									frappe.msgprint({
+										title: __('Stub Visit Cleanup'),
+										indicator: m.visits_updated ? 'green' : 'orange',
+										message: __(
+											'{0}<br><br>Visits updated: {1}<br>Patient fixes: {2}<br>Field backfills: {3}<br>Service Requests updated: {4}<br>Unresolved: {5}<br>Errors: {6}.{7}',
+											[
+												(m.message || __('Done.')).replace(/\n/g, '<br>'),
+												m.visits_updated || 0,
+												m.patient_fixes || 0,
+												m.enrich_count || 0,
+												m.service_requests_updated || 0,
+												m.unresolved || 0,
+												m.errors || 0,
+												doneSample ? `<br><br>${doneSample}` : '',
+											]
+										),
+									});
+								},
+							});
+						}
+					);
+				},
+			});
 		}, __('Cleanup'));
 
 		frm.add_custom_button(__('IP Patient Short Leave — IP_PATIENT_SHORT_LEAVE'), () => {
@@ -10664,7 +10690,13 @@ frappe.tour['Healthcare Settings'] = [
 // longer rendered on the form. Remove a group from this list to bring its
 // buttons back - no backend change is needed.
 // ---------------------------------------------------------------------------
-const ORACLE_SYNC_HIDDEN_GROUPS = ['Direct Upload', 'Migration Analysis', 'ECT'];
+const ORACLE_SYNC_HIDDEN_GROUPS = [
+	'Direct Upload',
+	'Migration Analysis',
+	'ECT',
+	'Data Maintenance',
+	'Price Lists',
+];
 const ORACLE_SYNC_HIDDEN_LABELS = [];
 const ORACLE_SYNC_POLL_INTERVAL = 2000;
 
@@ -14488,7 +14520,7 @@ function open_oracle_op_visit(frm) {
 		title: __('Oracle -> ERPNext: OP Visit'),
 		entity: 'op_visit',
 		intro: `<p class="text-muted small">${__(
-			'Compares Oracle VISIT_00_01 with Patient Visit and creates only the visits that exist in Oracle and are missing in ERPNext. A different visit number still counts as the same visit when the patient, date and visit type match — visits opened in ERPNext after the 2 July import often have a new case number. Visits that exist only in ERPNext are left untouched; patients that do not exist yet are created as minimal Patient records.'
+			'Compares Oracle VISIT_00_01 with Patient Visit and creates only visits that are missing in ERPNext (no duplicates). Existing visits are left as-is, except blank Consultation Doctor / Cost Center are filled when Oracle has the doctor or branch. A different visit number still counts as the same visit when the patient, date and visit type match. Patients that do not exist yet are created as minimal Patient records.'
 		)}</p>`,
 		on_direct: () => run_oracle_op_visit_comparison(frm),
 		on_excel: (files) => run_oracle_op_visit_comparison(frm, files),
@@ -14579,17 +14611,19 @@ function show_oracle_op_visit_report(frm, data, files) {
 				options:
 					'<p class="text-muted small">'
 					+ __(
-						'Compares Oracle VISIT_00_01 with Patient Visit. Only visits that exist in Oracle and are missing in ERPNext will be created. A visit already in ERPNext for the same patient, date and visit type is not imported again, even when the case number differs. Visits that exist only in ERPNext are left untouched.'
+						'Creates only missing visits (no duplicates). Existing visits are not rewritten — blank Consultation Doctor and Cost Center are filled when Oracle has doctor / branch. Same patient + date + visit type is treated as already present even if the case number differs.'
 					)
 					+ '</p>',
 			},
 			{ fieldtype: 'HTML', fieldname: 'report_html' },
 		],
-		primary_action_label: has_missing
-			? __('Import {0} Missing', [data.missing_count])
+		primary_action_label: has_missing || cint(data.patchable_count) > 0
+			? __('Import / Patch {0}', [
+					cint(data.missing_count) + cint(data.patchable_count),
+			  ])
 			: __('Close'),
 		primary_action() {
-			if (!has_missing) {
+			if (!(has_missing || cint(data.patchable_count) > 0)) {
 				dialog.hide();
 				return;
 			}
@@ -14598,7 +14632,14 @@ function show_oracle_op_visit_report(frm, data, files) {
 	});
 
 	dialog.fields_dict.report_html.$wrapper.html(
-		oracle_sync_summary_html(data) + (has_missing ? oracle_op_visit_missing_table_html(data) : '')
+		oracle_sync_summary_html(data)
+			+ (cint(data.patchable_count)
+				? `<div class="alert alert-info">${__(
+						'{0} existing visit(s) will only blank-fill missing Consultation Doctor and/or Cost Center from Oracle (no duplicates, no other fields rewritten).',
+						[data.patchable_count]
+				  )}</div>`
+				: '')
+			+ (has_missing ? oracle_op_visit_missing_table_html(data) : '')
 	);
 	dialog.show();
 }
@@ -14606,8 +14647,15 @@ function show_oracle_op_visit_report(frm, data, files) {
 function confirm_oracle_op_visit_import(frm, dialog, data, files) {
 	frappe.confirm(
 		__(
-			'Import {0} missing visit(s) from {1} into ERPNext?<br><br>Only missing records are created — existing ERPNext visits are never updated or deleted. Patients that do not exist yet are created as minimal Patient records.',
-			[data.missing_count, files ? __('the Excel export') : __('Oracle')]
+			'Import {0} missing visit(s) from {1} into ERPNext?<br><br>'
+				+ 'Only missing records are created — existing visits are never duplicated or deleted.<br>'
+				+ 'Also blank-fill Consultation Doctor / Cost Center on {2} existing visit(s) where Oracle has the doctor or branch and ERPNext is still blank.<br>'
+				+ 'Patients that do not exist yet are created as minimal Patient records.',
+			[
+				data.missing_count,
+				files ? __('the Excel export') : __('Oracle'),
+				data.patchable_count || 0,
+			]
 		),
 		() => {
 			frappe.dom.freeze(__('Importing missing visits from Oracle…'));
@@ -14619,7 +14667,10 @@ function confirm_oracle_op_visit_import(frm, dialog, data, files) {
 					const message = r.message || {};
 					dialog.hide();
 					if (message.queued) {
-						track_oracle_op_visit_import(frm, message.total || data.missing_count);
+						track_oracle_op_visit_import(
+							frm,
+							message.total || cint(data.missing_count) + cint(data.patchable_count)
+						);
 						return;
 					}
 					show_oracle_op_visit_result(frm, message.result || {});

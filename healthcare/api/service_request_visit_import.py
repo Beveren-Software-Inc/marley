@@ -342,7 +342,46 @@ def _remember_oracle_visit_on_duplicate(visit_name: str, oracle_visit_num: str) 
 	)
 
 
+def _patient_from_visit_00_01_history(visit_num: str) -> str | None:
+	"""VISIT_00_01_HISTORY.patient for this Oracle visit number."""
+	visit_num = _clean_oracle_num(visit_num)
+	if not visit_num or not frappe.db.exists("DocType", "VISIT_00_01_HISTORY"):
+		return None
+	rows = frappe.db.sql(
+		"""
+		select patient from `tabVISIT_00_01_HISTORY`
+		where visit_num=%s and ifnull(patient, '') != ''
+		order by cr_date desc
+		limit 1
+		""",
+		visit_num,
+	)
+	return _clean_oracle_num(rows[0][0]) if rows else None
+
+
+def _patient_from_visit_00_01_dump(visit_num: str) -> str | None:
+	"""VISIT_PATIENT_NUM from an uploaded VISIT_00_01 Excel (same map as stub cleanup)."""
+	visit_num = _clean_oracle_num(visit_num)
+	if not visit_num:
+		return None
+	try:
+		from healthcare.api.stub_visit_patient_cleanup import _dump_visit_patient_map
+
+		return _dump_visit_patient_map({visit_num}).get(visit_num)
+	except Exception:
+		return None
+
+
 def _sql_patient_for_visit(patient_visit: str | None, visit_num: str) -> str | None:
+	"""Patient for a Service Request: linked visit, else VISIT_00_01 by visit number.
+
+	Lookup order when there is no Patient Visit (or it has no patient):
+	1. Live/source ``VISIT_00_01.VISIT_PATIENT_NUM``
+	2. ``VISIT_00_01_HISTORY.patient``
+	3. Uploaded ``VISIT_00_01`` dump Excel
+
+	Never fall back to a Patient whose name equals the visit number.
+	"""
 	if patient_visit:
 		rows = frappe.db.sql(
 			"select patient from `tabPatient Visit` where name=%s limit 1",
@@ -350,14 +389,11 @@ def _sql_patient_for_visit(patient_visit: str | None, visit_num: str) -> str | N
 		)
 		if rows and rows[0][0]:
 			return rows[0][0]
-	patient = _patient_from_oracle_visit(visit_num)
-	if patient:
-		return patient
-	if visit_num:
-		found = frappe.db.sql("select name from `tabPatient` where name=%s limit 1", visit_num)
-		if found:
-			return found[0][0]
-	return None
+	return (
+		_patient_from_oracle_visit(visit_num)
+		or _patient_from_visit_00_01_history(visit_num)
+		or _patient_from_visit_00_01_dump(visit_num)
+	)
 
 
 def _oracle_visit_01_row(visit_num: str) -> dict | None:
@@ -583,53 +619,20 @@ def ensure_patient_visit_for_legacy_service_import(
 	*,
 	order_date: Any = None,
 ) -> dict:
-	"""Create a minimal Patient Visit when VISIT_00_02 references an unknown visit."""
+	"""Resolve an existing Patient Visit only — never auto-create stubs.
+
+	Older imports set ``patient = visit_num``, which collided with real Patients
+	who share that file number. Missing visits stay unlinked on the Service Request.
+	"""
 	visit_num = _clean_oracle_num(visit_num)
 	if not visit_num:
 		return {"status": "skip", "visit": None, "created": False}
 
-	existing = _resolve_patient_visit(visit_num)
+	existing = _resolve_patient_visit(visit_num) or _sql_resolve_patient_visit(visit_num)
 	if existing:
 		return {"status": "existing", "visit": existing, "created": False}
 
-	patient_created = False
-	patient_result = ensure_patient_for_legacy_import(visit_num)
-	if patient_result.get("status") == "created":
-		patient_created = True
-	elif patient_result.get("status") not in ("existing", "created"):
-		return {"status": "skip_no_patient", "visit": None, "created": False}
-
-	encounter_date, encounter_time = _order_date_time_from_cr_date(order_date)
-	doc = frappe.new_doc("Patient Visit")
-	doc.case_no = visit_num
-	doc.patient = visit_num
-	doc.encounter_date = encounter_date
-	doc.encounter_time = encounter_time
-	doc.status = "Completed"
-	company = _default_company()
-	if company:
-		doc.company = company
-	doc.flags.ignore_mandatory = True
-	doc.flags.ignore_links = True
-	doc.flags.from_legacy_import = True
-	doc.insert(ignore_permissions=True)
-
-	submitted = False
-	try:
-		doc.flags.ignore_validate = True
-		doc.flags.from_legacy_import = True
-		doc.submit()
-		submitted = True
-	except Exception:
-		frappe.log_error(title=f"Legacy service-request visit submit failed: {visit_num}")
-
-	return {
-		"status": "created",
-		"visit": doc.name,
-		"created": True,
-		"patient_created": patient_created,
-		"submitted": submitted,
-	}
+	return {"status": "missing", "visit": None, "created": False}
 
 
 def _find_existing_service_request(patient_visit: str, sr_num: str) -> str | None:
@@ -754,12 +757,26 @@ def upsert_service_request_from_row(
 		return {"status": "skip", "visit_num": visit_num, "sr_num": sr_num}
 
 	# Prefer the remapped Patient Visit (same patient + date). Do not create a visit.
+	# If no visit exists, leave patient_visit blank (unlink) and take patient from
+	# VISIT_00_01 by visit number (live / history / dump) — never patient=visit_num.
 	# If that visit already has this SR_NUM, update it — never create a duplicate.
 	patient_visit = _sql_resolve_patient_visit(visit_num)
-	patient = _sql_patient_for_visit(patient_visit, visit_num) or visit_num
+	patient = _sql_patient_for_visit(patient_visit, visit_num)
+	patient_created = False
+	if patient and not frappe.db.exists("Patient", patient):
+		# Create the real VISIT_00_01 patient file number if missing — not the visit number.
+		created = ensure_patient_for_legacy_import(patient)
+		patient_created = created.get("status") == "created"
+		patient = created.get("patient") or patient
+	if not patient or not frappe.db.exists("Patient", patient):
+		return {
+			"status": "skip_no_patient",
+			"visit_num": visit_num,
+			"sr_num": sr_num,
+		}
 	fields = _build_service_request_fields(
 		row,
-		patient_visit=patient_visit or visit_num,
+		patient_visit=patient_visit or "",
 		patient=patient,
 		template_index=template_index,
 	)
@@ -772,7 +789,7 @@ def upsert_service_request_from_row(
 			"sr_num": sr_num,
 			"name": existing,
 			"visit_created": False,
-			"patient_created": False,
+			"patient_created": patient_created,
 			"submitted": True,
 		}
 
@@ -783,7 +800,7 @@ def upsert_service_request_from_row(
 		"sr_num": sr_num,
 		"name": name,
 		"visit_created": False,
-		"patient_created": False,
+		"patient_created": patient_created,
 		"submitted": True,
 	}
 
