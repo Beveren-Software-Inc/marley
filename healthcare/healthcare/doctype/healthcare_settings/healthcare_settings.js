@@ -3211,6 +3211,64 @@ frappe.ui.form.on('Healthcare Settings', {
 			open_op_pmo_header_date_cleanup(frm);
 		}, __('Cleanup'));
 
+		frm.add_custom_button(__('Delete User-Created Duplicate Visits'), () => {
+			open_direct_sync_excel_upload({
+				dialog_title: __('Delete User-Created Duplicate Visits'),
+				preview_method:
+					'healthcare.api.user_created_visit_cleanup.preview_user_created_visit_cleanup',
+				import_method:
+					'healthcare.api.user_created_visit_cleanup.run_user_created_visit_cleanup',
+				freeze_message: __('Reading visit list…'),
+				import_freeze_message: __('Deleting duplicate visits…'),
+				build_confirm_message: (counts) => {
+					const blocked = (counts.blocked_sample || [])
+						.map(
+							(row) =>
+								`${row.visit} (${row.patient || '—'}): ${row.block_reason || __('linked docs')}`
+						)
+						.join('\n');
+					return __(
+						'Delete user-created Patient Visits listed in the Excel (column ID)?\n\n'
+							+ 'These are treated as duplicates of Oracle / desk visits.\n'
+							+ 'Submitted visits are cancelled then deleted. Visits with Service Requests, '
+							+ 'Medication Orders, Clinical Notes, Lab Tests or invoices are skipped.\n\n'
+							+ 'Excel IDs: {0}\n'
+							+ 'Found in ERPNext: {1}\n'
+							+ 'Missing: {2}\n'
+							+ 'Will delete: {3} (draft: {4}, submitted: {5})\n'
+							+ 'Blocked (linked docs): {6}\n\n'
+							+ 'Blocked sample:\n{7}\n\nContinue?',
+						[
+							counts.excel_ids || 0,
+							counts.existing || 0,
+							counts.missing || 0,
+							counts.deletable || 0,
+							counts.draft || 0,
+							counts.submitted || 0,
+							counts.blocked || 0,
+							blocked || __('(none)'),
+						]
+					);
+				},
+				build_result_message: (result) => {
+					const sample = (result.sample || [])
+						.map((row) => `${row.visit}: ${row.action || 'deleted'}`)
+						.join('<br>');
+					return __(
+						'{0}<br><br>Deleted: {1}<br>Blocked: {2}<br>Missing: {3}<br>Errors: {4}.{5}',
+						[
+							(result.message || __('Done.')).replace(/\n/g, '<br>'),
+							result.deleted || 0,
+							result.blocked || 0,
+							result.missing || 0,
+							result.errors || 0,
+							sample ? `<br><br>${sample}` : '',
+						]
+					);
+				},
+			});
+		}, __('Cleanup'));
+
 		frm.add_custom_button(__('Cleanup Visit-Number Placeholder Patients'), () => {
 			frappe.call({
 				method: 'healthcare.api.placeholder_patient_cleanup.preview_placeholder_patient_cleanup',
