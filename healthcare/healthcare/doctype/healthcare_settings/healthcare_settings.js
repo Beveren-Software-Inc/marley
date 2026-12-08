@@ -3221,23 +3221,23 @@ frappe.ui.form.on('Healthcare Settings', {
 				freeze_message: __('Reading visit list…'),
 				import_freeze_message: __('Deleting duplicate visits…'),
 				build_confirm_message: (counts) => {
-					const blocked = (counts.blocked_sample || [])
-						.map(
-							(row) =>
-								`${row.visit} (${row.patient || '—'}): ${row.block_reason || __('linked docs')}`
-						)
+					const unlink = counts.will_unlink || {};
+					const unlinkLines = Object.keys(unlink)
+						.map((key) => `${key}: ${unlink[key]}`)
 						.join('\n');
 					return __(
-						'Delete user-created Patient Visits listed in the Excel (column ID)?\n\n'
-							+ 'These are treated as duplicates of Oracle / desk visits.\n'
-							+ 'Submitted visits are cancelled then deleted. Visits with Service Requests, '
-							+ 'Medication Orders, Clinical Notes, Lab Tests or invoices are skipped.\n\n'
+						'Unlink + delete user-created Patient Visits listed in the Excel (column ID)?\n\n'
+							+ 'These are treated as duplicates. For each visit the cleanup will:\n'
+							+ '1) Clear soft links (Sales Order/Invoice visit pointer, PMO header + '
+							+ 'transferred_to_visit lines, appointments, SRs, notes, lab visit link, etc.)\n'
+							+ '2) Cancel if submitted, then delete the visit\n'
+							+ 'Linked pharmacy/billing documents themselves are kept — only the visit pointer is cleared.\n\n'
 							+ 'Excel IDs: {0}\n'
 							+ 'Found in ERPNext: {1}\n'
 							+ 'Missing: {2}\n'
 							+ 'Will delete: {3} (draft: {4}, submitted: {5})\n'
-							+ 'Blocked (linked docs): {6}\n\n'
-							+ 'Blocked sample:\n{7}\n\nContinue?',
+							+ 'Soft links to clear: {6}\n\n'
+							+ '{7}\n\nContinue?',
 						[
 							counts.excel_ids || 0,
 							counts.existing || 0,
@@ -3245,8 +3245,8 @@ frappe.ui.form.on('Healthcare Settings', {
 							counts.deletable || 0,
 							counts.draft || 0,
 							counts.submitted || 0,
-							counts.blocked || 0,
-							blocked || __('(none)'),
+							counts.will_unlink_total || 0,
+							unlinkLines || __('(none)'),
 						]
 					);
 				},
@@ -3255,11 +3255,11 @@ frappe.ui.form.on('Healthcare Settings', {
 						.map((row) => `${row.visit}: ${row.action || 'deleted'}`)
 						.join('<br>');
 					return __(
-						'{0}<br><br>Deleted: {1}<br>Blocked: {2}<br>Missing: {3}<br>Errors: {4}.{5}',
+						'{0}<br><br>Deleted: {1}<br>Link rows cleared: {2}<br>Missing: {3}<br>Errors: {4}.{5}',
 						[
 							(result.message || __('Done.')).replace(/\n/g, '<br>'),
 							result.deleted || 0,
-							result.blocked || 0,
+							result.unlinked_total || 0,
 							result.missing || 0,
 							result.errors || 0,
 							sample ? `<br><br>${sample}` : '',
