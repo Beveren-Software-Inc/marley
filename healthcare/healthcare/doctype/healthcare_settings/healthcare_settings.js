@@ -3354,6 +3354,10 @@ frappe.ui.form.on('Healthcare Settings', {
 			open_op_pmo_header_date_cleanup(frm);
 		}, __('Cleanup'));
 
+		frm.add_custom_button(__('Review ID-as-File-No Patient Duplicates'), () => {
+			open_patient_id_file_no_duplicate_cleanup(frm);
+		}, __('Cleanup'));
+
 		// Delete every Patient Visit whose ID starts with OPD/ (e.g.
 		// OPD/2026/00055). Linked submitted orders are cancelled first, the
 		// remaining visit pointers are cleared and the visits are deleted.
@@ -10169,6 +10173,107 @@ function poll_migration_status(jobKey) {
  * Re-applies branch (legacy BRANCH_NUM), admission date and admission time from the
  * IP_ADMISSION_01 Excel. admitted_datetime (the real start of the stay) is never touched.
  */
+/**
+ * Healthcare Settings → Cleanup → Review ID-as-File-No Patient Duplicates.
+ * Preview verified CPR/ID-as-file merges + renumber 920408924… into 862501+, then run.
+ */
+function open_patient_id_file_no_duplicate_cleanup(frm) {
+	frappe.call({
+		method:
+			'healthcare.api.patient_id_file_no_duplicate_cleanup.preview_patient_id_file_no_duplicate_cleanup',
+		freeze: true,
+		freeze_message: __('Reviewing ID-as-file-no patient duplicates…'),
+		callback(r) {
+			const p = r.message || {};
+			const mergeLines = (p.merges || [])
+				.map((m) => {
+					const w = m.wrong_row || {};
+					const k = m.keeper_row || {};
+					const links = w.links ? JSON.stringify(w.links) : '{}';
+					return __(
+						'{0} ({1}) → {2} ({3}) [{4}] status={5} links={6}',
+						[
+							m.wrong,
+							w.patient_name || '-',
+							m.keeper,
+							k.patient_name || '-',
+							m.match_reason || '-',
+							m.status || '-',
+							links,
+						]
+					);
+				})
+				.join('\n');
+			const manualLines = (p.manual_review || [])
+				.map((m) => `${m.patient}: ${m.note}`)
+				.join('\n');
+			const renumberLines = (p.renumber_plan || [])
+				.map((row) => `${row.from} → ${row.to} (${row.patient_name || '-'})`)
+				.join('\n');
+			const extra = (p.discovered_extra || [])
+				.map((m) => `${m.wrong} → ${m.keeper} (${m.match_reason})`)
+				.join('\n');
+
+			frappe.confirm(
+				__(
+					'Review ID-as-file-no Patient duplicates\n\n'
+						+ '{0}\n\n'
+						+ 'Ready to merge: {1}\n'
+						+ 'Merges:\n{2}\n\n'
+						+ 'Manual review (not auto-merged):\n{3}\n\n'
+						+ 'Extra ID matches discovered:\n{4}\n\n'
+						+ 'Renumber {5} patient(s) off the 9204089xx sequence:\n{6}\n\n'
+						+ 'Next new file_no would be: {7}\n\n'
+						+ 'Continue? This merges links onto the real file number, deletes the wrong '
+						+ 'Patient (e.g. 920408923), then renames 920408924… → 862501….',
+					[
+						p.note || '',
+						p.merge_ready || 0,
+						mergeLines || __('(none)'),
+						manualLines || __('(none)'),
+						extra || __('(none)'),
+						p.renumber_count || 0,
+						renumberLines || __('(none)'),
+						p.next_file_no_would_be || '-',
+					]
+				),
+				() => {
+					frappe.call({
+						method:
+							'healthcare.api.patient_id_file_no_duplicate_cleanup.run_patient_id_file_no_duplicate_cleanup',
+						args: { merge: 1, renumber: 1 },
+						freeze: true,
+						freeze_message: __('Merging duplicates and fixing patient numbering…'),
+						callback(res) {
+							const m = res.message || {};
+							const ren = m.renumber || {};
+							frappe.msgprint({
+								title: __('ID-as-File-No Patient Cleanup'),
+								indicator: (m.merge_errors || []).length || (ren.errors || []).length
+									? 'orange'
+									: 'green',
+								message: __(
+									'Merged: {0}<br>Renumbered: {1}<br>Next file_no: {2}<br>Merge errors: {3}<br>Renumber errors: {4}',
+									[
+										m.merged_count || 0,
+										ren.renamed_count || 0,
+										m.next_file_no_would_be || '-',
+										(m.merge_errors || []).length,
+										(ren.errors || []).length,
+									]
+								),
+							});
+							if (frm && frm.reload_doc) {
+								frm.reload_doc();
+							}
+						},
+					});
+				}
+			);
+		},
+	});
+}
+
 function open_ip_admission_cleanup(frm) {
 	const dialog = new frappe.ui.Dialog({
 		title: __('Cleanup IP Admission'),
