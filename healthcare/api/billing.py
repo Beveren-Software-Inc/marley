@@ -1507,6 +1507,8 @@ def get_daily_collection_summary(
             row["consultation"] = flt(row.get("consultation")) + amt
             continue
 
+        payment_row = None
+        reported_amount = 0.0
         for ref in pe_refs:
             inv = invoices.get(ref.reference_name)
             allocated = flt(ref.allocated_amount)
@@ -1557,6 +1559,9 @@ def get_daily_collection_summary(
             ):
                 row["doctor_name"] = doctor
             row[mode_key] = flt(row.get(mode_key)) + allocated
+            if payment_row is None:
+                payment_row = row
+            reported_amount += allocated
             seen_key = (key, inv.name)
             inv_disc = flt(inv.get("discount_amount"))
             if not inv_disc:
@@ -1575,6 +1580,13 @@ def get_daily_collection_summary(
                     row["disc"] = flt(row.get("disc")) + inv_disc
                     row["balance"] = flt(row.get("balance")) + flt(inv.get("outstanding_amount"))
                     invoice_seen.add(seen_key)
+
+        # Invoice allocations describe charges settled, not all cash received.
+        # Include the remaining credit once, even for a multi-invoice payment,
+        # without classifying that credit as consultation/pharmacy/lab revenue.
+        if payment_row is not None:
+            advance = max(0.0, round(flt(pe.get("paid_amount")) - reported_amount, 3))
+            payment_row[mode_key] = flt(payment_row.get(mode_key)) + advance
 
     users_map = {}
     for row in grouped.values():
