@@ -6345,9 +6345,13 @@ def process_ip_doctor_request_import_batch(offset: int = 0) -> None:
 			job,
 			processed,
 			created=cint(prev.get("created", 0)) + cint(result.get("created", 0)),
-			updated=cint(prev.get("updated", 0)) + cint(result.get("updated", 0)),
+			updated=0,
+			exists_skip=cint(prev.get("exists_skip", 0)) + cint(result.get("exists_skip", 0)),
 			placeholder_description=cint(prev.get("placeholder_description", 0))
 			+ cint(result.get("placeholder_description", 0)),
+			creation_backfilled=cint(prev.get("creation_backfilled", 0))
+			+ cint(result.get("creation_backfilled", 0)),
+			post_import_creation_updated=cint(result.get("post_import_creation_updated", 0)),
 			patients_created=cint(prev.get("patients_created", 0))
 			+ cint(result.get("patients_created", 0)),
 			practitioners_created=cint(prev.get("practitioners_created", 0))

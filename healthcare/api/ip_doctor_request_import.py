@@ -7,7 +7,7 @@ from typing import Any
 
 import frappe
 from frappe import _
-from frappe.utils import cint
+from frappe.utils import cint, get_datetime
 
 from healthcare.api.discharge_checklist_import import _resolve_cost_center
 from healthcare.api.patient_appointment_old_status_backfill import ensure_healthcare_practitioner
@@ -26,6 +26,7 @@ from healthcare.api.visit_diagnoses_op_import import (
 from healthcare.api.visit_diagnosis_sync import _resolve_inpatient_admission
 
 IP_DOCTOR_REQUEST_IMPORT_BATCH_SIZE = 500
+CREATION_BACKFILL_BATCH_SIZE = 1000
 CACHE_TTL = 7200
 CACHE_KEYS = {
 	"file_url": "healthcare:data_migration:ip_doctor_request_import:file_url",
@@ -235,44 +236,192 @@ def _build_doctor_order_fields(row: dict) -> tuple[dict, dict]:
 	return {key: value for key, value in fields.items() if value not in (None, "")}, stats
 
 
+def _legacy_creation_datetime(
+	*,
+	cr_date: Any = None,
+	trans_date: Any = None,
+	doctor_entry_date: Any = None,
+) -> Any | None:
+	"""Prefer Oracle CR_DATE, then Trans Date, then Doctor Entry Date."""
+	for value in (cr_date, trans_date, doctor_entry_date):
+		if value in (None, ""):
+			continue
+		parsed = _legacy_data_datetime(value) or _parse_posting_datetime(value)
+		if not parsed:
+			try:
+				parsed = get_datetime(value)
+			except Exception:
+				parsed = None
+		if not parsed:
+			continue
+		try:
+			return get_datetime(parsed)
+		except Exception:
+			continue
+	return None
+
+
+def _set_doctor_order_creation(name: str, target) -> bool:
+	"""Rewrite system creation/modified so the audit trail reads like the Oracle date."""
+	if not name or not target:
+		return False
+	try:
+		target_dt = get_datetime(target)
+	except Exception:
+		return False
+	current = frappe.db.get_value("Doctor Order", name, ["creation", "modified"], as_dict=True)
+	if not current:
+		return False
+	if current.creation and get_datetime(current.creation) == target_dt:
+		if current.modified and get_datetime(current.modified) == target_dt:
+			return False
+	frappe.db.sql(
+		"""
+		UPDATE `tabDoctor Order`
+		SET creation = %s, modified = %s
+		WHERE name = %s
+		""",
+		(target_dt, target_dt, name),
+	)
+	return True
+
+
 def upsert_doctor_order_from_row(row: dict) -> dict:
+	"""Create Doctor Order by Oracle TRANS_NUM. Existing rows are left untouched (no duplicates)."""
 	trans_num = row.get("trans_num")
 	if not trans_num:
 		return {"status": "skip_no_trans_num"}
 
+	if frappe.db.exists("Doctor Order", trans_num):
+		return {"status": "exists_skip", "trans_num": trans_num, "name": trans_num}
+
 	fields, side_stats = _build_doctor_order_fields(row)
 	used_placeholder = not _cell_text(row.get("doc_order_desc"))
 
-	existing = frappe.db.exists("Doctor Order", trans_num)
-	if existing:
-		doc = frappe.get_doc("Doctor Order", trans_num)
-		for key, value in fields.items():
-			if key == "trans_no":
-				continue
-			doc.set(key, value)
-		action = "updated"
-	else:
-		doc = frappe.new_doc("Doctor Order")
-		doc.update(fields)
-		action = "created"
-
+	doc = frappe.new_doc("Doctor Order")
+	doc.update(fields)
 	doc.flags.ignore_validate = True
 	doc.flags.ignore_mandatory = True
 	doc.flags.ignore_links = True
 	doc.flags.legacy_import = True
+	doc.insert(ignore_permissions=True)
 
-	if existing:
-		doc.save(ignore_permissions=True)
-	else:
-		doc.insert(ignore_permissions=True)
+	legacy_creation = _legacy_creation_datetime(
+		cr_date=row.get("cr_date") or fields.get("cr_date"),
+		trans_date=fields.get("trans_date") or row.get("trans_date"),
+		doctor_entry_date=fields.get("doctor_entry_date") or row.get("doc_date"),
+	)
+	creation_backfilled = False
+	if legacy_creation:
+		creation_backfilled = _set_doctor_order_creation(doc.name, legacy_creation)
 
 	return {
-		"status": action,
+		"status": "created",
 		"trans_num": trans_num,
 		"name": doc.name,
 		"placeholder_description": used_placeholder,
+		"creation_backfilled": creation_backfilled,
 		**side_stats,
 	}
+
+
+def preview_doctor_order_creation_backfill() -> dict:
+	"""How many Doctor Orders still show import-day creation instead of Oracle dates."""
+	_require_admin()
+	total = frappe.db.count("Doctor Order")
+	needs = frappe.db.sql(
+		"""
+		SELECT COUNT(*) FROM `tabDoctor Order`
+		WHERE COALESCE(trans_date, doctor_entry_date) IS NOT NULL
+		  AND (
+			creation IS NULL
+			OR DATE(creation) <> DATE(COALESCE(trans_date, doctor_entry_date))
+			OR modified IS NULL
+			OR DATE(modified) <> DATE(COALESCE(trans_date, doctor_entry_date))
+		  )
+		"""
+	)[0][0]
+	samples = frappe.db.sql(
+		"""
+		SELECT name, creation, trans_date, doctor_entry_date, cr_date
+		FROM `tabDoctor Order`
+		WHERE COALESCE(trans_date, doctor_entry_date) IS NOT NULL
+		  AND (
+			creation IS NULL
+			OR DATE(creation) <> DATE(COALESCE(trans_date, doctor_entry_date))
+		  )
+		ORDER BY CAST(name AS UNSIGNED)
+		LIMIT 10
+		""",
+		as_dict=True,
+	)
+	return {
+		"total_orders": total,
+		"needs_backfill": needs,
+		"sample": [
+			{
+				"name": row.name,
+				"creation": str(row.creation) if row.creation else None,
+				"trans_date": str(row.trans_date) if row.trans_date else None,
+				"cr_date": row.cr_date,
+			}
+			for row in samples
+		],
+	}
+
+
+def backfill_doctor_order_creation_dates(*, limit: int | None = None) -> dict:
+	"""
+	Set Doctor Order.creation / modified from Oracle dates so list/audit reads as old.
+	Priority: cr_date → trans_date → doctor_entry_date.
+	"""
+	_require_admin()
+	limit_sql = f" LIMIT {cint(limit)}" if limit else ""
+	rows = frappe.db.sql(
+		f"""
+		SELECT name, creation, modified, trans_date, doctor_entry_date, cr_date
+		FROM `tabDoctor Order`
+		WHERE COALESCE(trans_date, doctor_entry_date) IS NOT NULL
+		  AND (
+			creation IS NULL
+			OR DATE(creation) <> DATE(COALESCE(trans_date, doctor_entry_date))
+			OR modified IS NULL
+			OR DATE(modified) <> DATE(COALESCE(trans_date, doctor_entry_date))
+		  )
+		ORDER BY CAST(name AS UNSIGNED)
+		{limit_sql}
+		""",
+		as_dict=True,
+	)
+	updated = skipped = 0
+	for row in rows:
+		target = _legacy_creation_datetime(
+			cr_date=row.cr_date,
+			trans_date=row.trans_date,
+			doctor_entry_date=row.doctor_entry_date,
+		)
+		if _set_doctor_order_creation(row.name, target):
+			updated += 1
+		else:
+			skipped += 1
+	frappe.db.commit()
+	return {
+		"scanned": len(rows),
+		"updated": updated,
+		"skipped": skipped,
+		"remaining": preview_doctor_order_creation_backfill().get("needs_backfill"),
+	}
+
+
+@frappe.whitelist()
+def run_doctor_order_creation_backfill_preview() -> dict:
+	return preview_doctor_order_creation_backfill()
+
+
+@frappe.whitelist()
+def run_doctor_order_creation_backfill() -> dict:
+	"""One-shot (or post-import) rewrite of Doctor Order creation/modified to Oracle dates."""
+	return backfill_doctor_order_creation_dates()
 
 
 def _preview_counts(rows: list[dict]) -> dict:
@@ -370,7 +519,7 @@ def run_ip_doctor_request_import_batch(*, offset: int = 0) -> dict:
 	if not batch_keys:
 		return {"processed": offset, "done": True, "batch_count": 0}
 
-	created = updated = placeholder_description = 0
+	created = exists_skip = placeholder_description = creation_backfilled = 0
 	patients_created = practitioners_created = 0
 	errors: list[str] = []
 
@@ -381,10 +530,12 @@ def run_ip_doctor_request_import_batch(*, offset: int = 0) -> dict:
 			status = result.get("status")
 			if status == "created":
 				created += 1
-			elif status == "updated":
-				updated += 1
+			elif status == "exists_skip":
+				exists_skip += 1
 			if result.get("placeholder_description"):
 				placeholder_description += 1
+			if result.get("creation_backfilled"):
+				creation_backfilled += 1
 			patients_created += cint(result.get("patient_created"))
 			practitioners_created += cint(result.get("practitioner_created"))
 		except Exception:
@@ -393,13 +544,22 @@ def run_ip_doctor_request_import_batch(*, offset: int = 0) -> dict:
 
 	frappe.db.commit()
 	processed = offset + len(batch_keys)
+	done = len(batch_keys) < IP_DOCTOR_REQUEST_IMPORT_BATCH_SIZE
+	post_import_creation_updated = 0
+	if done:
+		# Also fix older July imports whose creation still shows import day.
+		post = backfill_doctor_order_creation_dates()
+		post_import_creation_updated = cint(post.get("updated"))
 	return {
 		"processed": processed,
-		"done": len(batch_keys) < IP_DOCTOR_REQUEST_IMPORT_BATCH_SIZE,
+		"done": done,
 		"batch_count": len(batch_keys),
 		"created": created,
-		"updated": updated,
+		"updated": 0,
+		"exists_skip": exists_skip,
 		"placeholder_description": placeholder_description,
+		"creation_backfilled": creation_backfilled,
+		"post_import_creation_updated": post_import_creation_updated,
 		"patients_created": patients_created,
 		"practitioners_created": practitioners_created,
 		"errors": len(errors),

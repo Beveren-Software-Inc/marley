@@ -326,6 +326,103 @@ frappe.ui.form.on('Healthcare Settings', {
 		// CUP ID be shown as the user's name.
 		frm.add_custom_button(__('User'), () => open_oracle_user_upload(), __('Oracle -> ERPNext'));
 
+		// IP_DOCTOR_REQUEST_01 Excel → Doctor Order. Lives here because Direct Upload
+		// / Data Maintenance groups are hidden by hide_legacy_setting_buttons().
+		frm.add_custom_button(__('Doctor Order (Excel)'), () => {
+			open_direct_excel_upload({
+				dialog_title: __('Doctor Order (IP_DOCTOR_REQUEST_01)'),
+				preview_method:
+					'healthcare.api.ip_doctor_request_import.preview_ip_doctor_request_import',
+				start_method:
+					'healthcare.api.data_migration_jobs.start_ip_doctor_request_import_migration',
+				job_key: 'ip_doctor_request_import',
+				build_confirm_message: (counts) => {
+					const sheetLines = Object.entries(counts.sheet_row_counts || {})
+						.map(([name, n]) => `${name}: ${n}`)
+						.join('\n');
+					const statusLines = Object.entries(counts.status_counts || {})
+						.map(([code, n]) => `${code}: ${n}`)
+						.join(', ');
+					return __(
+						'Import Doctor Order rows from IP_DOCTOR_REQUEST_01?\n\n'
+							+ 'Sheets read:\n{0}\n'
+							+ 'Rows: {1}\n'
+							+ 'Will create (missing only): {2}\n'
+							+ 'Empty DOC_ORDER_DESC (will use "-"): {3} (e.g. {4})\n'
+							+ 'Existing (skip, no duplicates): {5}\n'
+							+ 'Patients to auto-create: {6}\n'
+							+ 'Admissions resolved: {7} / {8}\n'
+							+ 'Doctors resolvable (DOC_NUM): {9}\n'
+							+ 'Status counts: {10}\n\n'
+							+ 'Keyed by TRANS_NUM (= Doctor Order name). Re-runs create missing only.\n'
+							+ 'Creation/modified are stamped from CR_DATE → Trans Date when created;\n'
+							+ 'a full creation backfill also runs when the import finishes.\n\n'
+							+ 'Sample Trans Nos: {11}\n\nContinue?',
+						[
+							sheetLines || __('(none)'),
+							counts.excel_rows || 0,
+							counts.importable_rows || 0,
+							counts.empty_description || 0,
+							(counts.sample_empty_description || []).join(', ') || __('(none)'),
+							counts.existing_orders || 0,
+							counts.patients_to_create || 0,
+							counts.resolved_admissions || 0,
+							counts.with_admission_num || 0,
+							counts.resolved_doctors || 0,
+							statusLines || __('(none)'),
+							(counts.sample_trans_nums || []).join(', ') || __('(none)'),
+						]
+					);
+				},
+			});
+		}, __('Oracle -> ERPNext'));
+
+		frm.add_custom_button(__('Doctor Order Creation Dates'), () => {
+			frappe.call({
+				method:
+					'healthcare.api.ip_doctor_request_import.run_doctor_order_creation_backfill_preview',
+				callback(preview) {
+					const counts = preview.message || {};
+					const sample = (counts.sample || [])
+						.map(
+							(r) =>
+								`${r.name}: creation ${r.creation || '-'} → ${r.trans_date || r.cr_date || '-'}`
+						)
+						.join('\n');
+					frappe.confirm(
+						__(
+							'Rewrite Doctor Order system creation/modified to Oracle dates '
+								+ '(CR_DATE → Trans Date → Doctor Entry Date) so the audit trail reads as old.\n\n'
+								+ 'Total Doctor Orders: {0}\n'
+								+ 'Need backfill: {1}\n'
+								+ 'Sample:\n{2}\n\n'
+								+ 'Also runs automatically when Doctor Order (Excel) import finishes.\n\nContinue?',
+							[counts.total_orders || 0, counts.needs_backfill || 0, sample || __('(none)')]
+						),
+						() => {
+							frappe.call({
+								method:
+									'healthcare.api.ip_doctor_request_import.run_doctor_order_creation_backfill',
+								freeze: true,
+								freeze_message: __('Backfilling Doctor Order creation dates…'),
+								callback(r) {
+									const m = r.message || {};
+									frappe.msgprint({
+										title: __('Doctor Order Creation Backfill'),
+										indicator: m.updated ? 'green' : 'orange',
+										message: __(
+											'Updated: {0}<br>Skipped: {1}<br>Remaining: {2}',
+											[m.updated || 0, m.skipped || 0, m.remaining || 0]
+										),
+									});
+								},
+							});
+						}
+					);
+				},
+			});
+		}, __('Oracle -> ERPNext'));
+
 		// Repeated backfills stored the same words on the same transaction under a new
 		// trans number every time. This merges such copies into one note (every trans
 		// number stays on the surviving note) and deletes the rest.
@@ -1325,6 +1422,52 @@ frappe.ui.form.on('Healthcare Settings', {
 								'start_patient_history_date_backfill_migration',
 								'patient_history_date_backfill'
 							)
+					);
+				},
+			});
+		}, __('Data Maintenance'));
+
+		frm.add_custom_button(__('Backfill Doctor Order Creation Dates'), () => {
+			frappe.call({
+				method:
+					'healthcare.api.ip_doctor_request_import.run_doctor_order_creation_backfill_preview',
+				callback(preview) {
+					const counts = preview.message || {};
+					const sample = (counts.sample || [])
+						.map(
+							(r) =>
+								`${r.name}: creation ${r.creation || '-'} → ${r.trans_date || r.cr_date || '-'}`
+						)
+						.join('\n');
+					frappe.confirm(
+						__(
+							'Rewrite Doctor Order system creation/modified to Oracle dates '
+								+ '(CR_DATE → Trans Date → Doctor Entry Date) so the audit trail reads as old.\n\n'
+								+ 'Total Doctor Orders: {0}\n'
+								+ 'Need backfill: {1}\n'
+								+ 'Sample:\n{2}\n\n'
+								+ 'Also runs automatically when IP_DOCTOR_REQUEST_01 import finishes.\n\nContinue?',
+							[counts.total_orders || 0, counts.needs_backfill || 0, sample || __('(none)')]
+						),
+						() => {
+							frappe.call({
+								method:
+									'healthcare.api.ip_doctor_request_import.run_doctor_order_creation_backfill',
+								freeze: true,
+								freeze_message: __('Backfilling Doctor Order creation dates…'),
+								callback(r) {
+									const m = r.message || {};
+									frappe.msgprint({
+										title: __('Doctor Order Creation Backfill'),
+										indicator: m.updated ? 'green' : 'orange',
+										message: __(
+											'Updated: {0}<br>Skipped: {1}<br>Remaining: {2}',
+											[m.updated || 0, m.skipped || 0, m.remaining || 0]
+										),
+									});
+								},
+							});
+						}
 					);
 				},
 			});
@@ -4726,13 +4869,14 @@ frappe.ui.form.on('Healthcare Settings', {
 						'Import Doctor Order rows from IP_DOCTOR_REQUEST_01?\n\n'
 							+ 'Sheets read:\n{0}\n'
 							+ 'Rows: {1}\n'
-							+ 'Will import: {2}\n'
+							+ 'Will create (missing only): {2}\n'
 							+ 'Empty DOC_ORDER_DESC (will use "-"): {3} (e.g. {4})\n'
-							+ 'Existing (will update): {5}\n'
+							+ 'Existing (skip, no duplicates): {5}\n'
 							+ 'Patients to auto-create: {6}\n'
 							+ 'Admissions resolved: {7} / {8}\n'
 							+ 'Doctors resolvable (DOC_NUM): {9}\n'
 							+ 'Status counts: {10}\n\n'
+							+ 'Keyed by TRANS_NUM (= Doctor Order name). Re-runs create missing only.\n'
 							+ 'Mapping: TRANS_NUM → Trans No, TRANS_DATE → Trans Date, '
 							+ 'DOC_ORDER_DESC → Order Description, ADMISSION_NUM → Inpatient Admission, '
 							+ 'PATIENT_NUM → Patient (create if missing), DOC_NUM → Doctor, '
@@ -9412,12 +9556,14 @@ function poll_migration_status(jobKey) {
 						);
 					} else if (jobKey === 'ip_doctor_request_import') {
 						msg = __(
-							'{0} finished: {1} created, {2} updated, {3} with placeholder description "-", {4} patients auto-created, {5} doctors auto-created, {6} errors.',
+							'{0} finished: {1} created, {2} already existed (skipped), {3} with placeholder description "-", {4} creation stamped to Oracle date on insert, {5} older rows creation backfilled, {6} patients auto-created, {7} doctors auto-created, {8} errors.',
 							[
 								jobKey,
 								s.created || 0,
-								s.updated || 0,
+								s.exists_skip || s.existing_orders || 0,
 								s.placeholder_description || 0,
+								s.creation_backfilled || 0,
+								s.post_import_creation_updated || 0,
 								s.patients_created || 0,
 								s.practitioners_created || 0,
 								errN,
