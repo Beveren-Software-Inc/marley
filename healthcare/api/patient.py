@@ -493,11 +493,14 @@ def get_patient_doc(patient=None):
 
 @frappe.whitelist()
 def get_next_patient_file_no():
-	"""Next Patient File No from the largest existing *6-digit* file number + 1.
+	"""Next Patient File No from the Oracle clinical series (6-digit, under 900000).
 
-	Longer (e.g. 9-digit) file numbers from bad sequences are ignored so new
-	patients continue the 6-digit series. Result is unique against Patient.file_no
-	and Patient.name.
+	Ignores:
+	- 7+ digit bad sequences (e.g. CPR used as file_no: 920408923…)
+	- 999xxx placeholder / pharmacy test files
+
+	So numbering continues after the real Oracle max (e.g. 862500 → 862501).
+	Result is unique against Patient.file_no and Patient.name.
 	"""
 	import re
 
@@ -510,17 +513,19 @@ def get_next_patient_file_no():
 		as_dict=True,
 	)
 
-	max_six = 0
+	max_clinical = 0
 	for row in rows:
 		raw = (row.get("file_no") or "").strip()
 		if not raw:
 			continue
-		# Pure 6-digit file numbers only (ignore 7+ digit / mixed values).
+		# Clinical Oracle file numbers only: pure 6-digit below 900000.
 		if re.fullmatch(r"\d{6}", raw):
-			max_six = max(max_six, int(raw))
+			n = int(raw)
+			if 100000 <= n < 900000:
+				max_clinical = max(max_clinical, n)
 
-	# No 6-digit series yet — start at 100000 (first 6-digit value).
-	next_num = (max_six + 1) if max_six else 100000
+	# No clinical series yet — start at 100000 (first 6-digit value).
+	next_num = (max_clinical + 1) if max_clinical else 100000
 
 	# Skip collisions with existing file_no or Patient name.
 	while True:
