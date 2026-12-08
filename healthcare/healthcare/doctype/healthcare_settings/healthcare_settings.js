@@ -3354,6 +3354,13 @@ frappe.ui.form.on('Healthcare Settings', {
 			open_op_pmo_header_date_cleanup(frm);
 		}, __('Cleanup'));
 
+		// Delete every Patient Visit whose ID starts with OPD/ (e.g.
+		// OPD/2026/00055). Linked submitted orders are cancelled first, the
+		// remaining visit pointers are cleared and the visits are deleted.
+		frm.add_custom_button(__('Delete OPD/ Visits'), () => {
+			open_opd_visit_cleanup(frm);
+		}, __('Cleanup'));
+
 		frm.add_custom_button(__('Delete User-Created Duplicate Visits'), () => {
 			open_direct_sync_excel_upload({
 				dialog_title: __('Delete User-Created Duplicate Visits'),
@@ -10824,6 +10831,114 @@ function preview_op_pmo_header_date_cleanup(frm, dialog) {
 		},
 	});
 }
+/**
+ * Healthcare Settings → Cleanup → Delete OPD/ Visits.
+ *
+ * Deletes every Patient Visit whose ID starts with "OPD/" (e.g. OPD/2026/00055).
+ * Submitted linked orders are cancelled first, every visit pointer is cleared
+ * and then the visit is cancelled (when submitted) and deleted.
+ */
+function open_opd_visit_cleanup(frm) {
+	frappe.call({
+		method: 'healthcare.api.opd_visit_cleanup.preview_opd_visit_cleanup',
+		freeze: true,
+		freeze_message: __('Scanning OPD/ Patient Visits…'),
+		callback(preview) {
+			const counts = preview.message || {};
+			if (!counts.ok) {
+				frappe.msgprint({
+					title: __('Delete OPD/ Visits'),
+					indicator: 'red',
+					message: counts.message || __('Preview failed.'),
+				});
+				return;
+			}
+
+			if (!counts.visits) {
+				frappe.msgprint({
+					title: __('Delete OPD/ Visits'),
+					indicator: 'blue',
+					message: __('No Patient Visit starts with OPD/ - nothing to delete.'),
+				});
+				return;
+			}
+
+			const orders = Object.keys(counts.orders_by_doctype || {})
+				.map((doctype) => `${doctype}: ${counts.orders_by_doctype[doctype]}`)
+				.join('\n');
+			const sample = (counts.sample || [])
+				.map((row) => {
+					const bits = [row.visit];
+					if (row.patient) {
+						bits.push(`(${row.patient})`);
+					}
+					if (row.encounter_date) {
+						bits.push(row.encounter_date);
+					}
+					return bits.join(' ');
+				})
+				.join('\n');
+
+			frappe.confirm(
+				__(
+					'Delete every Patient Visit whose ID starts with "{0}"?\n\n'
+						+ 'Visits found: {1}\n'
+						+ 'Draft: {2}\n'
+						+ 'Submitted (cancelled, then deleted): {3}\n'
+						+ 'Already cancelled: {4}\n\n'
+						+ 'Submitted linked orders to cancel first: {5}\n{6}\n\n'
+						+ 'Other links to these visits will be cleared. The linked documents themselves are kept.\n\n'
+						+ 'Sample:\n{7}\n\nContinue?',
+					[
+						counts.prefix || 'OPD/',
+						counts.visits || 0,
+						counts.draft || 0,
+						counts.submitted || 0,
+						counts.cancelled || 0,
+						counts.orders_to_cancel || 0,
+						orders || __('(none)'),
+						sample || __('(none)'),
+					]
+				),
+				() => {
+					frappe.call({
+						method: 'healthcare.api.opd_visit_cleanup.run_opd_visit_cleanup',
+						freeze: true,
+						freeze_message: __('Cancelling orders and deleting OPD/ visits…'),
+						callback(r) {
+							const result = r.message || {};
+							const ordersDone = Object.keys(result.orders_by_doctype || {})
+								.map((doctype) => `${doctype}: ${result.orders_by_doctype[doctype]}`)
+								.join(', ');
+							frappe.msgprint({
+								title: __('Delete OPD/ Visits'),
+								indicator: result.errors ? 'orange' : 'green',
+								message: __(
+									'{0}<br><br>Visits deleted: {1}<br>Visits cancelled: {2}<br>'
+										+ 'Orders cancelled: {3}{4}<br>Link rows cleared: {5}<br>Errors: {6}.',
+									[
+										(result.message || __('Done.')).replace(/\n/g, '<br>'),
+										result.deleted || 0,
+										result.cancelled_visits || 0,
+										result.cancelled_orders || 0,
+										ordersDone ? ` (${frappe.utils.escape_html(ordersDone)})` : '',
+										result.links_cleared || 0,
+										result.errors || 0,
+									]
+								),
+							});
+							if (frm && frm.reload_doc) {
+								frm.reload_doc();
+							}
+						},
+					});
+				}
+			);
+		},
+	});
+}
+
+
 
 
 
