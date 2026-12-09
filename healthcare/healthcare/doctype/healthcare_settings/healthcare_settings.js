@@ -344,33 +344,35 @@ frappe.ui.form.on('Healthcare Settings', {
 						.map(([code, n]) => `${code}: ${n}`)
 						.join(', ');
 					return __(
-						'Import Doctor Order rows from IP_DOCTOR_REQUEST_01?\n\n'
+						'Import / repair Doctor Order from IP_DOCTOR_REQUEST_01?\n\n'
 							+ 'Sheets read:\n{0}\n'
 							+ 'Rows: {1}\n'
-							+ 'Will create (missing only): {2}\n'
-							+ 'Empty DOC_ORDER_DESC (will use "-"): {3} (e.g. {4})\n'
-							+ 'Existing (skip, no duplicates): {5}\n'
-							+ 'Patients to auto-create: {6}\n'
-							+ 'Admissions resolved: {7} / {8}\n'
-							+ 'Doctors resolvable (DOC_NUM): {9}\n'
-							+ 'Status counts: {10}\n\n'
-							+ 'Keyed by TRANS_NUM (= Doctor Order name). Re-runs create missing only.\n'
-							+ 'Creation/modified are stamped from CR_DATE → Trans Date when created;\n'
-							+ 'a full creation backfill also runs when the import finishes.\n\n'
-							+ 'Sample Trans Nos: {11}\n\nContinue?',
+							+ 'Missing (create with Oracle ID): {2}\n'
+							+ 'ID clash (create under NEW id, keep desk order): {3} (e.g. {4})\n'
+							+ 'Already matched (blank-fill nurse/status only): {5}\n'
+							+ 'Already remapped: {6}\n'
+							+ 'Oracle rows with nurse: {7}\n'
+							+ 'Patients to auto-create: {8}\n'
+							+ 'Admissions resolved: {9} / {10}\n'
+							+ 'Status counts: {11}\n'
+							+ 'Next free Doctor Order id: {12}\n\n'
+							+ 'Also: nurse from NURSES_*, Finished status from Oracle, doctor 337→98,\n'
+							+ 'creation stamped from Oracle dates. Desk orders that took an Oracle\n'
+							+ 'TRANS_NUM are left alone; Oracle content is saved as oracle_trans_num.\n\nContinue?',
 						[
 							sheetLines || __('(none)'),
 							counts.excel_rows || 0,
-							counts.importable_rows || 0,
-							counts.empty_description || 0,
-							(counts.sample_empty_description || []).join(', ') || __('(none)'),
+							counts.missing_orders || 0,
+							counts.id_clash || 0,
+							(counts.sample_id_clash || []).join(', ') || __('(none)'),
 							counts.existing_orders || 0,
+							counts.already_remapped || 0,
+							counts.oracle_rows_with_nurse || 0,
 							counts.patients_to_create || 0,
 							counts.resolved_admissions || 0,
 							counts.with_admission_num || 0,
-							counts.resolved_doctors || 0,
 							statusLines || __('(none)'),
-							(counts.sample_trans_nums || []).join(', ') || __('(none)'),
+							counts.next_trans_no || '-',
 						]
 					);
 				},
@@ -9567,17 +9569,19 @@ function poll_migration_status(jobKey) {
 						);
 					} else if (jobKey === 'ip_doctor_request_import') {
 						msg = __(
-							'{0} finished: {1} created, {2} already existed (skipped), {3} with placeholder description "-", {4} creation stamped to Oracle date on insert, {5} older rows creation backfilled, {6} patients auto-created, {7} doctors auto-created, {8} errors.',
+							'{0} finished: {1} created, {2} remapped (new ids), {3} matched/repaired, {4} nurse filled, {5} status→Finished, {6} doctor fixed, {7} patients auto-created, {8} errors. Next id: {9}. Remaps: {10}',
 							[
 								jobKey,
 								s.created || 0,
-								s.exists_skip || s.existing_orders || 0,
-								s.placeholder_description || 0,
-								s.creation_backfilled || 0,
-								s.post_import_creation_updated || 0,
+								s.created_remapped || 0,
+								s.exists_skip || 0,
+								s.nurse_filled || 0,
+								s.status_updated || 0,
+								s.doctor_fixed || 0,
 								s.patients_created || 0,
-								s.practitioners_created || 0,
 								errN,
+								s.next_trans_no || '-',
+								(s.remap_samples || []).join(', ') || __('(none)'),
 							]
 						);
 					} else if (jobKey === 'ip_patient_assessment_import') {
