@@ -1544,6 +1544,133 @@ def start_clinical_note_type_from_flag_migration() -> dict:
 
 
 @frappe.whitelist()
+def preview_general_to_therapist_note_cleanup() -> dict:
+	"""Count Clinical Notes still typed as General Note."""
+	_require_admin()
+	total = frappe.db.count("Clinical Note", {"clinical_note_type": "General Note", "docstatus": ["!=", 2]})
+	return {"general_notes": total}
+
+
+@frappe.whitelist()
+def start_general_to_therapist_note_migration() -> dict:
+	"""Bulk-change Clinical Note Type General Note → Therapist Note."""
+	_require_admin()
+	from healthcare.api.clinical_note import _get_or_create_clinical_note_type
+
+	job = "general_to_therapist_note"
+	total = frappe.db.count(
+		"Clinical Note", {"clinical_note_type": "General Note", "docstatus": ["!=", 2]}
+	)
+	_get_or_create_clinical_note_type("Therapist Note")
+	_acquire_lock(job)
+	_set_progress(job, 0, total_rows=total, updated=0, errors=0)
+	frappe.enqueue(
+		"healthcare.api.data_migration_jobs.process_general_to_therapist_note_batch",
+		offset=0,
+		queue="long",
+		timeout=3600,
+		job_name="healthcare_general_to_therapist_note",
+	)
+	return {
+		"ok": True,
+		"job": job,
+		"message": _("General Note → Therapist Note cleanup started ({0} notes).").format(total),
+		"general_notes": total,
+	}
+
+
+def process_general_to_therapist_note_batch(offset: int = 0) -> None:
+	job = "general_to_therapist_note"
+	try:
+		if _stop_requested(job):
+			_set_progress(job, cint(offset), done=True, stopped=True, stop_requested=True)
+			_release_lock(job)
+			return
+
+		prev = frappe.cache().get_value(_job_progress_key(job)) or {}
+		names = frappe.get_all(
+			"Clinical Note",
+			filters={"clinical_note_type": "General Note", "docstatus": ["!=", 2]},
+			order_by="name asc",
+			limit_start=0,
+			limit_page_length=CLINICAL_NOTE_TYPE_BATCH_SIZE,
+			pluck="name",
+		)
+
+		updated = 0
+		errors = 0
+		therapist_role = (
+			"Therapist" if frappe.db.exists("Medical Role", "Therapist") else None
+		)
+		for name in names:
+			try:
+				values = {"clinical_note_type": "Therapist Note"}
+				if therapist_role:
+					values["medical_role"] = therapist_role
+				frappe.db.set_value(
+					"Clinical Note",
+					name,
+					values,
+					update_modified=False,
+				)
+				updated += 1
+			except Exception:
+				errors += 1
+				frappe.log_error(
+					title=f"General→Therapist note failed: {name}",
+					message=frappe.get_traceback(),
+				)
+
+		frappe.db.commit()
+		processed = cint(prev.get("processed", 0)) + len(names)
+		total_updated = cint(prev.get("updated", 0)) + updated
+		total_errors = cint(prev.get("errors", 0)) + errors
+		_renew_lock(job)
+		_set_progress(
+			job,
+			processed,
+			total_rows=prev.get("total_rows"),
+			updated=total_updated,
+			errors=total_errors,
+		)
+
+		# Keep pulling while General Notes remain (we always take from the front
+		# of the remaining set, so offset stays 0 between batches).
+		remaining = frappe.db.count(
+			"Clinical Note", {"clinical_note_type": "General Note", "docstatus": ["!=", 2]}
+		)
+		if remaining and names:
+			frappe.enqueue(
+				"healthcare.api.data_migration_jobs.process_general_to_therapist_note_batch",
+				offset=0,
+				queue="long",
+				timeout=3600,
+				job_name=f"healthcare_general_to_therapist_note_{processed}",
+			)
+			return
+
+		_set_progress(
+			job,
+			processed,
+			done=True,
+			total_rows=prev.get("total_rows"),
+			updated=total_updated,
+			errors=total_errors,
+			remaining=remaining,
+		)
+		_release_lock(job)
+		frappe.log_error(
+			title="General Note → Therapist Note cleanup complete",
+			message=frappe.as_json(frappe.cache().get_value(_job_progress_key(job)) or {}),
+		)
+	except Exception:
+		frappe.db.rollback()
+		_set_progress(job, cint(offset), done=True, error=frappe.get_traceback())
+		_release_lock(job)
+		raise
+
+
+@frappe.whitelist()
 def start_patient_visit_encounter_comment_clinical_note_migration() -> dict:
 	"""Create Doctor Progress Notes from Patient Visit.encounter_comment (non-empty only)."""
 	_require_admin()
