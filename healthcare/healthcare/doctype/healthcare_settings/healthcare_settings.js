@@ -356,9 +356,10 @@ frappe.ui.form.on('Healthcare Settings', {
 							+ 'Admissions resolved: {9} / {10}\n'
 							+ 'Status counts: {11}\n'
 							+ 'Next free Doctor Order id: {12}\n\n'
-							+ 'Also: nurse from NURSES_*, Finished status from Oracle, doctor 337→98,\n'
-							+ 'creation stamped from Oracle dates. Desk orders that took an Oracle\n'
-							+ 'TRANS_NUM are left alone; Oracle content is saved as oracle_trans_num.\n\nContinue?',
+							+ 'Also: NURSES_NUM → Legacy Nurse ID + Legacy Nurse Name (Oracle User),\n'
+							+ 'not Healthcare Practitioner. Finished status from Oracle, doctor 337→98,\n'
+							+ 'creation stamped from Oracle dates. Desk clash IDs kept; Oracle content\n'
+							+ 'saved under a new id with oracle_trans_num.\n\nContinue?',
 						[
 							sheetLines || __('(none)'),
 							counts.excel_rows || 0,

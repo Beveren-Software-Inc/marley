@@ -26,6 +26,8 @@
   "nurse",
   "nurse_name",
   "nurse_entry_date",
+  "legacy_nurse_id",
+  "legacy_nurse_name",
   "request",
   "department",
   "column_break_vrgp",
@@ -121,6 +123,7 @@
    "fieldtype": "Column Break"
   },
   {
+   "description": "New-system nurse (Healthcare Practitioner). Leave empty on Oracle/legacy imports.",
    "fieldname": "nurse",
    "fieldtype": "Link",
    "in_list_view": 1,
@@ -128,10 +131,31 @@
    "options": "Healthcare Practitioner"
   },
   {
+   "fetch_from": "nurse.practitioner_name",
+   "fieldname": "nurse_name",
+   "fieldtype": "Data",
+   "label": "Nurse Name"
+  },
+  {
    "fieldname": "nurse_entry_date",
    "fieldtype": "Datetime",
    "in_list_view": 1,
    "label": "Nurse Entry Date"
+  },
+  {
+   "description": "Oracle IP_DOCTOR_REQUEST_01.NURSES_NUM (USR_00_01 user num). Not a Healthcare Practitioner.",
+   "fieldname": "legacy_nurse_id",
+   "fieldtype": "Data",
+   "in_list_view": 1,
+   "label": "Legacy Nurse ID"
+  },
+  {
+   "description": "Name from Oracle User for Legacy Nurse ID.",
+   "fieldname": "legacy_nurse_name",
+   "fieldtype": "Data",
+   "in_list_view": 1,
+   "label": "Legacy Nurse Name",
+   "read_only": 1
   },
   {
    "fieldname": "column_break_vrgp",
@@ -195,12 +219,6 @@
    "fieldtype": "Link",
    "label": "Cost Center",
    "options": "Cost Center"
-  },
-  {
-   "fetch_from": "nurse.practitioner_name",
-   "fieldname": "nurse_name",
-   "fieldtype": "Data",
-   "label": "Nurse Name"
   }
  ],
  "grid_page_length": 50,

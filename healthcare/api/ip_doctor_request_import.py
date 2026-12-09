@@ -184,33 +184,45 @@ def _parse_excel_rows(file_url: str) -> tuple[list[dict], dict[str, int]]:
 	return list(by_key.values()), sheet_row_counts
 
 
+def _ensure_doctor_order_legacy_columns() -> None:
+	"""Add columns used by legacy IP_DOCTOR_REQUEST_01 import if missing."""
+	columns = {
+		"oracle_trans_num": "varchar(140) NULL",
+		"legacy_nurse_id": "varchar(140) NULL",
+		"legacy_nurse_name": "varchar(140) NULL",
+	}
+	for fieldname, ddl in columns.items():
+		try:
+			if frappe.db.has_column("Doctor Order", fieldname):
+				continue
+		except Exception:
+			pass
+		try:
+			frappe.db.sql(
+				f"ALTER TABLE `tabDoctor Order` ADD COLUMN `{fieldname}` {ddl}"
+			)
+			frappe.db.commit()
+		except Exception:
+			frappe.db.rollback()
+
+
 def _ensure_oracle_trans_num_column() -> None:
-	try:
-		if frappe.db.has_column("Doctor Order", "oracle_trans_num"):
-			return
-	except Exception:
-		pass
-	try:
-		frappe.db.sql(
-			"ALTER TABLE `tabDoctor Order` ADD COLUMN `oracle_trans_num` varchar(140) NULL"
-		)
-		frappe.db.commit()
-	except Exception:
-		# Column may already exist (cached has_column miss / prior run).
-		frappe.db.rollback()
+	_ensure_doctor_order_legacy_columns()
+
+
+def _resolve_legacy_nurse(nurses_num: Any) -> tuple[str, str]:
+	"""Oracle NURSES_NUM → (legacy_nurse_id, legacy_nurse_name from Oracle User)."""
+	from healthcare.api.usr_00_01_import import get_user_name
+
+	code = _clean_oracle_num(nurses_num) or ""
+	if not code:
+		return "", ""
+	return code, _truncate_data(get_user_name(code) or "") or ""
 
 
 def _remap_doctor_num(doc_num: Any) -> str:
 	code = _clean_oracle_num(doc_num) or ""
 	return DOCTOR_NUM_REMAP.get(code, code)
-
-
-def _apply_nurse_fetch_fields(fields: dict[str, Any], nurse: str | None) -> None:
-	if not nurse or not frappe.db.exists("Healthcare Practitioner", nurse):
-		return
-	name = frappe.db.get_value("Healthcare Practitioner", nurse, "practitioner_name")
-	if name:
-		fields["nurse_name"] = _truncate_data(name)
 
 
 def _next_doctor_order_trans_no() -> str:
@@ -268,34 +280,53 @@ def _existing_matches_oracle_row(existing_name: str, row: dict) -> bool:
 
 
 def _blank_fill_doctor_order(name: str, fields: dict[str, Any]) -> dict[str, int]:
-	"""Fill empty nurse/status/doctor fields on an existing Oracle-matched order."""
+	"""Fill legacy nurse / status / doctor on an existing Oracle-matched order.
+
+	Legacy nurse uses Oracle User (legacy_nurse_id / legacy_nurse_name). The new-system
+	``nurse`` Link is cleared when correcting a prior mistaken HP mapping.
+	"""
 	stats = {"nurse_filled": 0, "status_updated": 0, "doctor_fixed": 0}
 	if not name or not fields:
 		return stats
-	current = frappe.db.get_value(
-		"Doctor Order",
-		name,
-		["nurse", "nurse_entry_date", "nurses_remarks", "status", "doctor", "doctor_name"],
-		as_dict=True,
-	)
+	_ensure_doctor_order_legacy_columns()
+	want_fields = [
+		"nurse",
+		"nurse_name",
+		"nurse_entry_date",
+		"nurses_remarks",
+		"status",
+		"doctor",
+		"doctor_name",
+		"legacy_nurse_id",
+		"legacy_nurse_name",
+	]
+	current = frappe.db.get_value("Doctor Order", name, want_fields, as_dict=True)
 	if not current:
 		return stats
 	updates: dict[str, Any] = {}
-	if fields.get("nurse") and not current.nurse:
-		updates["nurse"] = fields["nurse"]
-		if fields.get("nurse_name"):
-			updates["nurse_name"] = fields["nurse_name"]
-		if fields.get("nurse_entry_date"):
-			updates["nurse_entry_date"] = fields["nurse_entry_date"]
-		if fields.get("nurses_remarks"):
-			updates["nurses_remarks"] = fields["nurses_remarks"]
-		stats["nurse_filled"] = 1
-	else:
-		if fields.get("nurse_entry_date") and not current.nurse_entry_date:
-			updates["nurse_entry_date"] = fields["nurse_entry_date"]
-		if fields.get("nurses_remarks") and not (current.nurses_remarks or "").strip():
-			updates["nurses_remarks"] = fields["nurses_remarks"]
+
+	legacy_id = fields.get("legacy_nurse_id")
+	if legacy_id:
+		need_legacy = (current.legacy_nurse_id or "") != legacy_id or not (
+			current.legacy_nurse_name or ""
+		).strip()
+		# Also correct rows where nurse was wrongly set from Healthcare Practitioner.
+		wrong_hp_nurse = bool(current.nurse) and not (current.legacy_nurse_id or "").strip()
+		if need_legacy or wrong_hp_nurse:
+			updates["legacy_nurse_id"] = legacy_id
+			if fields.get("legacy_nurse_name"):
+				updates["legacy_nurse_name"] = fields["legacy_nurse_name"]
+			# Clear new-system nurse link on legacy rows.
+			updates["nurse"] = None
+			updates["nurse_name"] = None
 			stats["nurse_filled"] = 1
+	if fields.get("nurse_entry_date") and not current.nurse_entry_date:
+		updates["nurse_entry_date"] = fields["nurse_entry_date"]
+		stats["nurse_filled"] = 1
+	if fields.get("nurses_remarks") and not (current.nurses_remarks or "").strip():
+		updates["nurses_remarks"] = fields["nurses_remarks"]
+		stats["nurse_filled"] = 1
+
 	# Status: Oracle Finished should win over Pending on migrated rows.
 	if fields.get("status") == "Finished" and (current.status or "Pending") == "Pending":
 		updates["status"] = "Finished"
@@ -312,7 +343,22 @@ def _blank_fill_doctor_order(name: str, fields: dict[str, Any]) -> dict[str, int
 			updates["doctor_name"] = fields["doctor_name"]
 		stats["doctor_fixed"] = 1
 	if updates:
-		frappe.db.set_value("Doctor Order", name, updates, update_modified=False)
+		# db_set None may need SQL for clearing Link fields.
+		clear_nurse = "nurse" in updates and updates.get("nurse") is None
+		if clear_nurse:
+			updates.pop("nurse", None)
+			updates.pop("nurse_name", None)
+		if updates:
+			frappe.db.set_value("Doctor Order", name, updates, update_modified=False)
+		if clear_nurse:
+			frappe.db.sql(
+				"""
+				UPDATE `tabDoctor Order`
+				SET nurse = NULL, nurse_name = NULL
+				WHERE name = %s
+				""",
+				(name,),
+			)
 	return stats
 
 
@@ -340,12 +386,8 @@ def _build_doctor_order_fields(row: dict) -> tuple[dict, dict]:
 		if created:
 			stats["practitioner_created"] = 1
 
-	nurse = ""
-	nurses_num = _clean_oracle_num(row.get("nurses_num")) or ""
-	if nurses_num:
-		nurse, nurse_created = ensure_healthcare_practitioner(nurses_num)
-		if nurse_created:
-			stats["practitioner_created"] = cint(stats["practitioner_created"]) + 1
+	# Legacy nurse = Oracle USR_00_01 code/name. Do NOT map to Healthcare Practitioner.
+	legacy_nurse_id, legacy_nurse_name = _resolve_legacy_nurse(row.get("nurses_num"))
 
 	trans_date = _parse_posting_datetime(row.get("trans_date"))
 	doc_date = _parse_posting_datetime(row.get("doc_date")) or trans_date
@@ -360,7 +402,8 @@ def _build_doctor_order_fields(row: dict) -> tuple[dict, dict]:
 		"inpatient_admission": admission,
 		"patient": patient or None,
 		"doctor": doctor or None,
-		"nurse": nurse or None,
+		"legacy_nurse_id": legacy_nurse_id or None,
+		"legacy_nurse_name": legacy_nurse_name or None,
 		"nurse_entry_date": nurse_entry_date,
 		"nurses_remarks": _cell_text(row.get("nurses_remarks")) or None,
 		"status": _map_status(row.get("job_status")),
@@ -380,8 +423,6 @@ def _build_doctor_order_fields(row: dict) -> tuple[dict, dict]:
 		_apply_patient_fetch_fields(fields, patient)
 	if doctor:
 		_apply_doctor_fetch_fields(fields, doctor)
-	if nurse:
-		_apply_nurse_fetch_fields(fields, nurse)
 
 	return {key: value for key, value in fields.items() if value not in (None, "")}, stats
 
@@ -487,22 +528,34 @@ def upsert_doctor_order_from_row(row: dict) -> dict:
 		new_id = trans_num
 
 	doc = frappe.new_doc("Doctor Order")
-	# Keep oracle_trans_num for db_set — DocType meta may not expose it until migrate.
+	# Keep legacy-only columns for db_set — DocType meta may not expose them until migrate.
 	oracle_trans_num = fields.pop("oracle_trans_num", trans_num)
+	legacy_nurse_id = fields.pop("legacy_nurse_id", None)
+	legacy_nurse_name = fields.pop("legacy_nurse_name", None)
 	doc.update(fields)
 	doc.flags.ignore_validate = True
 	doc.flags.ignore_mandatory = True
 	doc.flags.ignore_links = True
 	doc.flags.legacy_import = True
 	doc.insert(ignore_permissions=True)
+	post_insert: dict[str, Any] = {}
 	if oracle_trans_num and frappe.db.has_column("Doctor Order", "oracle_trans_num"):
-		frappe.db.set_value(
-			"Doctor Order",
-			doc.name,
-			"oracle_trans_num",
-			oracle_trans_num,
-			update_modified=False,
-		)
+		post_insert["oracle_trans_num"] = oracle_trans_num
+	if legacy_nurse_id and frappe.db.has_column("Doctor Order", "legacy_nurse_id"):
+		post_insert["legacy_nurse_id"] = legacy_nurse_id
+	if legacy_nurse_name and frappe.db.has_column("Doctor Order", "legacy_nurse_name"):
+		post_insert["legacy_nurse_name"] = legacy_nurse_name
+	# Legacy import must not keep a Healthcare Practitioner on nurse.
+	frappe.db.sql(
+		"""
+		UPDATE `tabDoctor Order`
+		SET nurse = NULL, nurse_name = NULL
+		WHERE name = %s
+		""",
+		(doc.name,),
+	)
+	if post_insert:
+		frappe.db.set_value("Doctor Order", doc.name, post_insert, update_modified=False)
 
 	legacy_creation = _legacy_creation_datetime(
 		cr_date=row.get("cr_date") or fields.get("cr_date"),
