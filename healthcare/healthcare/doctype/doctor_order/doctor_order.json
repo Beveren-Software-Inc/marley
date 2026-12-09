@@ -36,7 +36,8 @@
   "cr_date",
   "column_break_uemo",
   "up_id",
-  "up_date"
+  "up_date",
+  "oracle_trans_num"
  ],
  "fields": [
   {
@@ -44,6 +45,13 @@
    "fieldtype": "Data",
    "label": "Trans No",
    "unique": 1
+  },
+  {
+   "fieldname": "oracle_trans_num",
+   "fieldtype": "Data",
+   "label": "Oracle Trans Num",
+   "read_only": 1,
+   "description": "Original IP_DOCTOR_REQUEST_01 TRANS_NUM when the ERPNext ID had to differ (ID clash)."
   },
   {
    "fieldname": "trans_date",

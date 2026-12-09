@@ -7,7 +7,7 @@ from typing import Any
 
 import frappe
 from frappe import _
-from frappe.utils import cint, get_datetime
+from frappe.utils import cint, cstr, get_datetime
 
 from healthcare.api.discharge_checklist_import import _resolve_cost_center
 from healthcare.api.patient_appointment_old_status_backfill import ensure_healthcare_practitioner
@@ -32,6 +32,11 @@ CACHE_KEYS = {
 	"file_url": "healthcare:data_migration:ip_doctor_request_import:file_url",
 	"row_keys": "healthcare:data_migration:ip_doctor_request_import:row_keys",
 	"rows": "healthcare:data_migration:ip_doctor_request_import:rows",
+}
+
+# Oracle DOC_NUM values that must map to a different Healthcare Practitioner.
+DOCTOR_NUM_REMAP = {
+	"337": "98",
 }
 
 EXCEL_HEADER_MAP = {
@@ -179,6 +184,138 @@ def _parse_excel_rows(file_url: str) -> tuple[list[dict], dict[str, int]]:
 	return list(by_key.values()), sheet_row_counts
 
 
+def _ensure_oracle_trans_num_column() -> None:
+	try:
+		if frappe.db.has_column("Doctor Order", "oracle_trans_num"):
+			return
+	except Exception:
+		pass
+	try:
+		frappe.db.sql(
+			"ALTER TABLE `tabDoctor Order` ADD COLUMN `oracle_trans_num` varchar(140) NULL"
+		)
+		frappe.db.commit()
+	except Exception:
+		# Column may already exist (cached has_column miss / prior run).
+		frappe.db.rollback()
+
+
+def _remap_doctor_num(doc_num: Any) -> str:
+	code = _clean_oracle_num(doc_num) or ""
+	return DOCTOR_NUM_REMAP.get(code, code)
+
+
+def _apply_nurse_fetch_fields(fields: dict[str, Any], nurse: str | None) -> None:
+	if not nurse or not frappe.db.exists("Healthcare Practitioner", nurse):
+		return
+	name = frappe.db.get_value("Healthcare Practitioner", nurse, "practitioner_name")
+	if name:
+		fields["nurse_name"] = _truncate_data(name)
+
+
+def _next_doctor_order_trans_no() -> str:
+	"""Next free numeric Doctor Order id after the highest existing number."""
+	from healthcare.api.utils.api_utility import get_next_transaction_number
+
+	candidate = str(get_next_transaction_number("Doctor Order", fieldname="trans_no"))
+	# Guard collisions on name as well as trans_no.
+	while frappe.db.exists("Doctor Order", candidate) or frappe.db.exists(
+		"Doctor Order", {"trans_no": candidate}
+	):
+		try:
+			candidate = str(int(candidate) + 1)
+		except Exception:
+			candidate = get_next_transaction_number("Doctor Order", fieldname="trans_no")
+	return candidate
+
+
+def _find_remapped_doctor_order(oracle_trans_num: str) -> str | None:
+	_ensure_oracle_trans_num_column()
+	return frappe.db.get_value(
+		"Doctor Order", {"oracle_trans_num": oracle_trans_num}, "name"
+	)
+
+
+def _existing_matches_oracle_row(existing_name: str, row: dict) -> bool:
+	"""True when the ERPNext Doctor Order is the migrated Oracle row (not a desk clash)."""
+	doc = frappe.db.get_value(
+		"Doctor Order",
+		existing_name,
+		["patient", "doctor", "oracle_trans_num"],
+		as_dict=True,
+	)
+	if not doc:
+		return False
+	if frappe.db.has_column("Doctor Order", "oracle_trans_num") and doc.get(
+		"oracle_trans_num"
+	) == row.get("trans_num"):
+		return True
+	oracle_patient = row.get("patient_num") or ""
+	oracle_doctor_raw = _clean_oracle_num(row.get("doc_num")) or ""
+	oracle_doctor = _remap_doctor_num(row.get("doc_num"))
+	erp_patient = cstr(doc.patient or "")
+	erp_doctor = cstr(doc.doctor or "")
+	if oracle_patient and erp_patient and oracle_patient != erp_patient:
+		return False
+	# Same Oracle doctor (raw or remapped target) counts as a match — e.g. 337→98.
+	if oracle_doctor and erp_doctor:
+		if erp_doctor not in {oracle_doctor, oracle_doctor_raw} and oracle_doctor_raw not in {
+			erp_doctor,
+			DOCTOR_NUM_REMAP.get(erp_doctor, erp_doctor),
+		}:
+			return False
+	return True
+
+
+def _blank_fill_doctor_order(name: str, fields: dict[str, Any]) -> dict[str, int]:
+	"""Fill empty nurse/status/doctor fields on an existing Oracle-matched order."""
+	stats = {"nurse_filled": 0, "status_updated": 0, "doctor_fixed": 0}
+	if not name or not fields:
+		return stats
+	current = frappe.db.get_value(
+		"Doctor Order",
+		name,
+		["nurse", "nurse_entry_date", "nurses_remarks", "status", "doctor", "doctor_name"],
+		as_dict=True,
+	)
+	if not current:
+		return stats
+	updates: dict[str, Any] = {}
+	if fields.get("nurse") and not current.nurse:
+		updates["nurse"] = fields["nurse"]
+		if fields.get("nurse_name"):
+			updates["nurse_name"] = fields["nurse_name"]
+		if fields.get("nurse_entry_date"):
+			updates["nurse_entry_date"] = fields["nurse_entry_date"]
+		if fields.get("nurses_remarks"):
+			updates["nurses_remarks"] = fields["nurses_remarks"]
+		stats["nurse_filled"] = 1
+	else:
+		if fields.get("nurse_entry_date") and not current.nurse_entry_date:
+			updates["nurse_entry_date"] = fields["nurse_entry_date"]
+		if fields.get("nurses_remarks") and not (current.nurses_remarks or "").strip():
+			updates["nurses_remarks"] = fields["nurses_remarks"]
+			stats["nurse_filled"] = 1
+	# Status: Oracle Finished should win over Pending on migrated rows.
+	if fields.get("status") == "Finished" and (current.status or "Pending") == "Pending":
+		updates["status"] = "Finished"
+		stats["status_updated"] = 1
+	# Doctor remap (337 → 98) when still on the bad code.
+	if fields.get("doctor") and current.doctor in DOCTOR_NUM_REMAP:
+		updates["doctor"] = fields["doctor"]
+		if fields.get("doctor_name"):
+			updates["doctor_name"] = fields["doctor_name"]
+		stats["doctor_fixed"] = 1
+	elif fields.get("doctor") and current.doctor == "337":
+		updates["doctor"] = fields["doctor"]
+		if fields.get("doctor_name"):
+			updates["doctor_name"] = fields["doctor_name"]
+		stats["doctor_fixed"] = 1
+	if updates:
+		frappe.db.set_value("Doctor Order", name, updates, update_modified=False)
+	return stats
+
+
 def _build_doctor_order_fields(row: dict) -> tuple[dict, dict]:
 	stats = {"patient_created": 0, "practitioner_created": 0}
 	patient = row.get("patient_num") or ""
@@ -197,14 +334,22 @@ def _build_doctor_order_fields(row: dict) -> tuple[dict, dict]:
 		admission = _resolve_inpatient_admission(row["admission_num"], patient or None)
 
 	doctor = ""
-	doc_num = row.get("doc_num") or ""
+	doc_num = _remap_doctor_num(row.get("doc_num"))
 	if doc_num:
 		doctor, created = ensure_healthcare_practitioner(doc_num)
 		if created:
 			stats["practitioner_created"] = 1
 
+	nurse = ""
+	nurses_num = _clean_oracle_num(row.get("nurses_num")) or ""
+	if nurses_num:
+		nurse, nurse_created = ensure_healthcare_practitioner(nurses_num)
+		if nurse_created:
+			stats["practitioner_created"] = cint(stats["practitioner_created"]) + 1
+
 	trans_date = _parse_posting_datetime(row.get("trans_date"))
 	doc_date = _parse_posting_datetime(row.get("doc_date")) or trans_date
+	nurse_entry_date = _parse_posting_datetime(row.get("nurses_date"))
 	cost_center = _resolve_cost_center(row.get("branch_num"))
 
 	fields: dict[str, Any] = {
@@ -215,6 +360,9 @@ def _build_doctor_order_fields(row: dict) -> tuple[dict, dict]:
 		"inpatient_admission": admission,
 		"patient": patient or None,
 		"doctor": doctor or None,
+		"nurse": nurse or None,
+		"nurse_entry_date": nurse_entry_date,
+		"nurses_remarks": _cell_text(row.get("nurses_remarks")) or None,
 		"status": _map_status(row.get("job_status")),
 		"cost_center": cost_center,
 		"request": row.get("request_type") or None,
@@ -232,6 +380,8 @@ def _build_doctor_order_fields(row: dict) -> tuple[dict, dict]:
 		_apply_patient_fetch_fields(fields, patient)
 	if doctor:
 		_apply_doctor_fetch_fields(fields, doctor)
+	if nurse:
+		_apply_nurse_fetch_fields(fields, nurse)
 
 	return {key: value for key, value in fields.items() if value not in (None, "")}, stats
 
@@ -287,24 +437,72 @@ def _set_doctor_order_creation(name: str, target) -> bool:
 
 
 def upsert_doctor_order_from_row(row: dict) -> dict:
-	"""Create Doctor Order by Oracle TRANS_NUM. Existing rows are left untouched (no duplicates)."""
+	"""Create/repair Doctor Order from Oracle TRANS_NUM.
+
+	- Matching existing Oracle row: blank-fill nurse/status/doctor only (no duplicate).
+	- ID clash (desk order already owns the number): create under a new ID and store
+	  ``oracle_trans_num``.
+	- Missing: create with Oracle TRANS_NUM as name.
+	"""
+	_ensure_oracle_trans_num_column()
 	trans_num = row.get("trans_num")
 	if not trans_num:
 		return {"status": "skip_no_trans_num"}
 
-	if frappe.db.exists("Doctor Order", trans_num):
-		return {"status": "exists_skip", "trans_num": trans_num, "name": trans_num}
-
 	fields, side_stats = _build_doctor_order_fields(row)
 	used_placeholder = not _cell_text(row.get("doc_order_desc"))
 
+	# Already remapped under a new ERPNext id?
+	remapped = _find_remapped_doctor_order(trans_num)
+	if remapped:
+		fill = _blank_fill_doctor_order(remapped, fields)
+		return {
+			"status": "exists_skip",
+			"trans_num": trans_num,
+			"name": remapped,
+			"remapped": 1,
+			**fill,
+			**side_stats,
+		}
+
+	if frappe.db.exists("Doctor Order", trans_num):
+		if _existing_matches_oracle_row(trans_num, row):
+			fill = _blank_fill_doctor_order(trans_num, fields)
+			return {
+				"status": "exists_skip",
+				"trans_num": trans_num,
+				"name": trans_num,
+				**fill,
+				**side_stats,
+			}
+		# ID clash: keep desk order, migrate Oracle content under a new number.
+		new_id = _next_doctor_order_trans_no()
+		fields["trans_no"] = new_id
+		fields["oracle_trans_num"] = trans_num
+		action = "created_remapped"
+	else:
+		fields["trans_no"] = trans_num
+		fields["oracle_trans_num"] = trans_num
+		action = "created"
+		new_id = trans_num
+
 	doc = frappe.new_doc("Doctor Order")
+	# Keep oracle_trans_num for db_set — DocType meta may not expose it until migrate.
+	oracle_trans_num = fields.pop("oracle_trans_num", trans_num)
 	doc.update(fields)
 	doc.flags.ignore_validate = True
 	doc.flags.ignore_mandatory = True
 	doc.flags.ignore_links = True
 	doc.flags.legacy_import = True
 	doc.insert(ignore_permissions=True)
+	if oracle_trans_num and frappe.db.has_column("Doctor Order", "oracle_trans_num"):
+		frappe.db.set_value(
+			"Doctor Order",
+			doc.name,
+			"oracle_trans_num",
+			oracle_trans_num,
+			update_modified=False,
+		)
 
 	legacy_creation = _legacy_creation_datetime(
 		cr_date=row.get("cr_date") or fields.get("cr_date"),
@@ -316,9 +514,10 @@ def upsert_doctor_order_from_row(row: dict) -> dict:
 		creation_backfilled = _set_doctor_order_creation(doc.name, legacy_creation)
 
 	return {
-		"status": "created",
+		"status": action,
 		"trans_num": trans_num,
 		"name": doc.name,
+		"new_id": new_id if action == "created_remapped" else doc.name,
 		"placeholder_description": used_placeholder,
 		"creation_backfilled": creation_backfilled,
 		**side_stats,
@@ -425,15 +624,21 @@ def run_doctor_order_creation_backfill() -> dict:
 
 
 def _preview_counts(rows: list[dict]) -> dict:
+	_ensure_oracle_trans_num_column()
 	patient_nums = {row["patient_num"] for row in rows if row.get("patient_num")}
 	missing_patients = [pn for pn in patient_nums if not frappe.db.exists("Patient", pn)]
-	existing = sum(1 for row in rows if frappe.db.exists("Doctor Order", row["trans_num"]))
+	existing_match = 0
+	id_clash = 0
+	already_remapped = 0
+	missing = 0
+	clash_samples: list[str] = []
 	resolved_admissions = 0
 	unresolved_admissions = 0
 	resolved_doctors = 0
 	empty_description = 0
 	empty_description_samples: list[str] = []
 	status_counts: dict[str, int] = {}
+	nurse_rows = sum(1 for row in rows if _clean_oracle_num(row.get("nurses_num")))
 
 	for row in rows:
 		status = _map_status(row.get("job_status"))
@@ -447,23 +652,43 @@ def _preview_counts(rows: list[dict]) -> dict:
 				resolved_admissions += 1
 			else:
 				unresolved_admissions += 1
-		if row.get("doc_num") and _resolve_doctor_code(row["doc_num"]):
+		doc_num = _remap_doctor_num(row.get("doc_num"))
+		if doc_num and _resolve_doctor_code(doc_num):
 			resolved_doctors += 1
+
+		trans_num = row["trans_num"]
+		if _find_remapped_doctor_order(trans_num):
+			already_remapped += 1
+		elif frappe.db.exists("Doctor Order", trans_num):
+			if _existing_matches_oracle_row(trans_num, row):
+				existing_match += 1
+			else:
+				id_clash += 1
+				if len(clash_samples) < 15:
+					clash_samples.append(trans_num)
+		else:
+			missing += 1
 
 	return {
 		"unique_patients": len(patient_nums),
 		"patients_to_create": len(missing_patients),
 		"sample_patients_to_create": missing_patients[:10],
-		"existing_orders": existing,
-		"new_orders": len(rows) - existing,
+		"existing_orders": existing_match,
+		"already_remapped": already_remapped,
+		"id_clash": id_clash,
+		"sample_id_clash": clash_samples,
+		"missing_orders": missing,
+		"new_orders": missing + id_clash,
 		"empty_description": empty_description,
-		"importable_rows": len(rows) - existing,
+		"importable_rows": missing + id_clash,
 		"sample_empty_description": empty_description_samples,
 		"resolved_admissions": resolved_admissions,
 		"unresolved_admissions": unresolved_admissions,
 		"resolved_doctors": resolved_doctors,
 		"with_admission_num": sum(1 for row in rows if row.get("admission_num")),
+		"oracle_rows_with_nurse": nurse_rows,
 		"status_counts": status_counts,
+		"next_trans_no": _next_doctor_order_trans_no(),
 	}
 
 
@@ -519,9 +744,11 @@ def run_ip_doctor_request_import_batch(*, offset: int = 0) -> dict:
 	if not batch_keys:
 		return {"processed": offset, "done": True, "batch_count": 0}
 
-	created = exists_skip = placeholder_description = creation_backfilled = 0
+	created = created_remapped = exists_skip = placeholder_description = creation_backfilled = 0
+	nurse_filled = status_updated = doctor_fixed = 0
 	patients_created = practitioners_created = 0
 	errors: list[str] = []
+	remap_samples: list[str] = []
 
 	for key in batch_keys:
 		row = rows_by_key.get(key) or {}
@@ -530,12 +757,19 @@ def run_ip_doctor_request_import_batch(*, offset: int = 0) -> dict:
 			status = result.get("status")
 			if status == "created":
 				created += 1
+			elif status == "created_remapped":
+				created_remapped += 1
+				if len(remap_samples) < 20:
+					remap_samples.append(f"{result.get('trans_num')}→{result.get('name')}")
 			elif status == "exists_skip":
 				exists_skip += 1
 			if result.get("placeholder_description"):
 				placeholder_description += 1
 			if result.get("creation_backfilled"):
 				creation_backfilled += 1
+			nurse_filled += cint(result.get("nurse_filled"))
+			status_updated += cint(result.get("status_updated"))
+			doctor_fixed += cint(result.get("doctor_fixed"))
 			patients_created += cint(result.get("patient_created"))
 			practitioners_created += cint(result.get("practitioner_created"))
 		except Exception:
@@ -555,12 +789,18 @@ def run_ip_doctor_request_import_batch(*, offset: int = 0) -> dict:
 		"done": done,
 		"batch_count": len(batch_keys),
 		"created": created,
+		"created_remapped": created_remapped,
+		"remap_samples": remap_samples,
 		"updated": 0,
 		"exists_skip": exists_skip,
 		"placeholder_description": placeholder_description,
 		"creation_backfilled": creation_backfilled,
 		"post_import_creation_updated": post_import_creation_updated,
+		"nurse_filled": nurse_filled,
+		"status_updated": status_updated,
+		"doctor_fixed": doctor_fixed,
 		"patients_created": patients_created,
 		"practitioners_created": practitioners_created,
 		"errors": len(errors),
+		"next_trans_no": _next_doctor_order_trans_no(),
 	}

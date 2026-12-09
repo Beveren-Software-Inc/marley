@@ -6345,6 +6345,8 @@ def process_ip_doctor_request_import_batch(offset: int = 0) -> None:
 			job,
 			processed,
 			created=cint(prev.get("created", 0)) + cint(result.get("created", 0)),
+			created_remapped=cint(prev.get("created_remapped", 0))
+			+ cint(result.get("created_remapped", 0)),
 			updated=0,
 			exists_skip=cint(prev.get("exists_skip", 0)) + cint(result.get("exists_skip", 0)),
 			placeholder_description=cint(prev.get("placeholder_description", 0))
@@ -6352,11 +6354,17 @@ def process_ip_doctor_request_import_batch(offset: int = 0) -> None:
 			creation_backfilled=cint(prev.get("creation_backfilled", 0))
 			+ cint(result.get("creation_backfilled", 0)),
 			post_import_creation_updated=cint(result.get("post_import_creation_updated", 0)),
+			nurse_filled=cint(prev.get("nurse_filled", 0)) + cint(result.get("nurse_filled", 0)),
+			status_updated=cint(prev.get("status_updated", 0))
+			+ cint(result.get("status_updated", 0)),
+			doctor_fixed=cint(prev.get("doctor_fixed", 0)) + cint(result.get("doctor_fixed", 0)),
 			patients_created=cint(prev.get("patients_created", 0))
 			+ cint(result.get("patients_created", 0)),
 			practitioners_created=cint(prev.get("practitioners_created", 0))
 			+ cint(result.get("practitioners_created", 0)),
 			errors=cint(prev.get("errors", 0)) + cint(result.get("errors", 0)),
+			remap_samples=result.get("remap_samples") or prev.get("remap_samples"),
+			next_trans_no=result.get("next_trans_no") or prev.get("next_trans_no"),
 			total_rows=prev.get("total_rows"),
 			new_orders=prev.get("new_orders"),
 			existing_orders=prev.get("existing_orders"),
