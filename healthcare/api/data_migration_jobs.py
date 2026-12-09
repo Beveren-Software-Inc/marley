@@ -9425,3 +9425,105 @@ def process_sleeping_pattern_import_batch(offset: int = 0) -> None:
 		_set_progress(job, cint(offset), done=True, error=frappe.get_traceback())
 		_release_lock(job)
 		raise
+
+
+# ── OP Notes Section Mapping cleanup (VISIT_00_01) ───────────────────────────
+
+
+@frappe.whitelist()
+def start_op_notes_section_cleanup_migration(file_url: str) -> dict:
+	_require_admin()
+	from healthcare.api.op_notes_section_cleanup import parse_and_cache_excel
+
+	if not (file_url or "").strip():
+		frappe.throw(_("Please upload the OP Notes Section Mapping Excel."))
+
+	job = "op_notes_section_cleanup"
+	_acquire_lock(job)
+	summary = parse_and_cache_excel(file_url)
+	counts = summary.get("counts") or {}
+	_set_progress(
+		job,
+		0,
+		total_rows=summary.get("work_items"),
+		excel_rows=summary.get("excel_rows"),
+		sheet_counts=summary.get("sheet_counts"),
+		preview_counts=counts,
+		moved=0,
+		unlinked=0,
+		practitioner_set=0,
+		errors=0,
+	)
+	frappe.enqueue(
+		"healthcare.api.data_migration_jobs.process_op_notes_section_cleanup_batch",
+		offset=0,
+		queue="long",
+		timeout=3600,
+		job_name="healthcare_op_notes_section_cleanup",
+	)
+	return {
+		"ok": True,
+		"job": job,
+		"message": _(
+			"OP Notes section cleanup started ({0} actionable rows from {1} Excel rows)."
+		).format(summary.get("work_items") or 0, summary.get("excel_rows") or 0),
+		"summary": summary,
+	}
+
+
+def process_op_notes_section_cleanup_batch(offset: int = 0) -> None:
+	from healthcare.api.op_notes_section_cleanup import run_op_notes_section_cleanup_batch
+
+	job = "op_notes_section_cleanup"
+	try:
+		if _stop_requested(job):
+			_set_progress(job, cint(offset), done=True, stopped=True, stop_requested=True)
+			_release_lock(job)
+			return
+
+		result = run_op_notes_section_cleanup_batch(offset=offset)
+		prev = frappe.cache().get_value(_job_progress_key(job)) or {}
+		stats = result.get("stats") or {}
+		processed = result.get("processed", offset)
+		prev_detail = prev.get("stats_detail") or {}
+		stats_detail = {
+			k: cint(prev_detail.get(k, 0)) + cint(stats.get(k, 0))
+			for k in set(prev_detail) | set(stats)
+		}
+		progress = {
+			"total_rows": prev.get("total_rows") or result.get("total"),
+			"excel_rows": prev.get("excel_rows"),
+			"sheet_counts": prev.get("sheet_counts"),
+			"preview_counts": prev.get("preview_counts"),
+			"moved": cint(prev.get("moved", 0)) + cint(stats.get("moved", 0)),
+			"unlinked": cint(prev.get("unlinked", 0)) + cint(stats.get("unlinked", 0)),
+			"practitioner_set": cint(prev.get("practitioner_set", 0))
+			+ cint(stats.get("practitioner_set", 0)),
+			"errors": cint(prev.get("errors", 0)) + cint(result.get("errors", 0)),
+			"stats_detail": stats_detail,
+		}
+
+		_renew_lock(job)
+		_set_progress(job, processed, **progress)
+
+		if not result.get("done"):
+			frappe.enqueue(
+				"healthcare.api.data_migration_jobs.process_op_notes_section_cleanup_batch",
+				offset=processed,
+				queue="long",
+				timeout=3600,
+				job_name=f"healthcare_op_notes_section_cleanup_{processed}",
+			)
+			return
+
+		_set_progress(job, processed, done=True, **progress)
+		_release_lock(job)
+		frappe.log_error(
+			title="OP Notes section cleanup complete",
+			message=frappe.as_json(frappe.cache().get_value(_job_progress_key(job)) or {}),
+		)
+	except Exception:
+		frappe.db.rollback()
+		_set_progress(job, cint(offset), done=True, error=frappe.get_traceback())
+		_release_lock(job)
+		raise

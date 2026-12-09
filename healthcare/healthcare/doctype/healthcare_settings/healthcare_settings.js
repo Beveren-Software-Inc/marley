@@ -3361,6 +3361,38 @@ frappe.ui.form.on('Healthcare Settings', {
 			open_patient_id_file_no_duplicate_cleanup(frm);
 		}, __('Cleanup'));
 
+		frm.add_custom_button(__('OP Notes Section Cleanup (VISIT_00_01)'), () => {
+			open_direct_excel_upload({
+				dialog_title: __('OP Notes Section Cleanup'),
+				preview_method:
+					'healthcare.api.op_notes_section_cleanup.preview_op_notes_section_cleanup',
+				start_method:
+					'healthcare.api.data_migration_jobs.start_op_notes_section_cleanup_migration',
+				job_key: 'op_notes_section_cleanup',
+				freeze_message: __('Reading OP Notes Section Mapping Excel…'),
+				build_confirm_message: (counts) => {
+					const c = counts.counts || {};
+					const sheets = counts.sheet_counts || {};
+					return __(
+						'OP Notes cleanup from the three mapping sheets only?\n\n'
+							+ 'Move Section: {0}\n'
+							+ 'Unlinked → link to Patient Visit: {1}\n'
+							+ 'Set Practitioner (only if blank; HP from CR ID, else Oracle User name): {2}\n'
+							+ 'Unique notes to update: {3}\n\n'
+							+ 'Section map: Patient Progress Note (Doctor) → Doctor Progress Note; '
+							+ 'Psychology → Psychologist Note; Nutrition → Nutritionist Note; '
+							+ 'Occupational Therapy → Therapist Note.\n\nContinue?',
+						[
+							sheets.move || c.move || 0,
+							sheets.unlink || c.unlink || 0,
+							sheets.set_practitioner || c.set_practitioner || 0,
+							counts.work_items || 0,
+						]
+					);
+				},
+			});
+		}, __('Cleanup'));
+
 		// Delete every Patient Visit whose ID starts with OPD/ (e.g.
 		// OPD/2026/00055). Linked submitted orders are cancelled first, the
 		// remaining visit pointers are cleared and the visits are deleted.
@@ -9662,6 +9694,17 @@ function poll_migration_status(jobKey) {
 						if (s.groups_remaining != null) {
 							msg += __(' {0} duplicate group(s) remaining.', [s.groups_remaining]);
 						}
+					} else if (jobKey === 'op_notes_section_cleanup') {
+						msg = __(
+							'{0} finished: {1} moved, {2} unlinked, {3} practitioner set, {4} errors.',
+							[
+								jobKey,
+								s.moved || 0,
+								s.unlinked || 0,
+								s.practitioner_set || 0,
+								errN,
+							]
+						);
 					} else if (jobKey === 'ip_admission_02_import') {
 						const phStats = s.stats || {};
 						msg = __(
