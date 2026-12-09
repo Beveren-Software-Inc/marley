@@ -3393,6 +3393,31 @@ frappe.ui.form.on('Healthcare Settings', {
 			});
 		}, __('Cleanup'));
 
+		frm.add_custom_button(__('General Note → Therapist Note'), () => {
+			frappe.call({
+				method: 'healthcare.api.data_migration_jobs.preview_general_to_therapist_note_cleanup',
+				freeze: true,
+				freeze_message: __('Counting General Notes…'),
+				callback(preview) {
+					const counts = preview.message || {};
+					frappe.confirm(
+						__(
+							'Change all Clinical Notes with type General Note to Therapist Note?\n\n'
+								+ 'General Notes found: {0}\n'
+								+ 'Medical Role will be set to Therapist when that role exists.\n\nContinue?',
+							[counts.general_notes || 0]
+						),
+						() =>
+							run_migration_job(
+								frm,
+								'start_general_to_therapist_note_migration',
+								'general_to_therapist_note'
+							)
+					);
+				},
+			});
+		}, __('Cleanup'));
+
 		// Delete every Patient Visit whose ID starts with OPD/ (e.g.
 		// OPD/2026/00055). Linked submitted orders are cancelled first, the
 		// remaining visit pointers are cleared and the visits are deleted.
@@ -9704,6 +9729,11 @@ function poll_migration_status(jobKey) {
 								s.practitioner_set || 0,
 								errN,
 							]
+						);
+					} else if (jobKey === 'general_to_therapist_note') {
+						msg = __(
+							'{0} finished: {1} of {2} General Note(s) changed to Therapist Note, {3} errors.',
+							[jobKey, s.updated || 0, s.total_rows || 0, errN]
 						);
 					} else if (jobKey === 'ip_admission_02_import') {
 						const phStats = s.stats || {};
