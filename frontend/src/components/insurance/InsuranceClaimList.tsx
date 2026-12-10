@@ -3,7 +3,7 @@ import { ExternalLink, X } from 'lucide-react'
 import { fetchInsuranceClaims, rejectInsuranceClaim, fetchHealthcareInsurance, fetchPatientCategories, type InsuranceClaimRow, type LinkFieldOption } from '../../services/common'
 import { fetchModeOfPayments } from '../../services/paymentEntry'
 import { apiRequest } from '../../services/apiClient'
-import { PrintFormatDropdown } from '../ui/PrintFormatDropdown'
+import { InsuranceClaimPrintButton } from './InsuranceClaimPrintButton'
 import { PortalActionsMenu } from '../ui/PortalActionsMenu'
 import { useCareContext } from '../../providers/CareContextProvider'
 import { formatMoneyAmount } from '../../utils/currencyFormat'
@@ -518,15 +518,13 @@ export const InsuranceClaimList = ({
         >
           View Details
         </button>
-        <div className="px-3 py-1">
-          <PrintFormatDropdown
-            doctype="Insurance Claim"
-            docName={row.name}
-            className="inline-flex items-center gap-2 text-sm text-slate-700 hover:text-slate-900 w-full"
-            ariaLabel="Print"
-            title="Print"
-          />
-        </div>
+        <InsuranceClaimPrintButton
+          claimName={row.name}
+          label="Print Statement (SOA)"
+          className="flex w-full items-center gap-2 px-3 py-2 text-left text-sm text-slate-700 hover:bg-slate-100 disabled:opacity-50"
+          ariaLabel="Print statement"
+          title="Print statement (SOA)"
+        />
       </PortalActionsMenu>
     </div>
   )
@@ -702,7 +700,10 @@ export const InsuranceClaimList = ({
                   </td>
                   <td className="px-3 py-2" onClick={e => e.stopPropagation()}>
                     <div className="flex items-center gap-1">
-                      <PrintFormatDropdown doctype="Insurance Claim" docName={row.name} />
+                      <InsuranceClaimPrintButton
+                        claimName={row.name}
+                        currency={displayCurrency}
+                      />
                       <ThreeDotBtn row={row} />
                     </div>
                   </td>
@@ -737,7 +738,10 @@ export const InsuranceClaimList = ({
                   >
                     <ExternalLink className="w-3.5 h-3.5" /> Open in Frappe
                   </a>
-                  <PrintFormatDropdown doctype="Insurance Claim" docName={detailRow.name} />
+                  <InsuranceClaimPrintButton
+                    claimName={detailRow.name}
+                    currency={displayCurrency}
+                  />
                 </div>
                 <p className="text-xs text-slate-500 mt-0.5">{detailRow.patient_name || detailRow.patient}</p>
               </div>
@@ -821,12 +825,13 @@ export const InsuranceClaimList = ({
                   {rejecting === detailRow.name ? 'Rejecting…' : 'Reject Claim'}
                 </button>
               )}
-              <PrintFormatDropdown
-                doctype="Insurance Claim"
-                docName={detailRow.name}
-                className="inline-flex items-center justify-center gap-2 px-4 py-2 text-sm font-medium text-slate-700 border border-slate-300 rounded-lg hover:bg-slate-100 transition"
-                ariaLabel="Print claim"
-                title="Print claim"
+              <InsuranceClaimPrintButton
+                claimName={detailRow.name}
+                currency={displayCurrency}
+                label="Print Statement (SOA)"
+                className="inline-flex items-center justify-center gap-2 px-4 py-2 text-sm font-medium text-slate-700 border border-slate-300 rounded-lg hover:bg-slate-100 transition disabled:opacity-60"
+                ariaLabel="Print claim statement"
+                title="Print statement (SOA)"
               />
               <button
                 type="button"

@@ -44,6 +44,9 @@ function invoiceIpOpSource(inv: InvoiceNeedingClaimRow): string {
   return ''
 }
 
+// Sales Invoice statuses that can still be claimed — matches OUTSTANDING_INVOICE_STATUSES on the server.
+const INVOICE_STATUS_OPTIONS = ['Draft', 'Unpaid', 'Partly Paid', 'Overdue']
+
 export function InvoicesNeedingClaimList({
   patient: pagePatient,
   refreshKey = 0,
@@ -66,6 +69,7 @@ export function InvoicesNeedingClaimList({
 
   const [patientCategoryFilter, setPatientCategoryFilter] = useState('')
   const [healthInsuranceFilter, setHealthInsuranceFilter] = useState('')
+  const [invoiceStatusFilter, setInvoiceStatusFilter] = useState('')
   const [dateFrom, setDateFrom] = useState('')
   const [dateTo, setDateTo] = useState('')
   const [categoryOptions, setCategoryOptions] = useState<LinkFieldOption[]>([])
@@ -110,6 +114,7 @@ export function InvoicesNeedingClaimList({
         date_from: dateFrom || undefined,
         date_to: dateTo || undefined,
         health_insurance: healthInsuranceFilter || undefined,
+        invoice_status: invoiceStatusFilter || undefined,
         limit: 100,
       })
       setRows(data)
@@ -119,7 +124,7 @@ export function InvoicesNeedingClaimList({
     } finally {
       setLoading(false)
     }
-  }, [patientFilter, patientCategoryFilter, dateFrom, dateTo, healthInsuranceFilter, refreshKey])
+  }, [patientFilter, patientCategoryFilter, dateFrom, dateTo, healthInsuranceFilter, invoiceStatusFilter, refreshKey])
 
   useEffect(() => { load() }, [load])
 
@@ -237,6 +242,19 @@ export function InvoicesNeedingClaimList({
               <option value="">Select All</option>
               {insuranceOptions.map(o => (
                 <option key={o.name} value={o.name}>{o.label || o.name}</option>
+              ))}
+            </select>
+          </div>
+          <div>
+            <label className="block text-xs text-slate-500 mb-0.5">Invoice Status</label>
+            <select
+              value={invoiceStatusFilter}
+              onChange={e => setInvoiceStatusFilter(e.target.value)}
+              className="rounded border border-slate-300 px-2.5 py-1.5 text-sm min-w-[140px] focus:outline-none focus:ring-2 focus:ring-primary"
+            >
+              <option value="">Select All</option>
+              {INVOICE_STATUS_OPTIONS.map(s => (
+                <option key={s} value={s}>{s}</option>
               ))}
             </select>
           </div>
