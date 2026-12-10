@@ -721,16 +721,34 @@ def manage_invoice_submit_cancel(doc, method):
 			create_sample_collection_and_observation(doc)
 
 		if method == "on_submit":
-			visit_for_status = None
+			visits_for_status = set()
 			if getattr(doc, "custom_reference_type", None) == "Patient Visit" and getattr(
 				doc, "custom_reference_name", None
 			):
-				visit_for_status = doc.custom_reference_name
+				visits_for_status.add(doc.custom_reference_name)
 			elif getattr(doc, "custom_base_reference", None) == "Patient Visit" and getattr(
 				doc, "custom_base_reference_name", None
 			):
-				visit_for_status = doc.custom_base_reference_name
-			if visit_for_status:
+				visits_for_status.add(doc.custom_base_reference_name)
+			# A bulk invoice header holds only one visit; its lines can bill others.
+			for item in doc.items:
+				if item.get("reference_dt") == "Patient Visit" and item.get("reference_dn"):
+					visits_for_status.add(item.reference_dn)
+			sales_orders = {item.sales_order for item in doc.items if item.get("sales_order")}
+			if sales_orders:
+				for order in frappe.get_all(
+					"Sales Order",
+					filters={"name": ["in", list(sales_orders)]},
+					fields=[
+						"custom_reference_type", "custom_reference_name",
+						"custom_base_reference", "custom_base_reference_name",
+					],
+				):
+					if order.custom_reference_type == "Patient Visit" and order.custom_reference_name:
+						visits_for_status.add(order.custom_reference_name)
+					elif order.custom_base_reference == "Patient Visit" and order.custom_base_reference_name:
+						visits_for_status.add(order.custom_base_reference_name)
+			for visit_for_status in sorted(visits_for_status):
 				update_patient_visit_status(
 					visit_name=visit_for_status,
 					action="invoice_created",
