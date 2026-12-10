@@ -4626,6 +4626,38 @@ def get_insurance_claims_dashboard(patient=None, health_insurance=None):
 	}
 
 
+# Sales Invoice statuses ERPNext reports while a balance is still outstanding.
+OUTSTANDING_INVOICE_STATUSES = (
+	"Unpaid",
+	"Partly Paid",
+	"Overdue",
+	"Unpaid and Discounted",
+	"Partly Paid and Discounted",
+	"Overdue and Discounted",
+)
+
+
+def _invoice_row_status_label(row) -> str:
+	"""Status shown for a needs-claim invoice row (drafts always read as Draft)."""
+	if row.get("docstatus") == 0:
+		return "Draft"
+	status = (row.get("status") or "").strip()
+	if status.lower().endswith(" and discounted"):
+		status = status[: -len(" and discounted")].strip()
+	return status
+
+
+def _parse_invoice_status_filter(invoice_status) -> set:
+	"""Normalise ``"Unpaid"`` / ``"Draft,Unpaid"`` into a set of lower-case labels."""
+	if not invoice_status:
+		return set()
+	if isinstance(invoice_status, (list, tuple)):
+		values = [str(v) for v in invoice_status]
+	else:
+		values = str(invoice_status).split(",")
+	return {v.strip().lower() for v in values if v.strip()}
+
+
 def _get_invoices_needing_insurance_claim_rows(
 	patient=None,
 	limit=50,
@@ -4633,10 +4665,12 @@ def _get_invoices_needing_insurance_claim_rows(
 	date_from=None,
 	date_to=None,
 	health_insurance=None,
+	invoice_status=None,
 ):
 	"""Draft or unpaid/partly-paid invoices for insured patients with remaining claimable amount."""
 	claimed_totals = _get_claimed_invoice_totals()
 	limit = int(limit)
+	status_wanted = _parse_invoice_status_filter(invoice_status)
 
 	if patient and not _patient_eligible_for_insurance_claim(patient):
 		return []
@@ -4673,34 +4707,35 @@ def _get_invoices_needing_insurance_claim_rows(
 	elif date_to:
 		base["posting_date"] = ["<=", date_to]
 
-	draft_rows = frappe.get_all(
-		"Sales Invoice",
-		filters={**base, "docstatus": 0},
-		fields=fields,
-		order_by="posting_date desc, creation desc",
-		limit=limit * 5,
-	)
-	submitted_rows = frappe.get_all(
-		"Sales Invoice",
-		filters={
-			**base,
-			"docstatus": 1,
-			"status": [
-				"in",
-				[
-					"Unpaid",
-					"Partly Paid",
-					"Overdue",
-					"Unpaid and Discounted",
-					"Partly Paid and Discounted",
-					"Overdue and Discounted",
-				],
-			],
-		},
-		fields=fields,
-		order_by="posting_date desc, creation desc",
-		limit=limit * 5,
-	)
+	draft_rows = []
+	if not status_wanted or "draft" in status_wanted:
+		draft_rows = frappe.get_all(
+			"Sales Invoice",
+			filters={**base, "docstatus": 0},
+			fields=fields,
+			order_by="posting_date desc, creation desc",
+			limit=limit * 5,
+		)
+
+	submitted_statuses = [
+		status
+		for status in OUTSTANDING_INVOICE_STATUSES
+		if not status_wanted
+		or _invoice_row_status_label({"docstatus": 1, "status": status}).lower() in status_wanted
+	]
+	submitted_rows = []
+	if submitted_statuses:
+		submitted_rows = frappe.get_all(
+			"Sales Invoice",
+			filters={
+				**base,
+				"docstatus": 1,
+				"status": ["in", submitted_statuses],
+			},
+			fields=fields,
+			order_by="posting_date desc, creation desc",
+			limit=limit * 5,
+		)
 
 	seen = set()
 	rows = []
@@ -4771,6 +4806,8 @@ def _get_invoices_needing_insurance_claim_rows(
 			r["status"] = r.status or "Draft"
 			if not r.outstanding_amount:
 				r["outstanding_amount"] = r.grand_total
+		if status_wanted and _invoice_row_status_label(r).lower() not in status_wanted:
+			continue
 		result.append(r)
 		if len(result) >= limit:
 			break
@@ -4792,6 +4829,7 @@ def get_invoices_needing_insurance_claim(
 	date_from=None,
 	date_to=None,
 	health_insurance=None,
+	invoice_status=None,
 ):
 	"""Portal: unpaid insurance invoices without an Insurance Claim."""
 	return _get_invoices_needing_insurance_claim_rows(
@@ -4801,6 +4839,7 @@ def get_invoices_needing_insurance_claim(
 		date_from=date_from,
 		date_to=date_to,
 		health_insurance=health_insurance,
+		invoice_status=invoice_status,
 	)
 
 
@@ -5107,6 +5146,32 @@ def _sync_patient_with_insurance_register(register_name, patient, insurance_prov
 		patient_updates["insurance"] = insurance_provider
 
 	frappe.db.set_value("Patient", patient, patient_updates, update_modified=True)
+	_stamp_primary_insurance_cover_register(patient, register_name)
+
+
+def _stamp_primary_insurance_cover_register(patient, register_name):
+	"""Point the patient's primary coverage row at `register_name`.
+
+	Linking from the register side only writes `Patient.insurance_register`, so an
+	older coverage row kept its own register and won on the patient's next save —
+	the freshly linked register disappeared again. Keeping both sides in step
+	here means the patient keeps the register it was just linked to.
+	"""
+	cover = frappe.get_all(
+		"Patient Insurance Cover",
+		filters={
+			"parent": patient,
+			"parenttype": "Patient",
+			"parentfield": "patient_insurance_coverage",
+			"health_insurance": ["is", "set"],
+		},
+		fields=["name", "insurance_register"],
+		order_by="is_active desc, idx asc",
+		limit=1,
+	)
+	if not cover or cover[0].insurance_register == register_name:
+		return
+	frappe.db.set_value("Patient Insurance Cover", cover[0].name, "insurance_register", register_name)
 
 
 def _resolve_insurance_register_validity(data):
@@ -5352,6 +5417,19 @@ def update_insurance_patient_register(name, data):
 					{"insurance_register": None},
 					update_modified=True,
 				)
+				# A coverage row still pointing at this register would re-link the
+				# patient on its next save, so unlink it there too.
+				for cover in frappe.get_all(
+					"Patient Insurance Cover",
+					filters={
+						"parent": previous_patient,
+						"parenttype": "Patient",
+						"parentfield": "patient_insurance_coverage",
+						"insurance_register": register_name,
+					},
+					pluck="name",
+				):
+					frappe.db.set_value("Patient Insurance Cover", cover, "insurance_register", None)
 		if new_patient:
 			_sync_patient_with_insurance_register(
 				register_name,
@@ -5368,6 +5446,9 @@ def update_insurance_patient_register(name, data):
 					update_modified=True,
 				)
 		else:
+			# `patient` was sent empty, so the caller asked to unlink. This branch
+			# used to run when the key was omitted, which unlinked registers whose
+			# patient was never touched and kept the patient on an explicit unlink.
 			frappe.db.set_value(
 				"Insurance Patient Register",
 				register_name,

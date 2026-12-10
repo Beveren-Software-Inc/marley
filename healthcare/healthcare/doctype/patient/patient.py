@@ -122,6 +122,8 @@ class Patient(Document):
 		- If main fields are filled but child table is empty: create one child row
 		  from the main fields (do not wipe values entered on the parent form).
 		- Only clear insurance when Is Insurance is off and no child/main data remains.
+		- Insurance Register follows `resolve_insurance_register`: a register picked
+		  on the patient form is never blanked by a coverage row that predates it.
 		"""
 		rows = [
 			row
@@ -170,7 +172,7 @@ class Patient(Document):
 		self.insurance_company_no = primary.get("insurance_company_no") or None
 		self.insurance_policy_no = primary.get("insurance_policy_no") or None
 		self.ref_no = primary.get("ref_no") or None
-		self.insurance_register = primary.get("insurance_register") or None
+		self.insurance_register = resolve_insurance_register(self, primary)
 		self.insurance_valid_till = primary.get("insurance_valid_till") or None
 		self.insurance_expiry_date = primary.get("insurance_expiry_date") or None
 		self.insurance_work_place = primary.get("insurance_work_place") or None
@@ -477,6 +479,40 @@ class Patient(Document):
 
 # 	frappe.db.set_value("Patient", doc.name, "customer", customer.name)
 # 	frappe.msgprint(_("Customer {0} created and linked to Patient").format(customer.name), alert=True)
+
+
+def resolve_insurance_register(patient, primary):
+	"""Insurance Register to store on the patient, mirrored onto its coverage row.
+
+	The register is picked on the Patient form (or linked from the register side,
+	which only writes `Patient.insurance_register`), while the child coverage row
+	can predate registers and have none. Copying the row over the parent blanked
+	the register on every save — the patient silently lost its Insurance Patient
+	Register — so the patient-level value wins whenever the row has nothing to
+	contribute:
+
+	- register changed in this save (including cleared): it wins and is mirrored
+	  onto the row, so the two cannot drift apart again;
+	- row has a register and the patient field was untouched: the row wins
+	  (legacy behaviour, keeps desk edits made in the child grid);
+	- row blank, patient has one: keep it and mirror it onto the row.
+
+	Returns the value to assign to `Patient.insurance_register`.
+	"""
+	selected = cstr(patient.get("insurance_register")).strip() or None
+	current = cstr(primary.get("insurance_register")).strip() or None
+
+	if patient.has_value_changed("insurance_register") and current != selected:
+		primary.insurance_register = selected
+		return selected
+
+	if current or not selected:
+		return current
+
+	primary.insurance_register = selected
+	return selected
+
+
 ALL_CUSTOMER_GROUP_NAMES = frozenset({"All Customer Groups", "All Customer Group"})
 
 

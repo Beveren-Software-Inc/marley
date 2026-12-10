@@ -716,13 +716,15 @@ def _sync_patient_primary_insurance_fields(patient):
 			patient.is_insurance = 1
 		return
 
+	from healthcare.healthcare.doctype.patient.patient import resolve_insurance_register
+
 	patient.is_insurance = 1
 	patient.insurance = primary.get("health_insurance") or None
 	patient.insurance_type = primary.get("insurance_type") or None
 	patient.insurance_company_no = primary.get("insurance_company_no") or None
 	patient.insurance_policy_no = primary.get("insurance_policy_no") or None
 	patient.ref_no = primary.get("ref_no") or None
-	patient.insurance_register = primary.get("insurance_register") or None
+	patient.insurance_register = resolve_insurance_register(patient, primary)
 	patient.insurance_valid_till = primary.get("insurance_valid_till") or None
 	patient.insurance_expiry_date = primary.get("insurance_expiry_date") or None
 	patient.insurance_work_place = primary.get("insurance_work_place") or None
@@ -732,83 +734,117 @@ def _sync_patient_primary_insurance_fields(patient):
 	patient.employee_code = primary.get("employee_code") or None
 
 
+def _build_insurance_cover_row(row):
+	"""Normalise one coverage payload row and fill payer defaults.
+
+	Returns ``None`` when the row carries no insurance information at all, so
+	blank grid rows are skipped instead of being stored.
+	"""
+	health_insurance = (row.get("health_insurance") or row.get("insurance") or "").strip() or None
+	insurance_register = (row.get("insurance_register") or "").strip() or None
+	insurance_type = (row.get("insurance_type") or "").strip() or None
+	insurance_company_no = (row.get("insurance_company_no") or "").strip() or None
+	insurance_policy_no = (
+		row.get("insurance_policy_no") or row.get("insurance_policy") or ""
+	).strip() or None
+	ref_no = (row.get("ref_no") or "").strip() or None
+	insurance_valid_till = row.get("insurance_valid_till") or None
+	insurance_expiry_date = row.get("insurance_expiry_date") or None
+	insurance_work_place = (row.get("insurance_work_place") or "").strip() or None
+	insurance_isdn_no = (row.get("insurance_isdn_no") or "").strip() or None
+	insurance_deduction_amount = row.get("insurance_deduction_amount") or None
+	insurance_special_note = (row.get("insurance_special_note") or "").strip() or None
+	employee_code = (row.get("employee_code") or "").strip() or None
+	is_active = cint(row.get("is_active"))
+
+	if not any(
+		[
+			health_insurance,
+			insurance_register,
+			insurance_type,
+			insurance_company_no,
+			insurance_policy_no,
+			ref_no,
+			insurance_valid_till,
+			insurance_expiry_date,
+			insurance_work_place,
+			insurance_isdn_no,
+			insurance_deduction_amount,
+			insurance_special_note,
+			employee_code,
+		]
+	):
+		return None
+
+	if health_insurance and not insurance_type:
+		insurance_type = frappe.db.get_value("Health Insurance", health_insurance, "insurance_type")
+	if health_insurance and not insurance_company_no:
+		insurance_company_no = frappe.db.get_value(
+			"Health Insurance", health_insurance, "insurance_company"
+		)
+	if health_insurance and not insurance_policy_no:
+		insurance_policy_no = frappe.db.get_value("Health Insurance", health_insurance, "policy_no")
+
+	return {
+		"health_insurance": health_insurance,
+		"insurance_register": insurance_register,
+		"insurance_type": insurance_type,
+		"insurance_company_no": insurance_company_no,
+		"insurance_policy_no": insurance_policy_no,
+		"ref_no": ref_no,
+		"insurance_valid_till": insurance_valid_till,
+		"insurance_expiry_date": insurance_expiry_date,
+		"insurance_work_place": insurance_work_place,
+		"insurance_isdn_no": insurance_isdn_no,
+		"insurance_deduction_amount": insurance_deduction_amount,
+		"insurance_special_note": insurance_special_note,
+		"employee_code": employee_code,
+		"is_active": is_active if is_active in (0, 1) else 1,
+	}
+
+
+def _merge_into_primary_insurance_row(patient, values):
+	"""Refresh the patient's existing primary coverage row; False when there is none.
+
+	The portal edits insurance on the Patient form, not in the child grid, so
+	saving it must refresh the row the patient already has. Appending another row
+	left the stale row as the primary one, and the child → parent sync then
+	blanked the Insurance Patient Register picked on the form. Values the payload
+	did not carry are left untouched, so stored policy/validity details survive.
+	"""
+	primary = _resolve_primary_patient_insurance(patient)
+	if not primary:
+		return False
+
+	for field, value in values.items():
+		if field == "is_active" or value in (None, ""):
+			continue
+		primary.set(field, value)
+	return True
+
+
 def _apply_patient_insurance_coverages(patient, data, *, replace=False):
 	if replace:
 		patient.set("patient_insurance_coverage", [])
 
 	rows = _parse_child_rows(data, "patient_insurance_coverages")
-	if not rows and data.get("has_insurance"):
-		default_row = _default_patient_insurance_row(data)
-		rows = [default_row] if default_row else []
+	# No child rows means the insurance details came from the Patient form itself.
+	from_patient_form = not rows
+	if from_patient_form and data.get("has_insurance"):
+		rows = [row for row in [_default_patient_insurance_row(data)] if row]
 
 	for row in rows:
 		if not isinstance(row, dict):
 			continue
 
-		health_insurance = (row.get("health_insurance") or row.get("insurance") or "").strip() or None
-		insurance_register = (row.get("insurance_register") or "").strip() or None
-		insurance_type = (row.get("insurance_type") or "").strip() or None
-		insurance_company_no = (row.get("insurance_company_no") or "").strip() or None
-		insurance_policy_no = (
-			row.get("insurance_policy_no") or row.get("insurance_policy") or ""
-		).strip() or None
-		ref_no = (row.get("ref_no") or "").strip() or None
-		insurance_valid_till = row.get("insurance_valid_till") or None
-		insurance_expiry_date = row.get("insurance_expiry_date") or None
-		insurance_work_place = (row.get("insurance_work_place") or "").strip() or None
-		insurance_isdn_no = (row.get("insurance_isdn_no") or "").strip() or None
-		insurance_deduction_amount = row.get("insurance_deduction_amount") or None
-		insurance_special_note = (row.get("insurance_special_note") or "").strip() or None
-		employee_code = (row.get("employee_code") or "").strip() or None
-		is_active = cint(row.get("is_active"))
-
-		if not any(
-			[
-				health_insurance,
-				insurance_register,
-				insurance_type,
-				insurance_company_no,
-				insurance_policy_no,
-				ref_no,
-				insurance_valid_till,
-				insurance_expiry_date,
-				insurance_work_place,
-				insurance_isdn_no,
-				insurance_deduction_amount,
-				insurance_special_note,
-				employee_code,
-			]
-		):
+		values = _build_insurance_cover_row(row)
+		if not values:
 			continue
 
-		if health_insurance and not insurance_type:
-			insurance_type = frappe.db.get_value("Health Insurance", health_insurance, "insurance_type")
-		if health_insurance and not insurance_company_no:
-			insurance_company_no = frappe.db.get_value(
-				"Health Insurance", health_insurance, "insurance_company"
-			)
-		if health_insurance and not insurance_policy_no:
-			insurance_policy_no = frappe.db.get_value("Health Insurance", health_insurance, "policy_no")
+		if from_patient_form and _merge_into_primary_insurance_row(patient, values):
+			continue
 
-		patient.append(
-			"patient_insurance_coverage",
-			{
-				"health_insurance": health_insurance,
-				"insurance_register": insurance_register,
-				"insurance_type": insurance_type,
-				"insurance_company_no": insurance_company_no,
-				"insurance_policy_no": insurance_policy_no,
-				"ref_no": ref_no,
-				"insurance_valid_till": insurance_valid_till,
-				"insurance_expiry_date": insurance_expiry_date,
-				"insurance_work_place": insurance_work_place,
-				"insurance_isdn_no": insurance_isdn_no,
-				"insurance_deduction_amount": insurance_deduction_amount,
-				"insurance_special_note": insurance_special_note,
-				"employee_code": employee_code,
-				"is_active": is_active if is_active in (0, 1) else 1,
-			},
-		)
+		patient.append("patient_insurance_coverage", values)
 
 	_sync_patient_primary_insurance_fields(patient)
 

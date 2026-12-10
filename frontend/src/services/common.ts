@@ -1744,6 +1744,7 @@ export interface InvoicesNeedingClaimFilters {
   date_from?: string
   date_to?: string
   health_insurance?: string
+  invoice_status?: string
   limit?: number
 }
 
@@ -1757,6 +1758,7 @@ export async function fetchInvoicesNeedingInsuranceClaim(
   if (filters.date_from) params.append('date_from', filters.date_from)
   if (filters.date_to) params.append('date_to', filters.date_to)
   if (filters.health_insurance) params.append('health_insurance', filters.health_insurance)
+  if (filters.invoice_status) params.append('invoice_status', filters.invoice_status)
   const url = `/api/method/healthcare.api.common.get_invoices_needing_insurance_claim?${params.toString()}`
   const response = await fetch(url, { credentials: 'include' })
   const resData = await response.json()
