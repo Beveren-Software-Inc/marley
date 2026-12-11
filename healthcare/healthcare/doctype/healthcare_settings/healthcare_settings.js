@@ -3483,6 +3483,17 @@ frappe.ui.form.on('Healthcare Settings', {
 			});
 		}, __('Cleanup'));
 
+		// The 35 entries the Oracle checker no longer finds in VISIT_DIAGNOSES_01
+		// (ERP_Diagnoses_Not_In_Oracle_35_20261210.xlsx) plus the "testing the"
+		// test entry VD-61055. The list is built into
+		// healthcare.api.oracle_missing_diagnosis_cleanup, so no Excel is needed;
+		// a newer checker sheet can still be picked inside the dialog.
+		frm.add_custom_button(__('Delete Diagnoses Not In Oracle'), () => {
+			open_oracle_missing_diagnosis_cleanup(frm);
+		}, __('Cleanup'));
+
+
+
 		frm.add_custom_button(__('Cleanup Visit-Number Placeholder Patients'), () => {
 			frappe.call({
 				method: 'healthcare.api.placeholder_patient_cleanup.preview_placeholder_patient_cleanup',
@@ -14302,6 +14313,223 @@ function open_medical_diagnosis_reconcile(frm) {
 		method_suffix: 'medical_diagnosis_reconcile',
 		poll_limit: 300,
 		progress_title: __('Reconciling medical diagnosis entries from Oracle'),
+	});
+}
+
+// The checker's list: 35 entries created by the migration that are no longer in
+// VISIT_DIAGNOSES_01, plus the "testing the" test entry VD-61055. The list lives
+// in healthcare.api.oracle_missing_diagnosis_cleanup, so this dialog needs no
+// upload; a newer checker sheet with an ID column can be picked here.
+function open_oracle_missing_diagnosis_cleanup(frm) {
+	const dialog = new frappe.ui.Dialog({
+		title: __('Delete Diagnoses Not In Oracle'),
+		size: 'large',
+		fields: [
+			{
+				fieldtype: 'HTML',
+				fieldname: 'help',
+				options:
+					'<p class="text-muted small">'
+					+ __(
+						'Deletes the 35 Medical Diagnosis Entries the Oracle checker no longer finds in VISIT_DIAGNOSES_01 (ERP_Diagnoses_Not_In_Oracle_35_20261210.xlsx), plus the test entry VD-61055 (admission 2290, details "testing the").'
+					)
+					+ '<br>'
+					+ __(
+						'Every entry is re-read before it is deleted. A row whose patient, admission/visit, code or posting date no longer matches the sheet is reported, and the test entry is skipped unless it still contains "testing the". Deletion is permanent.'
+					)
+					+ '</p>',
+			},
+			{
+				fieldtype: 'HTML',
+				fieldname: 'source_html',
+			},
+		],
+		primary_action_label: __('Preview'),
+		primary_action() {
+			preview_oracle_missing_diagnosis_cleanup(frm, dialog);
+		},
+	});
+
+	dialog._file_url = null;
+	dialog._file_label = null;
+	render_oracle_missing_diagnosis_source(dialog);
+
+	dialog.$wrapper.find('.modal-footer').prepend(
+		$('<button type="button" class="btn btn-default btn-sm mr-2">')
+			.text(__('Use a Different Excel List…'))
+			.on('click', () => {
+				open_oracle_missing_diagnosis_upload(dialog);
+			})
+	);
+
+	dialog.show();
+}
+
+function render_oracle_missing_diagnosis_source(dialog) {
+	const label = dialog._file_label
+		? __('List to use: {0}', [frappe.utils.escape_html(dialog._file_label)])
+		: __('List to use: the built-in checker sheet (35 entries + VD-61055).');
+	dialog
+		.get_field('source_html')
+		.$wrapper.html(
+			'<p class="'
+			+ (dialog._file_label ? 'text-success' : 'text-muted')
+			+ ' small">'
+			+ label
+			+ '</p>'
+		);
+}
+
+function open_oracle_missing_diagnosis_upload(dialog) {
+	new frappe.ui.FileUploader({
+		dialog_title: __('Diagnosis Checker Excel'),
+		allow_multiple: false,
+		restrictions: {
+			allowed_file_types: ['.xlsx'],
+		},
+		on_success(file) {
+			dialog._file_url = file.file_url;
+			dialog._file_label = file.file_name || file.file_url;
+			render_oracle_missing_diagnosis_source(dialog);
+		},
+	});
+}
+
+function preview_oracle_missing_diagnosis_cleanup(frm, dialog) {
+	frappe.call({
+		method:
+			'healthcare.api.oracle_missing_diagnosis_cleanup.preview_oracle_missing_diagnosis_cleanup',
+		args: { file_url: dialog._file_url || null },
+		freeze: true,
+		freeze_message: __('Reading the Oracle diagnosis list…'),
+		callback(preview) {
+			const counts = preview.message || {};
+			if (!counts.ok) {
+				frappe.msgprint({
+					title: __('Delete Diagnoses Not In Oracle'),
+					indicator: 'red',
+					message: counts.message || __('Preview failed.'),
+				});
+				return;
+			}
+
+			if (!counts.deletable_count) {
+				frappe.msgprint({
+					title: __('Delete Diagnoses Not In Oracle'),
+					indicator: 'blue',
+					message: __(
+						'Nothing to delete. Requested: {0}. Already gone: {1}. Skipped: {2}.',
+						[
+							counts.requested || 0,
+							counts.missing || 0,
+							counts.blocked_count || 0,
+						]
+					),
+				});
+				return;
+			}
+
+			const sample = (counts.deletable_sample || [])
+				.map((row) => {
+					const bits = [row.name];
+					if (row.patient) {
+						bits.push(`patient ${row.patient}`);
+					}
+					if (row.diagnosis) {
+						bits.push(`dx ${row.diagnosis}`);
+					}
+					if (row.posting_date) {
+						bits.push(row.posting_date);
+					}
+					return bits.join(' · ');
+				})
+				.join('\n');
+			const drift = (counts.drift || [])
+				.map((row) => `${row.name}: ${(row.differences || []).join('; ')}`)
+				.join('\n');
+			const blocked = (counts.blocked || [])
+				.map((row) => `${row.name}: ${row.reason}`)
+				.join('\n');
+
+			if (dialog) {
+				dialog.hide();
+			}
+
+			frappe.confirm(
+				__(
+					'Delete {0} Medical Diagnosis Entries that no longer exist in Oracle VISIT_DIAGNOSES_01?\n\n'
+						+ 'List: {7}\n'
+						+ 'Requested: {1}\n'
+						+ 'Found in ERPNext: {2}\n'
+						+ 'Will delete: {0}\n'
+						+ 'Already gone: {3}\n'
+						+ 'Changed since the extract (deleted, reported): {4}\n'
+						+ 'Skipped (must match the sheet): {5}\n\n'
+						+ 'Sample:\n{6}\n\n'
+						+ 'Drift:\n{8}\n\n'
+						+ 'Skipped rows:\n{9}\n\n'
+						+ 'Deletion is permanent. Continue?',
+					[
+						counts.deletable_count || 0,
+						counts.requested || 0,
+						counts.existing || 0,
+						counts.missing || 0,
+						counts.drift_count || 0,
+						counts.blocked_count || 0,
+						sample || __('(none)'),
+						counts.source || '',
+						drift || __('(none)'),
+						blocked || __('(none)'),
+					]
+				),
+				() => {
+					run_oracle_missing_diagnosis_cleanup(frm, dialog);
+				}
+			);
+		},
+	});
+}
+
+function run_oracle_missing_diagnosis_cleanup(frm, dialog) {
+	frappe.call({
+		method:
+			'healthcare.api.oracle_missing_diagnosis_cleanup.run_oracle_missing_diagnosis_cleanup',
+		args: { file_url: dialog._file_url || null },
+		freeze: true,
+		freeze_message: __('Deleting diagnoses that are not in Oracle…'),
+		callback(r) {
+			const result = r.message || {};
+			const deletedSample = (result.deleted_sample || [])
+				.map((row) => `${row.name} (${row.patient || '-'})`)
+				.join(', ');
+			const errors = (result.error_sample || [])
+				.map((row) => `${row.name}: ${row.error}`)
+				.join('<br>');
+			frappe.msgprint({
+				title: __('Delete Diagnoses Not In Oracle'),
+				indicator: result.errors ? 'orange' : 'green',
+				message: __(
+					'{0}<br><br>Deleted: {1}<br>Already gone: {2}<br>'
+						+ 'Changed since the extract: {3}<br>Skipped: {4}<br>Errors: {5}'
+						+ '{6}{7}',
+					[
+						(result.message || __('Done.')).replace(/\n/g, '<br>'),
+						result.deleted || 0,
+						result.missing || 0,
+						result.drift_count || 0,
+						result.blocked_count || 0,
+						result.errors || 0,
+						deletedSample
+							? `<br><br><b>${__('Deleted')}</b>: ${frappe.utils.escape_html(deletedSample)}`
+							: '',
+						errors ? `<br><br><b>${__('Errors')}</b><br>${errors}` : '',
+					]
+				),
+			});
+			if (frm && frm.reload_doc) {
+				frm.reload_doc();
+			}
+		},
 	});
 }
 
