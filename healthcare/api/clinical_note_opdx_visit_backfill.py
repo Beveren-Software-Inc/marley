@@ -28,6 +28,7 @@ from healthcare.api.patient_info_import import _clean_oracle_num
 from healthcare.api.visit_diagnosis_sync import (
 	_remember_oracle_visit_number,
 	_resolve_patient_visit,
+	_strip,
 )
 
 OPDX_VISIT_BACKFILL_BATCH_SIZE = 500
@@ -73,6 +74,35 @@ def _same_day_visits(patient: str, posting_date) -> list[str]:
 	return list(rows or [])
 
 
+def _resolve_by_identifier(patient: str | None, visit_num: str | None) -> str | None:
+	"""Exact-identifier link that needs no Oracle round-trip.
+
+	OP notes carry ``trans_no`` ``OPDX-<VISIT_NUM>``, so a Patient Visit named
+	after the Oracle visit number *is* that visit even when the patient has other
+	visits on the same day. Falls back to ``case_no`` / ``old_trans_num`` of the
+	same patient. A name held by another patient is never used.
+	"""
+	key = _strip(visit_num)
+	if not key:
+		return None
+	patient_key = _strip(patient)
+	if frappe.db.exists("Patient Visit", key):
+		visit_patient = frappe.db.get_value("Patient Visit", key, "patient")
+		visit_patient = visit_patient.strip() if isinstance(visit_patient, str) else ""
+		if patient_key and visit_patient and visit_patient != patient_key:
+			return None
+		return key
+	if not patient_key:
+		return None
+	for field in ("case_no", "old_trans_num"):
+		if not frappe.db.has_column("Patient Visit", field):
+			continue
+		name = frappe.db.exists("Patient Visit", {"patient": patient_key, field: key})
+		if name:
+			return name
+	return None
+
+
 def _orphan_opdx_rows() -> list[dict]:
 	return frappe.db.sql(
 		"""
@@ -88,9 +118,10 @@ def _orphan_opdx_rows() -> list[dict]:
 
 
 def classify_orphan_opdx() -> dict:
-	"""Counts for preview: unique / ambiguous / no visit that day."""
-	unique = ambiguous = none = 0
+	"""Counts for preview: unique / identifier / ambiguous / no visit that day."""
+	unique = identified = ambiguous = none = 0
 	unique_sample: list[dict] = []
+	identified_sample: list[dict] = []
 	ambiguous_sample: list[dict] = []
 	ambiguous_visit_nums: list[str] = []
 
@@ -110,6 +141,13 @@ def classify_orphan_opdx() -> dict:
 			if len(unique_sample) < 8:
 				unique_sample.append(payload)
 		elif len(visits) > 1:
+			identified_visit = _resolve_by_identifier(row.patient, visit_num)
+			if identified_visit:
+				identified += 1
+				payload["matched_visit"] = identified_visit
+				if len(identified_sample) < 8:
+					identified_sample.append(payload)
+				continue
 			ambiguous += 1
 			if visit_num:
 				ambiguous_visit_nums.append(visit_num)
@@ -120,12 +158,14 @@ def classify_orphan_opdx() -> dict:
 			none += 1
 
 	return {
-		"blank_opdx_total": unique + ambiguous + none,
+		"blank_opdx_total": unique + identified + ambiguous + none,
 		"unique_same_day": unique,
+		"identifier_same_day": identified,
 		"ambiguous_same_day": ambiguous,
 		"no_visit_same_day": none,
 		"ambiguous_oracle_visit_nums": len(set(ambiguous_visit_nums)),
 		"unique_sample": unique_sample,
+		"identified_sample": identified_sample,
 		"ambiguous_sample": ambiguous_sample,
 	}
 
@@ -141,8 +181,10 @@ def _candidate_rows() -> tuple[list[str], list[str]]:
 		elif len(visits) > 1:
 			names.append(row.name)
 			visit_num = _oracle_visit_num(row.trans_no)
-			if visit_num:
-				oracle_nums.append(visit_num)
+			if not visit_num or _resolve_by_identifier(row.patient, visit_num):
+				# Linkable by exact identifier: Oracle rows not needed.
+				continue
+			oracle_nums.append(visit_num)
 	# Preserve order, unique visit nums for Oracle fetch.
 	seen: set[str] = set()
 	unique_nums: list[str] = []
@@ -265,7 +307,15 @@ def backfill_opdx_visit_link(
 	if len(visits) == 1:
 		return _apply_visit_link(name, visits[0], visit_num)
 
-	# Ambiguous: need Oracle visit type (+ date) for identity match.
+	# Several visits that day: an exact identifier (visit name / case_no /
+	# old_trans_num) still names the right one, Oracle or not.
+	identified = _resolve_by_identifier(row.patient, visit_num)
+	if identified:
+		result = _apply_visit_link(name, identified, visit_num)
+		result["via"] = "identifier"
+		return result
+
+	# Remaining ambiguity: need Oracle visit type (+ date) for identity match.
 	oracle_row = (oracle_by_visit or {}).get(visit_num)
 	if not oracle_row:
 		return {"status": "skip_no_oracle_row", "name": name, "visit_num": visit_num}
@@ -298,7 +348,7 @@ def preview_clinical_note_opdx_visit_backfill() -> dict:
 def run_clinical_note_opdx_visit_backfill_batch(names: list[str]) -> dict:
 	oracle_by_visit = load_cached_oracle_visit_rows()
 	ok = skip = errors = 0
-	ok_unique = ok_identity = 0
+	ok_unique = ok_identifier = ok_identity = 0
 	error_samples: list[str] = []
 	skip_reasons: dict[str, int] = {}
 
@@ -311,8 +361,11 @@ def run_clinical_note_opdx_visit_backfill_batch(names: list[str]) -> dict:
 			status = result.get("status")
 			if status == "ok":
 				ok += 1
-				if result.get("via") == "oracle_identity":
+				via = result.get("via")
+				if via == "oracle_identity":
 					ok_identity += 1
+				elif via == "identifier":
+					ok_identifier += 1
 				else:
 					ok_unique += 1
 			elif status and status.startswith("skip_"):
@@ -331,6 +384,7 @@ def run_clinical_note_opdx_visit_backfill_batch(names: list[str]) -> dict:
 		"batch_count": len(names),
 		"ok": ok,
 		"ok_unique": ok_unique,
+		"ok_identifier": ok_identifier,
 		"ok_identity": ok_identity,
 		"skip": skip,
 		"skip_reasons": skip_reasons,
