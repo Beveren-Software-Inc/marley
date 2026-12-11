@@ -3353,15 +3353,15 @@ frappe.ui.form.on('Healthcare Settings', {
 			open_op_prescription_repair();
 		}, __('Direct Upload'));
 
-		frm.add_custom_button(__('Repair OP PMO Header Dates'), () => {
+		frm.add_custom_button(__('1. Repair OP PMO Header Dates'), () => {
 			open_op_pmo_header_date_cleanup(frm);
 		}, __('Cleanup'));
 
-		frm.add_custom_button(__('Review ID-as-File-No Patient Duplicates'), () => {
+		frm.add_custom_button(__('2. Review ID-as-File-No Patient Duplicates'), () => {
 			open_patient_id_file_no_duplicate_cleanup(frm);
 		}, __('Cleanup'));
 
-		frm.add_custom_button(__('OP Notes Section Cleanup (VISIT_00_01)'), () => {
+		frm.add_custom_button(__('3. OP Notes Section Cleanup (VISIT_00_01)'), () => {
 			open_direct_excel_upload({
 				dialog_title: __('OP Notes Section Cleanup'),
 				preview_method:
@@ -3393,7 +3393,7 @@ frappe.ui.form.on('Healthcare Settings', {
 			});
 		}, __('Cleanup'));
 
-		frm.add_custom_button(__('General Note → Therapist Note'), () => {
+		frm.add_custom_button(__('4. General Note → Therapist Note'), () => {
 			frappe.call({
 				method: 'healthcare.api.data_migration_jobs.preview_general_to_therapist_note_cleanup',
 				freeze: true,
@@ -3421,11 +3421,11 @@ frappe.ui.form.on('Healthcare Settings', {
 		// Delete every Patient Visit whose ID starts with OPD/ (e.g.
 		// OPD/2026/00055). Linked submitted orders are cancelled first, the
 		// remaining visit pointers are cleared and the visits are deleted.
-		frm.add_custom_button(__('Delete OPD/ Visits'), () => {
+		frm.add_custom_button(__('5. Delete OPD/ Visits'), () => {
 			open_opd_visit_cleanup(frm);
 		}, __('Cleanup'));
 
-		frm.add_custom_button(__('Delete User-Created Duplicate Visits'), () => {
+		frm.add_custom_button(__('6. Delete User-Created Duplicate Visits'), () => {
 			open_direct_sync_excel_upload({
 				dialog_title: __('Delete User-Created Duplicate Visits'),
 				preview_method:
@@ -3488,13 +3488,13 @@ frappe.ui.form.on('Healthcare Settings', {
 		// test entry VD-61055. The list is built into
 		// healthcare.api.oracle_missing_diagnosis_cleanup, so no Excel is needed;
 		// a newer checker sheet can still be picked inside the dialog.
-		frm.add_custom_button(__('Delete Diagnoses Not In Oracle'), () => {
+		frm.add_custom_button(__('7. Delete Diagnoses Not In Oracle'), () => {
 			open_oracle_missing_diagnosis_cleanup(frm);
 		}, __('Cleanup'));
 
 
 
-		frm.add_custom_button(__('Cleanup Visit-Number Placeholder Patients'), () => {
+		frm.add_custom_button(__('8. Cleanup Visit-Number Placeholder Patients'), () => {
 			frappe.call({
 				method: 'healthcare.api.placeholder_patient_cleanup.preview_placeholder_patient_cleanup',
 				freeze: true,
@@ -3576,7 +3576,7 @@ frappe.ui.form.on('Healthcare Settings', {
 			});
 		}, __('Cleanup'));
 
-		frm.add_custom_button(__('Fix Stub Visit Patients (SR auto-create)'), () => {
+		frm.add_custom_button(__('9. Fix Stub Visit Patients (SR auto-create)'), () => {
 			frappe.call({
 				method: 'healthcare.api.stub_visit_patient_cleanup.preview_stub_visit_patient_cleanup',
 				freeze: true,
@@ -3674,6 +3674,14 @@ frappe.ui.form.on('Healthcare Settings', {
 					);
 				},
 			});
+		}, __('Cleanup'));
+
+		// IP_Notes_Type_Change_37_20261210.xlsx: the 37 doctor notes (CR ID 296 / 63 /
+		// 172 / 110 / 164 / 221) that were imported as Psychologist Note must be Doctor
+		// Progress Note. CR 88 stays Doctor Progress Note - the cancelled "Change Type"
+		// sheet (548 notes, some of them nurse notes) is not used.
+		frm.add_custom_button(__('10. Psychologist Note → Doctor Progress Note (37 notes)'), () => {
+			open_psychologist_note_to_doctor(frm);
 		}, __('Cleanup'));
 
 		frm.add_custom_button(__('IP Patient Short Leave — IP_PATIENT_SHORT_LEAVE'), () => {
@@ -14525,6 +14533,204 @@ function run_oracle_missing_diagnosis_cleanup(frm, dialog) {
 						errors ? `<br><br><b>${__('Errors')}</b><br>${errors}` : '',
 					]
 				),
+			});
+			if (frm && frm.reload_doc) {
+				frm.reload_doc();
+			}
+		},
+	});
+}
+
+// IP_Notes_Type_Change_37_20261210.xlsx: 37 IP notes written by the doctors with
+// CR ID 296 / 63 / 172 / 110 / 164 / 221 were imported as Psychologist Note. They
+// must be Doctor Progress Note so they print under the doctor's section instead of
+// the psychologist's (e.g. patient 849995). CR 88 (MOHAMED BARAKAT) is a doctor and
+// stays as it is - the cancelled "Change Type" sheet is not used.
+// The 37 note IDs live in healthcare.api.psychologist_note_to_doctor.
+function open_psychologist_note_to_doctor(frm) {
+	const dialog = new frappe.ui.Dialog({
+		title: __('Psychologist Note → Doctor Progress Note (37 notes)'),
+		size: 'large',
+		fields: [
+			{
+				fieldtype: 'HTML',
+				fieldname: 'help',
+				options:
+					'<p class="text-muted small">'
+					+ __(
+						"Moves the 37 IP notes written by the doctors with CR ID 296 / 63 / 172 / 110 / 164 / 221 from Psychologist Note to Doctor Progress Note, so they print under the doctor's section instead of the psychologist's (e.g. patient 849995)."
+					)
+					+ '<br>'
+					+ __(
+						'Source: IP_Notes_Type_Change_37_20261210.xlsx. CR 88 (MOHAMED BARAKAT) writes doctor notes - medication orders, doses and the discharge plan - so his notes stay Doctor Progress Note and are not touched.'
+					)
+					+ '<br>'
+					+ __(
+						'Every note is re-read first: a note that already is Doctor Progress Note is only counted, a note stored as another type or whose CR ID changed is skipped and listed, and Medical Role follows the new type.'
+					)
+					+ '</p>',
+			},
+			{
+				fieldtype: 'HTML',
+				fieldname: 'result_html',
+			},
+		],
+		primary_action_label: __('Preview'),
+		primary_action() {
+			preview_psychologist_note_to_doctor(frm, dialog);
+		},
+	});
+
+	render_psychologist_note_to_doctor_result(dialog, null);
+	dialog.show();
+}
+
+function render_psychologist_note_to_doctor_result(dialog, counts) {
+	const field = dialog.get_field('result_html');
+	if (!field) {
+		return;
+	}
+	if (!counts) {
+		field.$wrapper.html('');
+		return;
+	}
+
+	const lines = (rows, build) =>
+		(rows || [])
+			.slice(0, 15)
+			.map((row) => frappe.utils.escape_html(build(row)))
+			.join('<br>');
+	const sample = lines(
+		counts.updatable_sample,
+		(row) =>
+			`${row.name} · patient ${row.patient || '-'} · CR ${row.cr_id || '-'} · ${row.from} → ${row.to}`
+	);
+	const skipped = lines(counts.skipped, (row) => `${row.name}: ${row.reason}`);
+	const outside = lines(
+		counts.outside_list,
+		(row) => `${row.name} · patient ${row.patient || '-'} · CR ${row.cr_id || '-'}`
+	);
+
+	field.$wrapper.html(
+		'<hr><p class="small">'
+			+ __('To change: {0}', [counts.updatable_count || 0])
+			+ ' · '
+			+ __('Already correct: {0}', [counts.already_correct || 0])
+			+ ' · '
+			+ __('Missing: {0}', [counts.missing || 0])
+			+ ' · '
+			+ __('Skipped: {0}', [counts.skipped_count || 0])
+			+ ' · '
+			+ __('Medical Role changes: {0}', [counts.medical_role_changes || 0])
+			+ '</p>'
+			+ (sample
+				? `<p class="small text-muted"><b>${__('Sample')}</b><br>${sample}</p>`
+				: '')
+			+ (skipped
+				? `<p class="small text-warning"><b>${__('Skipped')}</b><br>${skipped}</p>`
+				: '')
+			+ (outside
+				? `<p class="small text-danger"><b>${__(
+						'Psychologist Notes with a doctor CR ID but outside the 37 (not touched)'
+					)}</b><br>${outside}</p>`
+				: '')
+	);
+}
+
+
+function preview_psychologist_note_to_doctor(frm, dialog) {
+	frappe.call({
+		method: 'healthcare.api.psychologist_note_to_doctor.preview_psychologist_note_to_doctor',
+		freeze: true,
+		freeze_message: __('Checking the 37 notes…'),
+		callback(preview) {
+			const counts = preview.message || {};
+			if (!counts.ok) {
+				frappe.msgprint({
+					title: __('Psychologist Note → Doctor Progress Note'),
+					indicator: 'red',
+					message: counts.message || __('Preview failed.'),
+				});
+				return;
+			}
+
+			if (!counts.updatable_count) {
+				render_psychologist_note_to_doctor_result(dialog, counts);
+				frappe.msgprint({
+					title: __('Psychologist Note → Doctor Progress Note'),
+					indicator: 'blue',
+					message: __(
+						'Nothing to change. Already Doctor Progress Note: {0}. Skipped: {1}. Missing: {2}.',
+						[
+							counts.already_correct || 0,
+							counts.skipped_count || 0,
+							counts.missing || 0,
+						]
+					),
+				});
+				return;
+			}
+
+			render_psychologist_note_to_doctor_result(dialog, counts);
+
+			frappe.confirm(
+				__(
+					'Change {0} Clinical Notes from Psychologist Note to Doctor Progress Note?\n\n'
+						+ 'Source: {5}\n'
+						+ 'Already Doctor Progress Note: {1}\n'
+						+ 'Missing: {2}\n'
+						+ 'Skipped: {3}\n'
+						+ 'Psychologist Notes with a doctor CR ID but outside the 37 (not touched): {4}\n\n'
+						+ 'Medical Role follows the new type, so these notes print under the doctor instead of the psychologist. Continue?',
+					[
+						counts.updatable_count || 0,
+						counts.already_correct || 0,
+						counts.missing || 0,
+						counts.skipped_count || 0,
+						counts.outside_list_count || 0,
+						counts.source || '',
+					]
+				),
+				() => run_psychologist_note_to_doctor(frm, dialog)
+			);
+		},
+	});
+}
+
+function run_psychologist_note_to_doctor(frm, dialog) {
+	frappe.call({
+		method: 'healthcare.api.psychologist_note_to_doctor.run_psychologist_note_to_doctor',
+		args: { dry_run: 0 },
+		freeze: true,
+		freeze_message: __('Changing Psychologist Notes to Doctor Progress Note…'),
+		callback(r) {
+			const result = r.message || {};
+			const changed = (result.updated_sample || [])
+				.slice(0, 15)
+				.map(
+					(row) =>
+						`${row.name} · patient ${row.patient || '-'} · CR ${row.cr_id || '-'}`
+				)
+				.join(', ');
+			const errors = (result.error_sample || [])
+				.map((row) => `${row.name}: ${row.error}`)
+				.join('<br>');
+			const parts = [(result.message || __('Done.')).replace(/\n/g, '<br>')];
+			if (changed) {
+				parts.push(
+					`<br><br><b>${__('Changed')}</b>: ${frappe.utils.escape_html(changed)}`
+				);
+			}
+			if (errors) {
+				parts.push(`<br><br><b>${__('Errors')}</b><br>${errors}`);
+			}
+			if (dialog) {
+				dialog.hide();
+			}
+			frappe.msgprint({
+				title: __('Psychologist Note → Doctor Progress Note'),
+				indicator: result.errors ? 'orange' : 'green',
+				message: parts.join(''),
 			});
 			if (frm && frm.reload_doc) {
 				frm.reload_doc();
