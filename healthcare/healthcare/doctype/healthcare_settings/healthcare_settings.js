@@ -3684,6 +3684,22 @@ frappe.ui.form.on('Healthcare Settings', {
 			open_psychologist_note_to_doctor(frm);
 		}, __('Cleanup'));
 
+		// IP_Notes_Mapping_Check_20261208.xlsx: the 83 Oracle IP notes that have no
+		// Clinical Note of their own TRANS_NUM. They are re-checked one by one and
+		// only the ones that are still absent and carry real text are created.
+		frm.add_custom_button(__('11. Import Missing IP Clinical Notes (83 notes)'), () => {
+			open_ip_note_missing_import(frm);
+		}, __('Cleanup'));
+
+		// OP_Notes_Section_Mapping_20261208.xlsx: the 113 Oracle OP visits whose
+		// note the 2026-12-08 check could not find in ERPNext (37 "visit + note",
+		// 76 "visit without note"). A visit that exists already - same patient,
+		// same day - gets the Oracle note attached; a visit that has its note is
+		// only counted, and a visit is never created here.
+		frm.add_custom_button(__('12. Attach Missing OP Clinical Notes (113 visits)'), () => {
+			open_op_note_missing_import(frm);
+		}, __('Cleanup'));
+
 		frm.add_custom_button(__('IP Patient Short Leave — IP_PATIENT_SHORT_LEAVE'), () => {
 			open_direct_sync_excel_upload({
 				dialog_title: __('IP Patient Short Leave (IP_PATIENT_SHORT_LEAVE)'),
@@ -14729,6 +14745,539 @@ function run_psychologist_note_to_doctor(frm, dialog) {
 			}
 			frappe.msgprint({
 				title: __('Psychologist Note → Doctor Progress Note'),
+				indicator: result.errors ? 'orange' : 'green',
+				message: parts.join(''),
+			});
+			if (frm && frm.reload_doc) {
+				frm.reload_doc();
+			}
+		},
+	});
+}
+// IP_Notes_Mapping_Check_20261208.xlsx, sheet "Missing": 83 Oracle IP notes that
+// had no Clinical Note of their own number. The migration re-checks every one of
+// them - the sheet is a snapshot - and creates only the notes that are still
+// absent and that carry real text in Oracle IP_ADMISSION_DIAGNOSES, exactly like
+// the IP clinical note import does. The 83 numbers live in
+// healthcare.api.ip_note_missing_import.
+function open_ip_note_missing_import(frm) {
+	const dialog = new frappe.ui.Dialog({
+		title: __('Import Missing IP Clinical Notes (83 notes)'),
+		size: 'large',
+		fields: [
+			{
+				fieldtype: 'HTML',
+				fieldname: 'help',
+				options:
+					'<p class="text-muted small">'
+					+ __(
+						'Creates the Clinical Notes of the 83 Oracle IP notes that the 2026-12-08 check listed as missing (sheet "Missing" of IP_Notes_Mapping_Check_20261208.xlsx, the 182 rows of 1-3 characters excluded).'
+					)
+					+ '<br>'
+					+ __(
+						'Every note is looked up by its Oracle TRANS_NUM first: a note that exists already is only counted, a note whose Oracle text is blank (spaces or line breaks only) is reported and not created, and the rest are created as trans_no = TRANS_NUM, with the note type from DIAGNOSES_FLAG and Medical Role from that type.'
+					)
+					+ '<br>'
+					+ __(
+						'The source is Oracle IP_ADMISSION_DIAGNOSES. Upload an export of that table only when this server cannot reach Oracle.'
+					)
+					+ '</p>',
+			},
+			{
+				fieldtype: 'Attach',
+				fieldname: 'oracle_file',
+				label: __('Oracle IP_ADMISSION_DIAGNOSES export (optional)'),
+				description: __(
+					'Leave empty to read Oracle live. Otherwise upload SELECT * FROM <schema>.IP_ADMISSION_DIAGNOSES saved as .xlsx.'
+				),
+			},
+			{
+				fieldtype: 'HTML',
+				fieldname: 'result_html',
+			},
+		],
+		primary_action_label: __('Preview'),
+		primary_action() {
+			preview_ip_note_missing_import(frm, dialog);
+		},
+	});
+
+	render_ip_note_missing_result(dialog, null);
+	dialog.show();
+}
+
+function render_ip_note_missing_result(dialog, counts) {
+	const field = dialog.get_field('result_html');
+	if (!field) {
+		return;
+	}
+	if (!counts) {
+		field.$wrapper.html('');
+		return;
+	}
+
+	const lines = (rows, build) =>
+		(rows || [])
+			.slice(0, 15)
+			.map((row) => frappe.utils.escape_html(build(row)))
+			.join('<br>');
+	const toCreate = lines(
+		counts.updatable_sample,
+		(row) =>
+			`${row.trans_num} · patient ${row.patient || '-'} · admission ${row.admission || '-'} · ${
+				row.note_date || '-'
+			} · CR ${row.cr_id || '-'} · ${row.oracle_length || 0} chars${
+				row.fresh_name ? ` · new name ${row.fresh_name}` : ''
+			}`
+	);
+	const blank = lines(
+		counts.blank_sample,
+		(row) =>
+			`${row.trans_num} · patient ${row.patient || '-'} · ${row.note_date || '-'} · sheet length ${
+				row.sheet_length || 0
+			}, Oracle text empty`
+	);
+	const missing = lines(
+		counts.not_in_oracle_sample,
+		(row) => `${row.trans_num} · patient ${row.patient || '-'} · ${row.note_date || '-'}`
+	);
+	const present = lines(
+		counts.present_sample,
+		(row) => `${row.trans_num} → ${row.note || '-'} (${row.note_type || '-'})`
+	);
+	const noAdmission = lines(
+		counts.no_admission_sample,
+		(row) => `${row.trans_num} · patient ${row.patient || '-'} · admission ${row.admission || '-'}`
+	);
+	const oracleErrors = (counts.oracle_error_sample || [])
+		.map((text) => frappe.utils.escape_html(text))
+		.join('<br>');
+
+	field.$wrapper.html(
+		'<hr><p class="small">'
+			+ __('To create: {0}', [counts.updatable_count || 0])
+			+ ' · '
+			+ __('Already present: {0}', [counts.already_present || 0])
+			+ ' · '
+			+ __('Blank in Oracle: {0}', [counts.blank || 0])
+			+ ' · '
+			+ __('Not in Oracle: {0}', [counts.not_in_oracle || 0])
+			+ ' · '
+			+ __('Admission unresolved: {0}', [counts.no_admission || 0])
+			+ ' · '
+			+ __('Patient missing: {0}', [counts.no_patient || 0])
+			+ '</p>'
+			+ `<p class="small text-muted">${__('Source: {0}', [
+				frappe.utils.escape_html(counts.oracle_source || ''),
+			])}</p>`
+			+ (toCreate
+				? `<p class="small text-muted"><b>${__('Will be created')}</b><br>${toCreate}</p>`
+				: '')
+			+ (present
+				? `<p class="small text-muted"><b>${__('Already present')}</b><br>${present}</p>`
+				: '')
+			+ (blank
+				? `<p class="small text-warning"><b>${__(
+						'Blank in Oracle - nothing to import (not created)'
+					)}</b><br>${blank}</p>`
+				: '')
+			+ (missing
+				? `<p class="small text-warning"><b>${__('Not found in Oracle')}</b><br>${missing}</p>`
+				: '')
+			+ (counts.not_in_oracle
+				? `<p class="small text-muted">${__(
+						'An export older than the note reports it as missing - upload the current export of IP_ADMISSION_DIAGNOSES when a note that should exist is listed above.'
+					)}</p>`
+				: '')
+			+ (noAdmission
+				? `<p class="small text-danger"><b>${__(
+						'Inpatient Admission not found in ERPNext'
+					)}</b><br>${noAdmission}</p>`
+				: '')
+			+ (oracleErrors
+				? `<p class="small text-danger"><b>${__('Oracle read errors')}</b><br>${oracleErrors}</p>`
+				: '')
+	);
+}
+
+function preview_ip_note_missing_import(frm, dialog) {
+	frappe.call({
+		method: 'healthcare.api.ip_note_missing_import.preview_ip_note_missing_import',
+		args: { file_url: dialog.get_value('oracle_file') || null },
+		freeze: true,
+		freeze_message: __('Checking the 83 missing IP notes…'),
+		callback(preview) {
+			const counts = preview.message || {};
+			if (!counts.ok) {
+				frappe.msgprint({
+					title: __('Import Missing IP Clinical Notes'),
+					indicator: 'red',
+					message: counts.message || __('Preview failed.'),
+				});
+				return;
+			}
+
+			render_ip_note_missing_result(dialog, counts);
+
+			if (!counts.updatable_count) {
+				frappe.msgprint({
+					title: __('Import Missing IP Clinical Notes'),
+					indicator: 'blue',
+					message: __(
+						'Nothing to create. Already present: {0}. Blank in Oracle: {1}. Not in Oracle: {2}. Admission unresolved: {3}.',
+						[
+							counts.already_present || 0,
+							counts.blank || 0,
+							counts.not_in_oracle || 0,
+							counts.no_admission || 0,
+						]
+					),
+				});
+				return;
+			}
+
+			frappe.confirm(
+				__(
+					'Create {0} Clinical Note(s) from Oracle IP_ADMISSION_DIAGNOSES?<br><br>'
+						+ 'Source: {1}<br>'
+						+ 'Sheet rows: {2}<br>'
+						+ 'To create: {0}<br>'
+						+ 'Already present (skipped): {3}<br>'
+						+ 'Blank in Oracle (skipped): {4}<br>'
+						+ 'Not in Oracle (skipped): {5}<br><br>'
+						+ 'Each note takes trans_no = Oracle TRANS_NUM; nothing that exists is written over.',
+					[
+						counts.updatable_count || 0,
+						frappe.utils.escape_html(counts.oracle_source || ''),
+						counts.requested || 0,
+						counts.already_present || 0,
+						counts.blank || 0,
+						counts.not_in_oracle || 0,
+					]
+				),
+				() => {
+					run_ip_note_missing_import(frm, dialog);
+				}
+			);
+		},
+	});
+}
+
+function run_ip_note_missing_import(frm, dialog) {
+	frappe.call({
+		method: 'healthcare.api.ip_note_missing_import.run_ip_note_missing_import',
+		args: { file_url: dialog.get_value('oracle_file') || null, dry_run: 0 },
+		freeze: true,
+		freeze_message: __('Creating the missing IP Clinical Notes…'),
+		callback(r) {
+			const result = r.message || {};
+			const created = (result.created_sample || [])
+				.slice(0, 15)
+				.map((row) =>
+					frappe.utils.escape_html(
+						`${row.trans_num} → ${row.name || '-'} · patient ${row.patient || '-'} · ${
+							row.note_type || '-'
+						}`
+					)
+				)
+				.join('<br>');
+			const errors = (result.error_sample || [])
+				.map((row) => `${row.trans_num}: ${frappe.utils.escape_html(row.error || '')}`)
+				.join('<br>');
+			const parts = [(result.message || __('Done.')).replace(/\n/g, '<br>')];
+			if (created) {
+				parts.push(`<br><br><b>${__('Created')}</b><br>${created}`);
+			}
+			if (errors) {
+				parts.push(`<br><br><b>${__('Errors')}</b><br>${errors}`);
+			}
+			if (dialog) {
+				dialog.hide();
+			}
+			frappe.msgprint({
+				title: __('Import Missing IP Clinical Notes'),
+				indicator: result.errors ? 'orange' : 'green',
+				message: parts.join(''),
+			});
+			if (frm && frm.reload_doc) {
+				frm.reload_doc();
+			}
+		},
+	});
+}
+
+// OP_Notes_Section_Mapping_20261208.xlsx, sheets "Missing - Visit+Note (37)" and
+// "Missing - Add Note (76)": the 113 Oracle OP visits whose note the 2026-12-08
+// check could not find in ERPNext. Most of the "Visit+Note" visits do exist - the
+// OP visit import skipped the Oracle visit as a duplicate of a visit ERPNext
+// already had, e.g. 854015 -> visit 1000020 and 856569 -> visit 1002932 - so a
+// visit that exists but has no note gets its Oracle note attached. A visit that
+// already carries its note (trans_no OPDX-<VISIT_NUM>, or any note whose
+// Reference Doc is that visit) is only counted, and no visit is ever created.
+// The 113 numbers live in healthcare.api.op_note_missing_import.
+function open_op_note_missing_import(frm) {
+	const dialog = new frappe.ui.Dialog({
+		title: __('Attach Missing OP Clinical Notes (113 visits)'),
+		size: 'large',
+		fields: [
+			{
+				fieldtype: 'HTML',
+				fieldname: 'help',
+				options:
+					'<p class="text-muted small">'
+					+ __(
+						'Attaches the Oracle note of the 113 OP visits that the 2026-12-08 check listed as missing (sheets "Missing - Visit+Note (37)" and "Missing - Add Note (76)" of OP_Notes_Section_Mapping_20261208.xlsx).'
+					)
+					+ '<br>'
+					+ __(
+						'A visit that already exists in ERPNext (same patient, same day) gets the Oracle note attached; a visit that already has its note is only counted, and a Patient Visit is never created here.'
+					)
+					+ '<br>'
+					+ __(
+						'The source is Oracle VISIT_00_01, with the earlier versions in VISIT_00_01_HISTORY when the current note of the visit is empty. Upload the exports only when this server cannot reach Oracle.'
+					)
+					+ '</p>',
+			},
+			{
+				fieldtype: 'Attach',
+				fieldname: 'oracle_file',
+				label: __('Oracle VISIT_00_01 export (optional)'),
+				description: __(
+					'Leave empty to read Oracle live. Otherwise upload SELECT * FROM <schema>.VISIT_00_01 saved as .xlsx.'
+				),
+			},
+			{
+				fieldtype: 'Attach',
+				fieldname: 'history_file',
+				label: __('Oracle VISIT_00_01_HISTORY export (optional)'),
+				description: __(
+					'Only used for visits whose current note is empty. SELECT * FROM <schema>.VISIT_00_01_HISTORY saved as .xlsx.'
+				),
+			},
+			{
+				fieldtype: 'HTML',
+				fieldname: 'result_html',
+			},
+		],
+		primary_action_label: __('Preview'),
+		primary_action() {
+			preview_op_note_missing_import(frm, dialog);
+		},
+	});
+
+	render_op_note_missing_result(dialog, null);
+	dialog.show();
+}
+
+function render_op_note_missing_result(dialog, counts) {
+	const field = dialog.get_field('result_html');
+	if (!field) {
+		return;
+	}
+	if (!counts) {
+		field.$wrapper.html('');
+		return;
+	}
+
+	const lines = (rows, build) =>
+		(rows || [])
+			.slice(0, 15)
+			.map((row) => frappe.utils.escape_html(build(row)))
+			.join('<br>');
+	const toCreate = lines(
+		counts.creatable_sample,
+		(row) =>
+			`${row.visit_num} · visit ${row.visit || '-'} · patient ${row.patient || '-'} · ${
+				row.visit_date || '-'
+			} · ${row.note_type || '-'} · ${row.text_length || 0} chars · ${row.text_source || '-'}`
+	);
+	const present = lines(
+		counts.present_sample,
+		(row) =>
+			`${row.visit_num} → ${row.note || '-'} · visit ${row.visit || '-'} · ${
+				row.existing_note_type || row.note_type || '-'
+			}`
+	);
+	const blank = lines(
+		counts.blank_sample,
+		(row) =>
+			`${row.visit_num} · visit ${row.visit || '-'} · patient ${row.patient || '-'} · ${
+				row.visit_date || '-'
+			} · Oracle note is empty`
+	);
+	const unknown = lines(
+		counts.unknown_sample,
+		(row) =>
+			`${row.visit_num} · visit ${row.visit || '-'} · patient ${row.patient || '-'} · ${
+				row.visit_date || '-'
+			} · text unknown (Oracle not read)`
+	);
+	const notInOracle = lines(
+		counts.not_in_oracle_sample,
+		(row) =>
+			`${row.visit_num} · visit ${row.visit || '-'} · patient ${row.patient || '-'} · ${
+				row.visit_date || '-'
+			}`
+	);
+	const noVisit = lines(
+		counts.no_visit_sample,
+		(row) => `${row.visit_num} · patient ${row.patient || '-'} · ${row.visit_date || '-'}`
+	);
+	const oracleErrors = (counts.oracle_error_sample || [])
+		.map((text) => frappe.utils.escape_html(text))
+		.join('<br>');
+
+	field.$wrapper.html(
+		'<hr><p class="small">'
+			+ __('Will be attached: {0}', [counts.creatable_count || 0])
+			+ ' · '
+			+ __('Already present: {0}', [counts.already_present || 0])
+			+ ' · '
+			+ __('No note text: {0}', [
+				(counts.blank || 0) + (counts.not_in_oracle || 0) + (counts.unknown || 0),
+			])
+			+ ' · '
+			+ __('Visit not in ERPNext: {0}', [counts.no_visit || 0])
+			+ ' · '
+			+ __('Patient missing: {0}', [counts.no_patient || 0])
+			+ '</p>'
+			+ `<p class="small text-muted">${__('Source: {0}', [
+				frappe.utils.escape_html(counts.oracle_source || ''),
+			])}</p>`
+			+ (toCreate
+				? `<p class="small text-muted"><b>${__('Will be attached')}</b><br>${toCreate}</p>`
+				: '')
+			+ (present
+				? `<p class="small text-muted"><b>${__('Already present')}</b><br>${present}</p>`
+				: '')
+			+ (blank
+				? `<p class="small text-warning"><b>${__(
+						'Oracle note is empty - nothing to attach'
+					)}</b><br>${blank}</p>`
+				: '')
+			+ (unknown
+				? `<p class="small text-warning"><b>${__('Text unknown')}</b><br>${unknown}</p>`
+				: '')
+			+ (notInOracle
+				? `<p class="small text-warning"><b>${__('Not in Oracle')}</b><br>${notInOracle}</p>`
+				: '')
+			+ (noVisit
+				? `<p class="small text-danger"><b>${__(
+						'Patient Visit not found in ERPNext'
+					)}</b><br>${noVisit}</p>`
+				: '')
+			+ (oracleErrors
+				? `<p class="small text-danger"><b>${__('Oracle read errors')}</b><br>${oracleErrors}</p>`
+				: '')
+	);
+}
+
+function preview_op_note_missing_import(frm, dialog) {
+	frappe.call({
+		method: 'healthcare.api.op_note_missing_import.preview_op_note_missing_import',
+		args: {
+			file_url: dialog.get_value('oracle_file') || null,
+			history_file_url: dialog.get_value('history_file') || null,
+		},
+		freeze: true,
+		freeze_message: __('Checking the 113 OP visits…'),
+		callback(preview) {
+			const counts = preview.message || {};
+			if (!counts.ok) {
+				frappe.msgprint({
+					title: __('Attach Missing OP Clinical Notes'),
+					indicator: 'red',
+					message: counts.message || __('Preview failed.'),
+				});
+				return;
+			}
+
+			render_op_note_missing_result(dialog, counts);
+
+			if (!counts.creatable_count) {
+				frappe.msgprint({
+					title: __('Attach Missing OP Clinical Notes'),
+					indicator: 'blue',
+					message: __(
+						'Nothing to attach. Already present: {0}. No note text: {1}. Visit not in ERPNext: {2}.',
+						[
+							counts.already_present || 0,
+							(counts.blank || 0) +
+								(counts.not_in_oracle || 0) +
+								(counts.unknown || 0),
+							counts.no_visit || 0,
+						]
+					),
+				});
+				return;
+			}
+
+			frappe.confirm(
+				__(
+					'Attach {0} Clinical Note(s) to Patient Visits that already exist?<br><br>'
+						+ 'Source: {1}<br>'
+						+ 'Sheet rows: {2}<br>'
+						+ 'To attach: {0}<br>'
+						+ 'Already present (skipped): {3}<br>'
+						+ 'No note text (skipped): {4}<br>'
+						+ 'Visit not in ERPNext (skipped): {5}<br><br>'
+						+ 'Each note takes trans_no = OPDX-<VISIT_NUM> and the Reference Doc of its visit; no Patient Visit is created and nothing that exists is written over.',
+					[
+						counts.creatable_count || 0,
+						frappe.utils.escape_html(counts.oracle_source || ''),
+						counts.requested || 0,
+						counts.already_present || 0,
+						(counts.blank || 0) +
+							(counts.not_in_oracle || 0) +
+							(counts.unknown || 0),
+						counts.no_visit || 0,
+					]
+				),
+				() => {
+					run_op_note_missing_import(frm, dialog);
+				}
+			);
+		},
+	});
+}
+
+function run_op_note_missing_import(frm, dialog) {
+	frappe.call({
+		method: 'healthcare.api.op_note_missing_import.run_op_note_missing_import',
+		args: {
+			file_url: dialog.get_value('oracle_file') || null,
+			history_file_url: dialog.get_value('history_file') || null,
+			dry_run: 0,
+		},
+		freeze: true,
+		freeze_message: __('Attaching the missing OP Clinical Notes…'),
+		callback(r) {
+			const result = r.message || {};
+			const created = (result.created_sample || [])
+				.slice(0, 15)
+				.map((row) =>
+					frappe.utils.escape_html(
+						`${row.visit_num} → ${row.name || '-'} · visit ${row.visit || '-'} · ${
+							row.note_type || '-'
+						}`
+					)
+				)
+				.join('<br>');
+			const errors = (result.error_sample || [])
+				.map((row) => `${row.visit_num}: ${frappe.utils.escape_html(row.error || '')}`)
+				.join('<br>');
+			const parts = [(result.message || __('Done.')).replace(/\n/g, '<br>')];
+			if (created) {
+				parts.push(`<br><br><b>${__('Attached')}</b><br>${created}`);
+			}
+			if (errors) {
+				parts.push(`<br><br><b>${__('Errors')}</b><br>${errors}`);
+			}
+			if (dialog) {
+				dialog.hide();
+			}
+			frappe.msgprint({
+				title: __('Attach Missing OP Clinical Notes'),
 				indicator: result.errors ? 'orange' : 'green',
 				message: parts.join(''),
 			});
