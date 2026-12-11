@@ -1916,6 +1916,8 @@ frappe.ui.form.on('Healthcare Settings', {
 			});
 		}, __('Data Maintenance'));
 
+		// Grouped under Cleanup because the Data Maintenance group is hidden by
+		// hide_legacy_setting_buttons() (ORACLE_SYNC_HIDDEN_GROUPS).
 		frm.add_custom_button(__('Backfill Orphan OPDX Clinical Note Visit Links'), () => {
 			frappe.call({
 				method: 'healthcare.api.clinical_note_opdx_visit_backfill.preview_clinical_note_opdx_visit_backfill',
@@ -1923,10 +1925,11 @@ frappe.ui.form.on('Healthcare Settings', {
 					const counts = preview.message || {};
 					frappe.confirm(
 						__(
-							'Link orphan OPDX Clinical Notes (from VISIT_00_01 reconcile) to the Patient Visit kept when the Oracle visit was skipped as a duplicate?\n\nBlank OPDX notes: {0}\nSafe unique same-day match: {1}\nAmbiguous same-day (needs Oracle VISIT_TYPE): {2}\nNo visit that day: {3}\n\nNext you will choose a live Oracle connection or a VISIT_00_01 Excel export so the ambiguous {2} can be identity-matched. Continue?',
+							'Link orphan OPDX Clinical Notes (from VISIT_00_01 reconcile) to the Patient Visit kept when the Oracle visit was skipped as a duplicate?\n\nBlank OPDX notes: {0}\nSafe unique same-day match: {1}\nExact visit number / case no match (no Oracle needed): {2}\nStill ambiguous (needs Oracle VISIT_TYPE): {3}\nNo visit that day: {4}\n\nThe {3} still-ambiguous notes then need a live Oracle connection or a VISIT_00_01 Excel export. Continue?',
 							[
 								counts.blank_opdx_total || 0,
 								counts.unique_same_day || 0,
+								counts.identifier_same_day || 0,
 								counts.ambiguous_same_day || 0,
 								counts.no_visit_same_day || 0,
 							]
@@ -1935,7 +1938,7 @@ frappe.ui.form.on('Healthcare Settings', {
 					);
 				},
 			});
-		}, __('Data Maintenance'));
+		}, __('Cleanup'));
 
 		frm.add_custom_button(__('Backfill Assessment Cost Center from Visit / Admission'), () => {
 			frappe.call({
@@ -10184,11 +10187,12 @@ function poll_migration_status(jobKey) {
 						);
 					} else if (jobKey === 'clinical_note_opdx_visit_backfill') {
 						msg = __(
-							'{0} finished: {1} linked ({2} unique same-day, {3} Oracle identity), {4} skipped, {5} errors (scanned {6} of {7}).',
+							'{0} finished: {1} linked ({2} unique same-day, {3} exact visit number, {4} Oracle identity), {5} skipped, {6} errors (scanned {7} of {8}).',
 							[
 								jobKey,
 								s.ok || 0,
 								s.ok_unique || 0,
+								s.ok_identifier || 0,
 								s.ok_identity || 0,
 								s.skip || 0,
 								s.errors || 0,
