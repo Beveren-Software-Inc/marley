@@ -308,6 +308,39 @@ def _oracle_error_message(output: str, stderr: str) -> str | None:
 	return None
 
 
+def _client_error_message(stderr: str) -> str | None:
+	"""Docker/sqlplus failures that carry no ``ORA-`` code.
+
+	Without this a stopped Docker daemon looks like "the table does not exist":
+	``docker exec`` writes "cannot connect to the Docker daemon" to stderr, the
+	statement produces no rows, and every caller reads an empty table.
+	"""
+	text = (stderr or "").lower()
+	for marker, message in (
+		(
+			"cannot connect to the docker daemon",
+			_("The Docker daemon is not running, so the Oracle container cannot be reached. Start Docker and try again."),
+		),
+		(
+			"failed to connect to the docker api",
+			_("The Docker daemon is not running, so the Oracle container cannot be reached. Start Docker and try again."),
+		),
+		(
+			"is the docker daemon running",
+			_("The Docker daemon is not running, so the Oracle container cannot be reached. Start Docker and try again."),
+		),
+		(
+			"no such container",
+			_("The Oracle container {0} is not running. Start it and try again.").format(
+				frappe.conf.get("oracle_docker_container") or DEFAULT_CONTAINER
+			),
+		),
+	):
+		if marker in text:
+			return message
+	return None
+
+
 def _run_sql(statement: str, *, timeout: int = ORACLE_SYNC_TIMEOUT) -> str:
 	"""Run one SELECT through SQL*Plus and return the raw CSV output."""
 	statement = statement.strip().rstrip(";")
@@ -339,6 +372,9 @@ def _run_sql(statement: str, *, timeout: int = ORACLE_SYNC_TIMEOUT) -> str:
 		frappe.throw(_("Could not start the Oracle client: {0}").format(exc))
 
 	output = (proc.stdout or "").strip()
+	error = _client_error_message((proc.stderr or "").strip())
+	if error:
+		frappe.throw(error, title=_("Oracle Sync"))
 	error = _oracle_error_message(output, (proc.stderr or "").strip())
 	if error:
 		frappe.throw(_("Oracle error: {0}").format(error), title=_("Oracle Sync"))

@@ -9654,3 +9654,198 @@ def process_op_notes_section_cleanup_batch(offset: int = 0) -> None:
 		_set_progress(job, cint(offset), done=True, error=frappe.get_traceback())
 		_release_lock(job)
 		raise
+
+
+# ── IOP Notes re-import (VISIT_00_05 → one note per service row) ──────────────
+#
+# Deletes the per-visit merged IOP notes and creates one Clinical Note for every
+# service row of VISIT_00_05.  Both phases work off the caller's workbook
+# (healthcare.api.iop_note_reimport._plan), so the job is resumable and
+# idempotent: a re-run only touches what is still missing or still to delete.
+
+IOP_NOTE_DELETE_BATCH = 200
+IOP_NOTE_CREATE_BATCH = 150
+
+
+@frappe.whitelist()
+def start_iop_note_reimport(
+	file_url: str, delete_first: int = 1, oracle_files: str | None = None
+) -> dict:
+	_require_admin()
+	from healthcare.api.iop_note_reimport import _plan, _summary, oracle_source
+
+	if not (file_url or "").strip():
+		frappe.throw(_("Please upload the IOP notes workbook."))
+
+	job = "iop_note_reimport"
+	_acquire_lock(job)
+	try:
+		# oracle_files: the Excel export of VISIT_00_05, for a site that cannot
+		# read Oracle live.  Empty means read Oracle directly.
+		with oracle_source(oracle_files):
+			plan = _plan(file_url)
+	except Exception:
+		_release_lock(job)
+		raise
+
+	summary = _summary(plan)
+	to_delete = cint(summary.get("delete_counts", {}).get("delete", 0))
+	to_create = cint(summary.get("creatable", 0))
+	phase = "delete" if cint(delete_first) and to_delete else "create"
+	_set_progress(
+		job,
+		0,
+		phase=phase,
+		to_delete=to_delete,
+		to_create=to_create,
+		deleted=0,
+		created=0,
+		errors=0,
+		failed=[],
+		sheet_summary=summary,
+	)
+	frappe.enqueue(
+		"healthcare.api.data_migration_jobs.process_iop_note_reimport_batch",
+		file_url=file_url,
+		phase=phase,
+		oracle_files=oracle_files,
+		queue="long",
+		timeout=3600,
+		job_name="healthcare_iop_note_reimport",
+	)
+	return {
+		"ok": True,
+		"job": job,
+		"message": _(
+			"IOP notes re-import started ({0} merged notes to delete, {1} notes to create)."
+		).format(to_delete if phase == "delete" else 0, to_create),
+		"summary": summary,
+	}
+
+
+def process_iop_note_reimport_batch(
+	file_url: str, phase: str = "delete", oracle_files: str | None = None
+) -> None:
+	from healthcare.api.iop_note_reimport import (
+		_plan,
+		create_notes,
+		delete_merged_notes,
+		oracle_source,
+	)
+
+	job = "iop_note_reimport"
+	prev = frappe.cache().get_value(_job_progress_key(job)) or {}
+	deleted = cint(prev.get("deleted", 0))
+	created = cint(prev.get("created", 0))
+	errors = cint(prev.get("errors", 0))
+	failed = list(prev.get("failed") or [])
+
+	def finish(**extra) -> None:
+		_set_progress(
+			job,
+			deleted + created + errors,
+			phase=phase,
+			to_delete=cint(prev.get("to_delete", 0)),
+			to_create=cint(prev.get("to_create", 0)),
+			deleted=deleted,
+			created=created,
+			errors=errors,
+			failed=failed[-500:],
+			**extra,
+		)
+
+	def enqueue(next_phase: str, job_name: str) -> None:
+		frappe.enqueue(
+			"healthcare.api.data_migration_jobs.process_iop_note_reimport_batch",
+			file_url=file_url,
+			phase=next_phase,
+			oracle_files=oracle_files,
+			queue="long",
+			timeout=3600,
+			job_name=job_name,
+		)
+
+	try:
+		if _stop_requested(job):
+			finish(done=True, stopped=True, stop_requested=True)
+			_release_lock(job)
+			return
+
+		with oracle_source(oracle_files):
+			plan = _plan(file_url)
+
+		if phase == "delete":
+			pending = [item for item in plan["deletes"] if item["status"] == "delete"]
+			batch = pending[:IOP_NOTE_DELETE_BATCH]
+			if batch:
+				result = delete_merged_notes({"deletes": batch})
+				deleted += cint(result.get("deleted", 0))
+				errors += cint(result.get("errors", 0))
+				if not result.get("deleted") and result.get("errors"):
+					first = (result.get("error_sample") or [{}])[0]
+					finish(
+						done=True,
+						error=_("Delete failed: {0}: {1}").format(
+							first.get("note") or "-", (first.get("error") or "")[:300]
+						),
+					)
+					_release_lock(job)
+					return
+			remaining = max(len(pending) - len(batch), 0)
+			_renew_lock(job)
+			finish()
+			if remaining:
+				enqueue("delete", f"healthcare_iop_note_reimport_delete_{deleted}")
+			else:
+				# Deletions done: carry on with the notes to create.
+				enqueue("create", f"healthcare_iop_note_reimport_create_{deleted}")
+			return
+
+		pending = [
+			item
+			for item in plan["plans"]
+			if item["status"] == "creatable" and item["trans_no"] not in failed
+		]
+		batch = pending[:IOP_NOTE_CREATE_BATCH]
+		if batch:
+			result = create_notes({"plans": batch})
+			created += cint(result.get("created", 0))
+			errors += cint(result.get("errors", 0))
+			failed.extend(result.get("failed_trans") or [])
+			if not result.get("created") and result.get("errors") and not failed:
+				first = (result.get("error_sample") or [{}])[0]
+				finish(
+					done=True,
+					error=_("Create failed: {0}: {1}").format(
+						first.get("trans_no") or "-", (first.get("error") or "")[:300]
+					),
+				)
+				_release_lock(job)
+				return
+		remaining = max(len(pending) - len(batch), 0)
+
+		_renew_lock(job)
+		finish()
+		if remaining:
+			enqueue("create", f"healthcare_iop_note_reimport_create_{created}")
+			return
+
+		finish(done=True)
+		_release_lock(job)
+		frappe.log_error(
+			title="IOP notes re-import complete",
+			message=frappe.as_json(frappe.cache().get_value(_job_progress_key(job)) or {})[:60000],
+		)
+	except Exception:
+		frappe.db.rollback()
+		finish(done=True, error=frappe.get_traceback())
+		_release_lock(job)
+		raise
+
+
+@frappe.whitelist()
+def stop_iop_note_reimport() -> dict:
+	_require_admin()
+	job = "iop_note_reimport"
+	_request_stop(job)
+	return {"ok": True, "message": _("IOP notes re-import stop requested.")}

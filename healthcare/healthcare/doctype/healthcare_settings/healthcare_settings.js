@@ -3703,6 +3703,34 @@ frappe.ui.form.on('Healthcare Settings', {
 			open_op_note_missing_import(frm);
 		}, __('Cleanup'));
 
+		// IOP_Notes_Split_3233_20261210.xlsx: the IOP notes were first imported as
+		// one merged note per visit (667 notes). They must become one Clinical Note
+		// per VISIT_00_05 service row (3,232 rows): delete the notes of the
+		// "Delete Merged" sheet, then create the notes of "Rows 3233". The 11
+		// visits of the "Keep" sheet are already correct and are never touched.
+		// The live site has no Oracle container, so the dialog first asks whether
+		// to read VISIT_00_05 directly or from its uploaded Excel export.
+		frm.add_custom_button(__('13. Re-import IOP Clinical Notes (one note per service)'), () => {
+			ask_oracle_source({
+				title: __('Re-import IOP Clinical Notes (one note per service row)'),
+				entity: 'session_schedule',
+				intro: `<p class="text-muted small">${__(
+					'The note text comes from the Session Schedule rows already in ERPNext; VISIT_00_05 is only read for the few rows whose text is missing there.'
+				)}<br>${__(
+					'The live site has no Oracle connection: choose "Excel export" and upload the .xlsx of SELECT * FROM CLINIC2.VISIT_00_05. Only the development bench with the oracle-free container can use "Direct connection".'
+				)}</p>`,
+				on_direct: () => open_iop_note_reimport(frm),
+				on_excel: (files) => open_iop_note_reimport(frm, files),
+			});
+		}, __('Cleanup'));
+
+		// Every IOP note of Oracle user 257 belongs to FATHIMA RINOOZA
+		// (Healthcare Practitioner 341); the first pass filed them under the
+		// practitioner that happens to carry doctors_id = 257.
+		frm.add_custom_button(__('14. IOP Note Authors (UP_ID 257 → RINOOZA)'), () => {
+			open_iop_note_author_repair(frm);
+		}, __('Cleanup'));
+
 		frm.add_custom_button(__('IP Patient Short Leave — IP_PATIENT_SHORT_LEAVE'), () => {
 			open_direct_sync_excel_upload({
 				dialog_title: __('IP Patient Short Leave (IP_PATIENT_SHORT_LEAVE)'),
@@ -9768,6 +9796,14 @@ function poll_migration_status(jobKey) {
 								errN,
 							]
 						);
+					} else if (jobKey === 'iop_note_reimport') {
+						msg = __(
+							'{0} finished: {1} merged note(s) deleted, {2} note(s) created, {3} errors.',
+							[jobKey, s.deleted || 0, s.created || 0, errN]
+						);
+						if (s.failed && s.failed.length) {
+							msg += __(' {0} row(s) could not be created.', [s.failed.length]);
+						}
 					} else if (jobKey === 'general_to_therapist_note') {
 						msg = __(
 							'{0} finished: {1} of {2} General Note(s) changed to Therapist Note, {3} errors.',
@@ -15288,6 +15324,520 @@ function run_op_note_missing_import(frm, dialog) {
 			if (frm && frm.reload_doc) {
 				frm.reload_doc();
 			}
+		},
+	});
+}
+
+// IOP_Notes_Split_3233_20261210.xlsx: the IOP notes were first imported as one
+// merged note per visit (667 notes); they must become one Clinical Note per
+// VISIT_00_05 service row (3,232 rows).
+//
+//   "Rows 3233"     - one row per service row: TARGET_SECTION decides the Clinical
+//                     Note Type, VISIT_NUM + SR_NUM give the trans number
+//                     IOP-<VISIT_NUM>-<SR_NUM>, so a re-run only creates what is
+//                     still missing.
+//   "Delete Merged" - the 667 merged per-visit notes to remove first.
+//   "Keep"          - the 11 visits that already carry one note per service row;
+//                     they are never touched (neither deleted nor re-created).
+//
+// The authors come from UP_ID (Oracle USR_NUM) resolved to a Healthcare
+// Practitioner, with UP_ID 257 pinned to FATHIMA RINOOZA (341).
+function open_iop_note_reimport(frm, oracle_files) {
+	const dialog = new frappe.ui.Dialog({
+		title: __('Re-import IOP Clinical Notes (one note per service row)'),
+		size: 'large',
+		fields: [
+			{
+				fieldtype: 'HTML',
+				fieldname: 'help',
+				options:
+					'<p class="text-muted small">'
+					+ __(
+						'Deletes the 667 merged IOP notes of the "Delete Merged" sheet and creates one Clinical Note per VISIT_00_05 service row of the "Rows 3233" sheet (3,232 rows, one CHECK row skipped).'
+					)
+					+ '<br>'
+					+ __(
+						'The 11 visits of the "Keep" sheet are already one note per service row and are never touched; a locked note is never deleted.'
+					)
+					+ '<br>'
+					+ __(
+						'Trans number of each note: IOP-&lt;VISIT_NUM&gt;-&lt;SR_NUM&gt;, so running this again only creates the notes that are still missing.'
+					)
+					+ '<br>'
+					+ __(
+						'Only this workbook is uploaded. The note text is taken from the Session Schedule rows already in ERPNext (doc_remarks); the Oracle table VISIT_00_05 is read only for the few rows whose text is missing there - live, or from the Excel export you upload in the step before - so a stopped Oracle container never blocks the import.'
+					)
+					+ '<br>'
+					+ (oracle_files && oracle_files.length
+						? `<span class="text-success">${__(
+								'Oracle export attached: {0} - VISIT_00_05 is read from this workbook, no Oracle connection is used.',
+								[oracle_files.map((file) => (file.file_url || '').split('/').pop()).join(', ')]
+						  )}</span>`
+						: __(
+								'No Oracle export attached: the few rows without note text are read from the live Oracle table. On a site without Oracle, go back and choose "Excel export" and upload VISIT_00_05.'
+						  ))
+					+ '</p>',
+			},
+			{
+				fieldtype: 'Attach',
+				fieldname: 'workbook',
+				label: __('IOP notes workbook (.xlsx)'),
+				reqd: 1,
+				description: __(
+					'IOP_Notes_Split_3233_20261210.xlsx - sheets "Rows 3233", "Delete Merged" and "Keep".'
+				),
+			},
+			{
+				fieldtype: 'HTML',
+				fieldname: 'result_html',
+			},
+		],
+		primary_action_label: __('Preview'),
+		primary_action() {
+			preview_iop_note_reimport(frm, dialog, oracle_files);
+		},
+	});
+
+	render_iop_note_reimport_result(dialog, null);
+	dialog.show();
+}
+
+function render_iop_note_reimport_result(dialog, counts) {
+	const field = dialog.get_field('result_html');
+	if (!field) {
+		return;
+	}
+	if (!counts) {
+		field.$wrapper.html('');
+		return;
+	}
+
+	const esc = (value) => frappe.utils.escape_html(String(value == null ? '' : value));
+	const lines = (rows, build) =>
+		(rows || [])
+			.slice(0, 12)
+			.map((row) => esc(build(row)))
+			.join('<br>');
+
+	const sections = Object.entries(counts.section_counts || {})
+		.map(([name, n]) => `${esc(name)}: ${n}`)
+		.join(' · ');
+	const sources = Object.entries(counts.text_source_counts || {})
+		.map(([key, n]) => `${esc((counts.text_source_labels || {})[key] || key)}: ${n}`)
+		.join(' · ');
+	const authors = (counts.authors || [])
+		.slice(0, 20)
+		.map((row) => {
+			const flag = row.name_mismatch
+				? ` <span class="text-warning">${__('name does not match')}</span>`
+				: '';
+			const practitioner = row.practitioner
+				? `${esc(row.practitioner)} · ${esc(row.practitioner_name)}`
+				: `<span class="text-danger">${__('no practitioner')}</span>`;
+			// doctors_id is only a serial on this site, so an ignored candidate is
+			// what tells a reviewer that the collision was noticed and dropped.
+			const ignored =
+				row.doctors_id_name && row.doctors_id_name !== row.practitioner_name
+					? ` <span class="text-muted">${__('(doctors_id {0} ignored)', [
+							esc(row.doctors_id_name),
+					  ])}</span>`
+					: '';
+			return `${esc(row.up_id)} · ${esc(row.oracle_name)} → ${practitioner} · ${
+				row.rows
+			} ${__('rows')}${flag} <span class="text-muted">(${esc(row.source)})</span>${ignored}`;
+		})
+		.join('<br>');
+
+	const toCreate = lines(
+		counts.creatable_sample,
+		(row) =>
+			`${row.trans_no} · visit ${row.visit || '-'} · ${row.section} · practitioner ${
+				row.practitioner || '-'
+			} · ${row.posting_date || '-'} · ${row.text_length || 0} chars`
+	);
+	const noText = lines(
+		counts.no_text_sample,
+		(row) =>
+			`${row.trans_no} · visit ${row.visit || '-'} · ${row.section} · ${__(
+				'no note text in Oracle or Session Schedule'
+			)}`
+	);
+	const toDelete = lines(
+		counts.delete_sample,
+		(row) => `${row.note || '-'} · visit ${row.visit_num || '-'} · ${row.status}`
+	);
+	const oracleErrors = (counts.oracle_error_sample || []).map(esc).join('<br>');
+	// Oracle is only a fallback for rows whose text is missing in ERPNext; a
+	// stopped container must not read as "the table does not exist".
+	const oracleSkipped =
+		counts.oracle_skipped && counts.oracle_visits
+			? `<p class="small text-warning">${__(
+					'Oracle VISIT_00_05 could not be read ({0} visit(s) still need it), so their note text stays empty and those rows are skipped. Export VISIT_00_05 from SQL Developer and upload it here (button 13 → "Excel export"), or start Docker / the Oracle container, then preview again to include them.',
+					[counts.oracle_visits]
+			  )}</p>`
+			: '';
+
+	field.$wrapper.html(
+		'<hr><p class="small">'
+			+ __('Sheet rows: {0}', [counts.sheet_rows || 0])
+			+ ' · '
+			+ __('Service rows: {0}', [counts.rows || 0])
+			+ ' · '
+			+ __('Will be created: {0}', [counts.creatable || 0])
+			+ ' · '
+			+ __('Already present: {0}', [counts.already_present || 0])
+			+ ' · '
+			+ __('No note text: {0}', [counts.no_text || 0])
+			+ ' · '
+			+ __('Visit not in ERPNext: {0}', [counts.no_visit || 0])
+			+ '</p>'
+			+ `<p class="small">${__('Merged notes to delete: {0}', [
+				(counts.delete_counts || {}).delete || 0,
+			])} · ${__('visits: {0}', [counts.delete_visits || 0])} · ${__('kept visits: {0}', [
+				counts.keep_rows || 0,
+			])}</p>`
+			+ (sections
+				? `<p class="small text-muted"><b>${__(
+						'Clinical Note Type'
+					)}</b><br>${sections}</p>`
+				: '')
+			+ (sources
+				? `<p class="small text-muted"><b>${__('Note text from')}</b><br>${sources}</p>`
+				: '')
+			+ (authors
+				? `<p class="small text-muted"><b>${__(
+						'Authors (UP_ID → Healthcare Practitioner)'
+					)}</b><br>${authors}</p>`
+				: '')
+			+ (counts.unresolved_rows || counts.mismatch_rows
+				? `<p class="small text-warning">${__(
+						'{0} row(s) have no practitioner, {1} row(s) point to a practitioner whose name does not match the Oracle user. They are still created; fix them with the "IOP Note Authors" button.',
+						[counts.unresolved_rows || 0, counts.mismatch_rows || 0]
+					)}</p>`
+				: '')
+			+ (toCreate
+				? `<p class="small text-muted"><b>${__('First notes to create')}</b><br>${toCreate}</p>`
+				: '')
+			+ (noText
+				? `<p class="small text-warning"><b>${__(
+						'Rows without note text'
+					)}</b><br>${noText}</p>`
+				: '')
+			+ (toDelete
+				? `<p class="small text-muted"><b>${__(
+						'First merged notes to delete'
+					)}</b><br>${toDelete}</p>`
+				: '')
+			+ oracleSkipped
+			+ (oracleErrors
+				? `<p class="small text-danger"><b>${__('Oracle read errors')}</b><br>${oracleErrors}</p>`
+				: '')
+	);
+}
+
+function preview_iop_note_reimport(frm, dialog, oracle_files) {
+	const workbook = dialog.get_value('workbook');
+	if (!workbook) {
+		frappe.msgprint(__('Upload the IOP notes workbook first.'));
+		return;
+	}
+	frappe.call({
+		method: 'healthcare.api.iop_note_reimport.preview_iop_note_reimport',
+		args: {
+			file_url: workbook,
+			oracle_files: oracle_files && oracle_files.length ? JSON.stringify(oracle_files) : '',
+		},
+		freeze: true,
+		freeze_message: __('Reading the IOP notes workbook…'),
+		callback(preview) {
+			const counts = preview.message || {};
+			if (!counts.ok) {
+				frappe.msgprint({
+					title: __('Re-import IOP Clinical Notes'),
+					indicator: 'red',
+					message: counts.message || __('Preview failed.'),
+				});
+				return;
+			}
+
+			render_iop_note_reimport_result(dialog, counts);
+
+			if (!counts.creatable && !((counts.delete_counts || {}).delete || 0)) {
+				frappe.msgprint({
+					title: __('Re-import IOP Clinical Notes'),
+					indicator: 'blue',
+					message: __(
+						'Nothing to do. All {0} service-row notes are already present.',
+						[counts.already_present || 0]
+					),
+				});
+				return;
+			}
+
+			frappe.confirm(
+				__(
+					'Delete {0} merged IOP note(s) of {1} visit(s) and create {2} Clinical Note(s) - one per service row?<br><br>'
+						+ 'Sheet rows: {3} (service rows {4}, CHECK rows skipped {5})<br>'
+						+ 'Will be created: {2}<br>'
+						+ 'Already present (skipped): {6}<br>'
+						+ 'No note text (skipped): {7}<br>'
+						+ 'Visit not in ERPNext (skipped): {8}<br>'
+						+ 'Kept visits (never touched): {9}<br><br>'
+						+ 'Each note takes trans_no = IOP-&lt;VISIT_NUM&gt;-&lt;SR_NUM&gt; and the Reference Doc of its visit; '
+						+ 'no Patient Visit is created, the "Keep" visits are left alone and a locked note is never deleted.',
+					[
+						(counts.delete_counts || {}).delete || 0,
+						counts.delete_visits || 0,
+						counts.creatable || 0,
+						counts.sheet_rows || 0,
+						counts.rows || 0,
+						counts.check_rows || 0,
+						counts.already_present || 0,
+						counts.no_text || 0,
+						counts.no_visit || 0,
+						counts.keep_rows || 0,
+					]
+				)
+					+ (counts.oracle_skipped && counts.oracle_visits
+							? '<br><br>'
+							  + __(
+									'Oracle VISIT_00_05 could not be read ({0} visit(s) still need it): the note text of those rows stays empty and they are skipped. Upload the Excel export of VISIT_00_05 (button 13 → "Excel export") or start Docker / the Oracle container, then preview again if you want them included.',
+									[counts.oracle_visits]
+							  )
+							: ''),
+				() => {
+					start_iop_note_reimport(frm, dialog, oracle_files);
+				}
+			);
+		},
+	});
+}
+
+function start_iop_note_reimport(frm, dialog, oracle_files) {
+	frappe.call({
+		method: 'healthcare.api.data_migration_jobs.start_iop_note_reimport',
+		args: {
+			file_url: dialog.get_value('workbook'),
+			delete_first: 1,
+			oracle_files: oracle_files && oracle_files.length ? JSON.stringify(oracle_files) : '',
+		},
+		freeze: true,
+		freeze_message: __('Starting the IOP notes re-import…'),
+		callback(r) {
+			const result = r.message || {};
+			if (dialog) {
+				dialog.hide();
+			}
+			frappe.msgprint({
+				title: __('Re-import IOP Clinical Notes'),
+				indicator: 'green',
+				message:
+					(result.message || __('Started.')).replace(/\n/g, '<br>')
+					+ '<br><br>'
+					+ __(
+						'The merged notes are deleted and the service-row notes created in the background; the progress is shown here.'
+					),
+			});
+			poll_migration_status('iop_note_reimport');
+			if (frm && frm.reload_doc) {
+				frm.reload_doc();
+			}
+		},
+	});
+}
+
+// Every note of Oracle user 257 (RINOOZA) must point to FATHIMA RINOOZA
+// (Healthcare Practitioner 341). The first import filed them under the
+// practitioner whose doctors_id happens to equal 257, so they carry the wrong
+// author.
+function open_iop_note_author_repair(frm) {
+	const dialog = new frappe.ui.Dialog({
+		title: __('IOP Note Authors (UP_ID 257 → FATHIMA RINOOZA)'),
+		size: 'large',
+		fields: [
+			{
+				fieldtype: 'HTML',
+				fieldname: 'help',
+				options:
+					'<p class="text-muted small">'
+					+ __(
+						'Re-attributes every Clinical Note of an Oracle user to the given Healthcare Practitioner (practitioner, username and Medical Role).'
+					)
+					+ '<br>'
+					+ __(
+						'A locked note is never changed, and running it twice changes nothing the second time.'
+					)
+					+ '</p>',
+			},
+			{
+				fieldtype: 'Data',
+				fieldname: 'up_id',
+				label: __('Oracle USR_NUM (UP_ID)'),
+				default: '257',
+				reqd: 1,
+			},
+			{
+				fieldtype: 'Link',
+				fieldname: 'practitioner',
+				label: __('Healthcare Practitioner'),
+				options: 'Healthcare Practitioner',
+				default: '341',
+				reqd: 1,
+			},
+			{
+				fieldtype: 'Check',
+				fieldname: 'include_practitioner_only',
+				label: __(
+					'Also re-attribute notes of the wrong practitioner that carry no Oracle UP_ID'
+				),
+				description: __(
+					"Off by default: such a note is only recognisable by a practitioner's number that collides with the Oracle USR_NUM."
+				),
+				default: 0,
+			},
+			{
+				fieldtype: 'HTML',
+				fieldname: 'result_html',
+			},
+		],
+		primary_action_label: __('Preview'),
+		primary_action() {
+			preview_iop_note_author_repair(frm, dialog);
+		},
+	});
+
+	dialog.show();
+}
+
+function preview_iop_note_author_repair(frm, dialog) {
+	frappe.call({
+		method: 'healthcare.api.iop_note_reimport.preview_iop_note_author_repair',
+		args: {
+			up_id: dialog.get_value('up_id'),
+			practitioner: dialog.get_value('practitioner'),
+			include_practitioner_only: dialog.get_value('include_practitioner_only') ? 1 : 0,
+		},
+		freeze: true,
+		freeze_message: __('Reading the notes of the Oracle user…'),
+		callback(preview) {
+			const counts = preview.message || {};
+			const field = dialog.get_field('result_html');
+			const byType = Object.entries(counts.by_type || {})
+				.map(([name, n]) => `${frappe.utils.escape_html(name)}: ${n}`)
+				.join(' · ');
+			const sample = (counts.sample || [])
+				.slice(0, 12)
+				.map((row) =>
+					frappe.utils.escape_html(
+						`${row.name} · ${row.clinical_note_type || '-'} · practitioner ${
+							row.practitioner || '-'
+						} · ${row.posting_date || '-'} · ${row.status}`
+					)
+				)
+				.join('<br>');
+			const practitionerOnly = counts.practitioner_only
+				? `<p class="small text-muted">${__(
+						'{0} note(s) carry practitioner {1} but no Oracle UP_ID: {2}.',
+						[
+							counts.practitioner_only || 0,
+							frappe.utils.escape_html(counts.wrong_practitioner || ''),
+							counts.include_practitioner_only
+								? __('included in this repair')
+								: __('left untouched (tick the box to include them)'),
+						]
+				  )}</p>`
+				: '';
+
+			if (field) {
+				field.$wrapper.html(
+					'<hr><p class="small">'
+						+ __(
+							'Notes of UP_ID {0}: {1} · to re-attribute: {2} · already correct: {3} · locked: {4}',
+							[
+								frappe.utils.escape_html(counts.up_id || ''),
+								counts.rows || 0,
+								counts.update || 0,
+								counts.already_ok || 0,
+								counts.locked || 0,
+							]
+						)
+						+ '</p>'
+						+ practitionerOnly
+						+ `<p class="small text-muted">${__('Target: {0} ({1})', [
+							frappe.utils.escape_html(counts.practitioner_name || ''),
+							frappe.utils.escape_html(counts.practitioner || ''),
+						])}</p>`
+						+ (byType
+							? `<p class="small text-muted"><b>${__(
+									'Clinical Note Type'
+								)}</b><br>${byType}</p>`
+							: '')
+						+ (sample
+							? `<p class="small text-muted"><b>${__('Notes')}</b><br>${sample}</p>`
+							: '')
+				);
+			}
+
+			if (!counts.update) {
+				frappe.msgprint({
+					title: __('IOP Note Authors'),
+					indicator: 'blue',
+					message: __(
+						'Nothing to re-attribute. Notes of UP_ID {0}: {1}; already correct: {2}; locked: {3}.',
+						[
+							counts.up_id || '',
+							counts.rows || 0,
+							counts.already_ok || 0,
+							counts.locked || 0,
+						]
+					),
+				});
+				return;
+			}
+
+			frappe.confirm(
+				__(
+					'Re-attribute {0} note(s) to {1} ({2})?<br><br>Locked notes are skipped ({3}).',
+					[
+						counts.update || 0,
+						frappe.utils.escape_html(counts.practitioner_name || ''),
+						frappe.utils.escape_html(counts.practitioner || ''),
+						counts.locked || 0,
+					]
+				),
+				() => {
+					frappe.call({
+						method: 'healthcare.api.iop_note_reimport.run_iop_note_author_repair',
+						args: {
+							up_id: dialog.get_value('up_id'),
+							practitioner: dialog.get_value('practitioner'),
+							include_practitioner_only: dialog.get_value('include_practitioner_only') ? 1 : 0,
+						},
+						freeze: true,
+						freeze_message: __('Re-attributing the notes…'),
+						callback(r) {
+							const result = r.message || {};
+							dialog.hide();
+							frappe.msgprint({
+								title: __('IOP Note Authors'),
+								indicator: result.errors ? 'orange' : 'green',
+								message: __(
+									'{0} note(s) re-attributed to {1}. Skipped: {2}. Errors: {3}.',
+									[
+										result.updated || 0,
+										frappe.utils.escape_html(result.practitioner_name || ''),
+										result.skipped || 0,
+										result.errors || 0,
+									]
+								),
+							});
+							if (frm && frm.reload_doc) {
+								frm.reload_doc();
+							}
+						},
+					});
+				}
+			);
 		},
 	});
 }
