@@ -126,6 +126,19 @@ export interface InpatientRecord {
 /** UI-only list/filter label; backend status remains Admitted. */
 export const ADMISSION_UI_STATUS_DISCHARGE_IN_PROGRESS = 'Discharge in Progress'
 
+/**
+ * Statuses of admissions that still occupy a bed: a scheduled discharge is not
+ * discharged yet and must stay selectable (navbar IP picker, transfers, etc.).
+ */
+export const ACTIVE_ADMISSION_STATUSES = ['Admitted', 'Discharge Scheduled'] as const
+
+/**
+ * Comma-separated status filter understood by
+ * `get_inpatient_records` → `status IN (...)`. Use with {@link fetchInpatientRecords}
+ * where the navbar IP picker must keep discharge-scheduled patients selectable.
+ */
+export const ACTIVE_ADMISSION_STATUS_FILTER = ACTIVE_ADMISSION_STATUSES.join(',')
+
 /** Status shown in pills/lists when draft discharge exists (backend still Admitted). */
 export function getAdmissionDisplayStatus(
   record: Pick<InpatientRecord, 'status' | 'discharge_in_progress'>
@@ -208,6 +221,10 @@ export interface InpatientRecordsPaginatedResponse {
 }
 
 export async function fetchInpatientRecords(
+  /**
+   * Single status or comma-separated list (e.g. "Admitted,Discharge Scheduled").
+   * The API expands a list into `status IN (...)`.
+   */
   status?: string,
   search?: string,
   patient?: string,
