@@ -55,7 +55,13 @@ class Patient(Document):
 			try:
 				from healthcare.api.patient import get_next_patient_file_no
 
-				self.file_no = get_next_patient_file_no()
+				cost_center = ""
+				for fieldname in ("custom_cost_center", "cost_center", "custom_branch", "branch"):
+					if self.meta.has_field(fieldname) and self.get(fieldname):
+						cost_center = self.get(fieldname)
+						break
+
+				self.file_no = get_next_patient_file_no(cost_center=cost_center)
 			except Exception:
 				frappe.log_error(
 					message=frappe.get_traceback(), title="Auto file_no assignment failed"

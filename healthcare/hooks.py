@@ -104,6 +104,8 @@ fixtures = [
                     "Sales Invoice-custom_internal_employee",
                     "Sales Invoice-custom_created_at",
                     "Cost Center-custom_patient_care_type",
+                    "Cost Center-custom_patient_code_start",
+                    "Patient-custom_cost_center",
                     
                     "Delivery Note-custom_patient",
                    

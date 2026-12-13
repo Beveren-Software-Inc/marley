@@ -410,6 +410,9 @@ def _serialize_patient_for_portal(patient_doc):
 			}
 		)
 
+	branch_field = _patient_branch_fieldname()
+	branch = getattr(patient_doc, branch_field, None) if branch_field else None
+
 	return {
 		"name": patient_doc.name,
 		"patient_name": patient_doc.patient_name,
@@ -447,6 +450,7 @@ def _serialize_patient_for_portal(patient_doc):
 		"insurance_policy": getattr(patient_doc, "insurance_policy_no", None),
 		"ref_no": getattr(patient_doc, "ref_no", None),
 		"insurance_register": getattr(patient_doc, "insurance_register", None),
+		"cost_center": branch,
 		"patient_insurance_coverages": insurance_coverages,
 		"cpr_photo": getattr(patient_doc, "cprigama_front_photo", None),
 		"cpr_photo_back": getattr(patient_doc, "cprigama_back_photo", None),
@@ -491,8 +495,129 @@ def get_patient_doc(patient=None):
 	return _serialize_patient_for_portal(patient_doc)
 
 
-@frappe.whitelist()
-def get_next_patient_file_no():
+COST_CENTER_CODE_START_FIELDS = ("custom_patient_code_start", "patient_code_start")
+PATIENT_BRANCH_FIELDS = ("custom_cost_center", "cost_center", "custom_branch", "branch")
+
+
+def _existing_meta_field(doctype, fieldnames):
+	"""Return the first fieldname that exists on the doctype, if any."""
+	meta = frappe.get_meta(doctype)
+	for fieldname in fieldnames:
+		if meta.has_field(fieldname):
+			return fieldname
+	return None
+
+
+def _get_cost_center_patient_code_start(cost_center):
+	"""First Patient File No configured for a branch, or None when unset."""
+	if not cost_center or not frappe.db.exists("Cost Center", cost_center):
+		return None
+
+	fieldname = _existing_meta_field("Cost Center", COST_CENTER_CODE_START_FIELDS)
+	if not fieldname:
+		return None
+
+	raw = frappe.db.get_value("Cost Center", cost_center, fieldname)
+	if raw in (None, ""):
+		return None
+
+	try:
+		start = int(str(raw).strip())
+	except (TypeError, ValueError):
+		frappe.throw(
+			_("Patient Code Start for Cost Center {0} must be a whole number.").format(
+				frappe.bold(cost_center)
+			)
+		)
+
+	# 0/negative would produce an unusable file number; treat it as unset.
+	return start if start > 0 else None
+
+
+def _patient_branch_fieldname():
+	return _existing_meta_field("Patient", PATIENT_BRANCH_FIELDS)
+
+
+def _patient_branch_from_payload(data):
+	for key in ("cost_center", "branch"):
+		value = (data.get(key) or "").strip()
+		if value:
+			return value
+	return None
+
+
+def _cost_center_file_numbers(cost_center):
+	"""Numeric file numbers already used by patients registered under a branch."""
+	fieldname = _patient_branch_fieldname()
+	if not fieldname:
+		return []
+
+	rows = frappe.db.sql(
+		f"""
+		SELECT file_no
+		FROM `tabPatient`
+		WHERE IFNULL(`{fieldname}`, '') = %(cost_center)s
+			AND file_no REGEXP '^[0-9]+$'
+		""",
+		{"cost_center": cost_center},
+		as_dict=True,
+	)
+
+	numbers = []
+	for row in rows:
+		try:
+			numbers.append(int(str(row.get("file_no") or "").strip()))
+		except (TypeError, ValueError):
+			continue
+	return numbers
+
+
+def _next_number_from_used(start, used_numbers):
+	"""Start at ``start``, otherwise one more than the highest branch number."""
+	used = []
+	for value in used_numbers:
+		try:
+			number = int(value)
+		except (TypeError, ValueError):
+			continue
+		if number >= start:
+			used.append(number)
+	return max(start, max(used) + 1) if used else start
+
+
+def _patient_file_no_exists(file_no):
+	file_no = str(file_no or "").strip()
+	if not file_no:
+		return False
+	return bool(
+		frappe.db.exists("Patient", file_no)
+		or frappe.db.exists("Patient", {"file_no": file_no})
+	)
+
+
+def _first_free_patient_file_no(next_num):
+	"""Skip numbers already used by another branch / legacy Patient row."""
+	while True:
+		candidate = str(next_num)
+		if not _patient_file_no_exists(candidate):
+			return candidate
+		next_num += 1
+
+
+def _next_cost_center_patient_file_no(cost_center, lock=False):
+	if lock:
+		# Serialise allocations per branch so two receptionists cannot take 901 together.
+		frappe.db.get_value("Cost Center", cost_center, "name", for_update=True)
+
+	start = _get_cost_center_patient_code_start(cost_center)
+	if start is None:
+		return None
+
+	next_num = _next_number_from_used(start, _cost_center_file_numbers(cost_center))
+	return _first_free_patient_file_no(next_num)
+
+
+def _next_global_patient_file_no():
 	"""Next Patient File No from the Oracle clinical series (6-digit, under 900000).
 
 	Ignores:
@@ -537,6 +662,24 @@ def get_next_patient_file_no():
 			return candidate
 		next_num += 1
 
+
+@frappe.whitelist()
+def get_next_patient_file_no(cost_center=None, branch=None):
+	"""Next Patient File No for the selected branch.
+
+	When the Cost Center has ``Patient Code Start`` set, that branch owns its own
+	sequence: the first patient gets the configured start (e.g. 900), then 901,
+	902, ... . Without a start value the existing global Oracle clinical series
+	(6-digit, under 900000) is used unchanged.
+	"""
+	cost_center = (cost_center or branch or "").strip() or None
+	if cost_center:
+		branch_next = _next_cost_center_patient_file_no(cost_center)
+		if branch_next:
+			return branch_next
+	return _next_global_patient_file_no()
+
+
 @frappe.whitelist()
 def create_patient(data):
 	"""Create a new Patient"""
@@ -562,7 +705,25 @@ def create_patient(data):
 	category = data.get("category") or None
 	customer_group = resolve_patient_customer_group(category)
 
-	patient = frappe.get_doc({
+	branch = _patient_branch_from_payload(data)
+	file_no = (data.get("file_no") or "").strip() or None
+	code_start = _get_cost_center_patient_code_start(branch) if branch else None
+
+	if code_start is not None and (cint(data.get("auto_file_no")) or not file_no):
+		# Allocate on the server so a stale preview or two simultaneous registrations
+		# cannot both take the same branch number.
+		file_no = _next_cost_center_patient_file_no(branch, lock=True)
+	elif code_start is not None and file_no and file_no.isdigit() and int(file_no) < code_start:
+		frappe.throw(
+			_("Patient File No for branch {0} must be {1} or higher.").format(
+				frappe.bold(branch), frappe.bold(code_start)
+			)
+		)
+
+	if file_no and _patient_file_no_exists(file_no):
+		frappe.throw(_("Patient File No {0} is already in use.").format(frappe.bold(file_no)))
+
+	patient_payload = {
 		"doctype": "Patient",
 		"customer_group": customer_group,
 		"title": data.get("title") or None,
@@ -570,7 +731,7 @@ def create_patient(data):
 		# "middle_name": data.get("middle_name") or "",
 		# "last_name": data.get("last_name") or "",
 		"patient_name": data.get("patient_name"),
-		"file_no": data.get("file_no") or None,
+		"file_no": file_no,
 		"sex": data.get("sex"),
 		"dob": data.get("dob") or None,
 		"blood_group": data.get("blood_group") or None,
@@ -604,7 +765,13 @@ def create_patient(data):
 		"country": (data.get("country") or "").strip() or None,
 		"cprigama_front_photo": data.get("cpr_photo") or None,
 		"cprigama_back_photo": data.get("cpr_photo_back") or None,
-	})
+	}
+
+	branch_field = _patient_branch_fieldname()
+	if branch and branch_field:
+		patient_payload[branch_field] = branch
+
+	patient = frappe.get_doc(patient_payload)
 
 	_apply_patient_insurance_coverages(patient, data, replace=True)
 	patient.insert(ignore_permissions=True)
@@ -1210,6 +1377,11 @@ def _apply_patient_scalar_fields(patient, data):
 
 	if "file_no" in data and data.get("file_no"):
 		patient.file_no = data.get("file_no")
+
+	if "cost_center" in data or "branch" in data:
+		branch_field = _patient_branch_fieldname()
+		if branch_field:
+			patient.set(branch_field, _patient_branch_from_payload(data))
 
 	if "remarks" in data:
 		patient.patient_details = data.get("remarks") or None

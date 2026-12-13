@@ -17,13 +17,14 @@ import {
   type PatientDocumentRow,
   type FileNoChargePreview,
 } from '../../services/patients'
-import { fetchLeadSources, fetchNationalities, fetchCountries, fetchDocumentTypes, fetchHealthcareInsurance, fetchSalutations, fetchInsurancePatientRegisters, fetchPatientCategories, type LinkFieldOption, type InsurancePatientRegisterRow } from '../../services/common'
+import { fetchLeadSources, fetchNationalities, fetchCountries, fetchDocumentTypes, fetchHealthcareInsurance, fetchSalutations, fetchInsurancePatientRegisters, fetchPatientCategories, fetchBranchOptions, type LinkFieldOption, type InsurancePatientRegisterRow } from '../../services/common'
 import { CreateLeadSourceModal } from './CreateLeadSourceModal'
 import { CreateNationalityModal } from './CreateNationalityModal'
 import { PatientDobAgeHint } from './PatientDobAgeHint'
 import { DocumentTypeSelect } from '../ui/DocumentTypeSelect'
 import { toast } from '../../hooks/useToast'
 import { useFormatMoney } from '../../hooks/useFormatMoney'
+import { useCareContext } from '../../providers/CareContextProvider'
 import { digitsOnlyPhone, firstInvalidPatientPhone, isNumericPhone } from '../../utils/phoneInput'
 import { isValidEmail } from '../../utils/emailInput'
 import { PenLine, Trash2, Check, Upload, Download, RefreshCw, Loader2 } from 'lucide-react'
@@ -237,13 +238,21 @@ interface CreatePatientModalProps {
   initialInsurance?: string
   /** Pre-fill insurance register (Insurance Patient Register docname) */
   initialInsuranceRegister?: string
+  /** Pre-fill the branch / Cost Center. Defaults to the navbar branch. */
+  initialBranch?: string
 }
 
 type Tab = 'details' | 'relations' | 'insurance' | 'documents' | 'cpr'
 
-export const CreatePatientModal = ({ onClose, onSuccess, initialName, initialMobile, initialNationalId, initialInsurance, initialInsuranceRegister }: CreatePatientModalProps) => {
+export const CreatePatientModal = ({ onClose, onSuccess, initialName, initialMobile, initialNationalId, initialInsurance, initialInsuranceRegister, initialBranch }: CreatePatientModalProps) => {
   const formatMoney = useFormatMoney()
+  const { userCostCenter } = useCareContext()
   const [activeTab, setActiveTab] = useState<Tab>(initialInsurance ? 'insurance' : 'details')
+  const [branch, setBranch] = useState(() => (initialBranch || userCostCenter || '').trim())
+  const [branchOptions, setBranchOptions] = useState<LinkFieldOption[]>([])
+  const [branchLoading, setBranchLoading] = useState(false)
+  const [branchTouched, setBranchTouched] = useState(Boolean(initialBranch))
+  const [fileNoTouched, setFileNoTouched] = useState(false)
 
   const [formData, setFormData] = useState({
     patient_name: initialName || '',
@@ -459,6 +468,11 @@ export const CreatePatientModal = ({ onClose, onSuccess, initialName, initialMob
       setActiveTab('details')
       return
     }
+    if (!branch) {
+      setError('Select the branch (Cost Center) this patient is registering under')
+      setActiveTab('details')
+      return
+    }
     if (!(formData.id_number || '').trim()) {
       setError('CPR / ID / Passport No. is required')
       setActiveTab('details')
@@ -566,6 +580,9 @@ export const CreatePatientModal = ({ onClose, onSuccess, initialName, initialMob
       const payload = {
         // Map full name into both patient_name and first_name for compatibility
         ...formData,
+        branch: branch || undefined,
+        cost_center: branch || undefined,
+        auto_file_no: !fileNoTouched,
         charge_file_no: chargeFileNo && fileNoCharge.configured,
         patient_name: (formData.patient_name || '').trim(),
         first_name: (formData.patient_name || '').trim(),
@@ -635,6 +652,13 @@ export const CreatePatientModal = ({ onClose, onSuccess, initialName, initialMob
     'emergency_contact_phone',
   ])
 
+  const handleBranchChange = (value: string) => {
+    setBranchTouched(true)
+    setBranch(value)
+    // File number is branch-specific; regenerate it for the newly selected branch.
+    setFileNoTouched(false)
+  }
+
   const handleChange = (field: string, value: string | boolean) => {
     const next =
       typeof value === 'string' && PATIENT_PHONE_FIELDS.has(field) ? digitsOnlyPhone(value) : value
@@ -682,13 +706,12 @@ export const CreatePatientModal = ({ onClose, onSuccess, initialName, initialMob
   useEffect(() => {
     const loadOptions = async () => {
       try {
-        const [sources, nationalities, countryList, docTypes, categories, nextFileNo, chargePreview, iprList] = await Promise.all([
+        const [sources, nationalities, countryList, docTypes, categories, chargePreview, iprList] = await Promise.all([
           fetchLeadSources(),
           fetchNationalities(),
           fetchCountries(),
           fetchDocumentTypes(),
           fetchPatientCategories(),
-          fetchNextPatientFileNo(),
           fetchFileNoChargePreview(),
           fetchInsurancePatientRegisters(),
         ])
@@ -699,15 +722,50 @@ export const CreatePatientModal = ({ onClose, onSuccess, initialName, initialMob
         setCategoryOptions(categories)
         setIprOptions(iprList)
         setFileNoCharge(chargePreview)
-        if (nextFileNo) {
-          setFormData(prev => prev.file_no === '' ? { ...prev, file_no: nextFileNo } : prev)
-        }
       } catch (err) {
         console.error('Failed to load options:', err)
       }
     }
     loadOptions()
   }, [])
+
+  useEffect(() => {
+    let cancelled = false
+    setBranchLoading(true)
+    fetchBranchOptions()
+      .then((options) => {
+        if (!cancelled) setBranchOptions(options)
+      })
+      .catch((err) => {
+        console.error('Failed to load branches:', err)
+        if (!cancelled) setBranchOptions([])
+      })
+      .finally(() => {
+        if (!cancelled) setBranchLoading(false)
+      })
+    return () => {
+      cancelled = true
+    }
+  }, [])
+
+  // Follow the navbar branch until the user picks one inside the modal.
+  useEffect(() => {
+    if (!userCostCenter || branchTouched || fileNoTouched) return
+    setBranch((prev) => (prev === userCostCenter ? prev : userCostCenter))
+  }, [userCostCenter, branchTouched, fileNoTouched])
+
+  // File number depends on the branch: use its Patient Code Start when configured.
+  useEffect(() => {
+    if (!branch || fileNoTouched) return
+    let cancelled = false
+    fetchNextPatientFileNo(branch).then((nextFileNo) => {
+      if (cancelled || !nextFileNo) return
+      setFormData((prev) => ({ ...prev, file_no: nextFileNo }))
+    })
+    return () => {
+      cancelled = true
+    }
+  }, [branch, fileNoTouched])
 
   useEffect(() => {
     const query = sourceQuery.trim()
@@ -860,33 +918,37 @@ export const CreatePatientModal = ({ onClose, onSuccess, initialName, initialMob
                   <h3 className="text-xs font-bold uppercase tracking-widest text-blue-600 mb-3 mt-2">Basic Information</h3>
                   <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
                     <div>
-                      <label className="block text-sm font-medium text-slate-700 mb-1">Title</label>
-                      <div className="relative">
-                        <input
-                          type="text"
-                          value={selectedSalutation ? selectedSalutation.label : salutationQuery}
-                          onChange={(e) => { setSalutationQuery(e.target.value); setSalutationOpen(true) }}
-                          onFocus={() => setSalutationOpen(true)}
-                          placeholder="Search title..."
-                          className="w-full rounded-md border border-slate-300 bg-white text-slate-900 px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-primary"
-                        />
-                        {salutationOpen && salutationOptions.length > 0 && (
-                          <div className="absolute z-10 w-full mt-1 bg-white text-slate-900 border border-slate-300 rounded-md shadow-lg max-h-60 overflow-y-auto">
-                            {salutationOptions.map((sal) => (
-                              <button key={sal.name} type="button" onClick={() => handleSalutationSelect(sal)}
-                                className="w-full text-left px-3 py-2 text-sm text-slate-900 hover:bg-slate-100">
-                                {sal.label}
-                              </button>
-                            ))}
-                          </div>
+                      <label className="block text-sm font-medium text-slate-700 mb-1">
+                        Branch <span className="text-red-500">*</span>
+                      </label>
+                      <select
+                        value={branch}
+                        onChange={(e) => handleBranchChange(e.target.value)}
+                        disabled={branchLoading}
+                        className="w-full rounded-md border border-slate-300 bg-white text-slate-900 px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-primary"
+                        required
+                      >
+                        <option value="">
+                          {branchLoading ? 'Loading branches…' : 'Select branch'}
+                        </option>
+                        {branch && !branchOptions.some((option) => option.name === branch) && (
+                          <option value={branch}>{branch}</option>
                         )}
-                      </div>
+                        {branchOptions.map((option) => (
+                          <option key={option.name} value={option.name}>
+                            {option.label || option.name}
+                          </option>
+                        ))}
+                      </select>
+                      <p className="mt-1 text-xs text-slate-500">
+                        Defaults to the branch selected at the top. It sets the patient file-number series.
+                      </p>
                     </div>
                     <div>
                       <label className="block text-sm font-medium text-slate-700 mb-1">
                         File No <span className="text-red-500">*</span>
                       </label>
-                      <input type="text" value={formData.file_no} onChange={(e) => handleChange('file_no', e.target.value)}
+                      <input type="text" value={formData.file_no} onChange={(e) => { setFileNoTouched(true); handleChange('file_no', e.target.value) }}
                         className="w-full rounded-md border border-slate-300 bg-white text-slate-900 px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-primary" required />
                       {fileNoCharge.configured ? (
                         <div className="mt-2 rounded-md border border-slate-200 bg-slate-50 px-3 py-2">
@@ -916,7 +978,30 @@ export const CreatePatientModal = ({ onClose, onSuccess, initialName, initialMob
                         </p>
                       )}
                     </div>
-                    <div className="md:col-span-2">
+                    <div>
+                      <label className="block text-sm font-medium text-slate-700 mb-1">Title</label>
+                      <div className="relative">
+                        <input
+                          type="text"
+                          value={selectedSalutation ? selectedSalutation.label : salutationQuery}
+                          onChange={(e) => { setSalutationQuery(e.target.value); setSalutationOpen(true) }}
+                          onFocus={() => setSalutationOpen(true)}
+                          placeholder="Search title..."
+                          className="w-full rounded-md border border-slate-300 bg-white text-slate-900 px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-primary"
+                        />
+                        {salutationOpen && salutationOptions.length > 0 && (
+                          <div className="absolute z-10 w-full mt-1 bg-white text-slate-900 border border-slate-300 rounded-md shadow-lg max-h-60 overflow-y-auto">
+                            {salutationOptions.map((sal) => (
+                              <button key={sal.name} type="button" onClick={() => handleSalutationSelect(sal)}
+                                className="w-full text-left px-3 py-2 text-sm text-slate-900 hover:bg-slate-100">
+                                {sal.label}
+                              </button>
+                            ))}
+                          </div>
+                        )}
+                      </div>
+                    </div>
+                    <div>
                       <label className="block text-sm font-medium text-slate-700 mb-1">
                         Full Name <span className="text-red-500">*</span>
                       </label>

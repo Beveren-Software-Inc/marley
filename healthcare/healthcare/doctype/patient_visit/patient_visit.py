@@ -107,10 +107,18 @@ class PatientVisit(Document):
 				frappe.db.set_value("Patient", self.patient, "file_no", file_number)
 	
 	def get_next_file_number(self):
-		"""Delegate to shared 6-digit Patient File No generator."""
+		"""Delegate to the shared Patient File No generator for this branch."""
 		from healthcare.api.patient import get_next_patient_file_no
 
-		return get_next_patient_file_no()
+		cost_center = self.get("cost_center")
+		if not cost_center and self.patient:
+			for fieldname in ("custom_cost_center", "cost_center", "custom_branch", "branch"):
+				if frappe.db.has_column("Patient", fieldname):
+					cost_center = frappe.db.get_value("Patient", self.patient, fieldname)
+					if cost_center:
+						break
+
+		return get_next_patient_file_no(cost_center=cost_center)
 
 	def _track_insurance_visit(self):
 		"""On insert, increment the linked IPR's visit counter."""
@@ -756,7 +764,7 @@ def check_and_generate_file_number(patient):
 		# Only generate file number if patient doesn't have one
 		if not patient_doc.get("file_no"):
 			# Get the next sequential file number
-			file_number = get_next_file_number()
+			file_number = get_next_file_number(patient)
 			
 			# Update patient's file_no field
 			frappe.db.set_value("Patient", patient, "file_no", file_number)
@@ -770,8 +778,16 @@ def check_and_generate_file_number(patient):
 		return {"file_number": patient_doc.file_no if patient_doc.file_no else None}
 
 
-def get_next_file_number():
-	"""Delegate to shared 6-digit Patient File No generator."""
+def get_next_file_number(patient=None):
+	"""Delegate to the shared Patient File No generator for the patient's branch."""
 	from healthcare.api.patient import get_next_patient_file_no
 
-	return get_next_patient_file_no()
+	cost_center = None
+	if patient:
+		for fieldname in ("custom_cost_center", "cost_center", "custom_branch", "branch"):
+			if frappe.db.has_column("Patient", fieldname):
+				cost_center = frappe.db.get_value("Patient", patient, fieldname)
+				if cost_center:
+					break
+
+	return get_next_patient_file_no(cost_center=cost_center)
