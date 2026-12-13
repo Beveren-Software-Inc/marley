@@ -125,6 +125,9 @@ def get_inpatient_records(
 ):
 	"""Get list of Inpatient Admissions with optional status, search, patient, practitioner and date filters.
 
+	status accepts a single status or a comma-separated list, e.g.
+	"Admitted,Discharge Scheduled" — a scheduled discharge is still an in-house stay.
+
 	Always enforces Cost Center User Permissions so that users restricted to a
 	specific cost center cannot see admissions belonging to other cost centers.
 
@@ -143,7 +146,12 @@ def get_inpatient_records(
 	# None = no filter; "0"/"1" (or 0/1) = exclude / only draft-discharge admissions
 	dip_filter = None if discharge_in_progress in (None, "") else cint(discharge_in_progress)
 	include_patient_discharged = cint(include_patient_discharged) and bool(patient)
-	if include_patient_discharged and (status or "").strip() in ("Discharged", "Cancelled"):
+	# status may be a single value or a comma-separated list (e.g.
+	# "Admitted,Discharge Scheduled" — a scheduled discharge is still in-house).
+	status_values = [value.strip() for value in cstr(status).split(",") if value.strip()]
+	if include_patient_discharged and any(
+		value in ("Discharged", "Cancelled") for value in status_values
+	):
 		include_patient_discharged = 0
 
 	# Use SQL path when we have search, practitioner, date, status, or exclude_cancelled filters
@@ -152,7 +160,7 @@ def get_inpatient_records(
 		or practitioner
 		or from_date
 		or to_date
-		or status
+		or status_values
 		or exclude_cancelled
 		or cost_center
 		or dip_filter is not None
@@ -167,9 +175,15 @@ def get_inpatient_records(
 			conditions.append("ia.patient = %(patient)s")
 			history_conditions.append("ia.patient = %(patient)s")
 			params['patient'] = patient
-		if status:
-			conditions.append("ia.status = %(status)s")
-			params['status'] = status
+		if status_values:
+			if len(status_values) == 1:
+				conditions.append("ia.status = %(status)s")
+				params['status'] = status_values[0]
+			else:
+				placeholders = ", ".join(f"%(status_{i})s" for i in range(len(status_values)))
+				conditions.append(f"ia.status IN ({placeholders})")
+				for i, value in enumerate(status_values):
+					params[f"status_{i}"] = value
 		elif exclude_cancelled:
 			conditions.append("ia.status != 'Cancelled'")
 		if search:
@@ -267,8 +281,10 @@ def get_inpatient_records(
 		)
 	else:
 		filters = {}
-		if status:
-			filters['status'] = status
+		if status_values:
+			filters['status'] = (
+				status_values[0] if len(status_values) == 1 else ['in', status_values]
+			)
 		elif exclude_cancelled:
 			filters['status'] = ['!=', 'Cancelled']
 		if patient:

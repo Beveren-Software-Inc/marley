@@ -15,7 +15,11 @@ import { useAuth } from '../../providers/AuthProvider'
 import { isDoctorRole } from '../../config/permissions'
 import { toast } from '../../hooks/useToast'
 import { fetchPatientVisitsFull } from '../../services/patientVisits'
-import { fetchInpatientRecords, getPatientActiveAdmission } from '../../services/inpatientRecords'
+import {
+  ACTIVE_ADMISSION_STATUS_FILTER,
+  fetchInpatientRecords,
+  getPatientActiveAdmission,
+} from '../../services/inpatientRecords'
 import { formatAdmissionDateSpan } from '../../utils/admissionDateTime'
 import { IpAdmissionDateBadge } from '../layout/IpAdmissionDateBadge'
 
@@ -423,8 +427,10 @@ export const PatientSearch = ({
             }))
           )
         } else if (mode === 'IP') {
+          // Keep patients who are only waiting on discharge: "Discharge Scheduled"
+          // admissions are still in-house, so the IP picker must list them too.
           const admissionsResponse = await fetchInpatientRecords(
-            'Admitted',
+            ACTIVE_ADMISSION_STATUS_FILTER,
             secondaryQuery || undefined,
             selectedPatient || undefined
           )
