@@ -65,10 +65,6 @@ import {
   linkComboboxOptionClassCompact,
 } from '../ui/linkComboboxStyles'
 import {
-  CreateFrequencyMiniModal,
-  type CreateFrequencyKind,
-} from './CreateFrequencyMiniModal'
-import {
   PrescriptionDoseLimitConfirmModal,
   type PrescriptionDoseLimitIssue,
 } from './PrescriptionDoseLimitConfirmModal'
@@ -190,7 +186,6 @@ interface ComboboxProps {
   required?: boolean
   renderOption?: (opt: LinkFieldOption) => React.ReactNode
   allowCustom?: boolean
-  onCreateClick?: () => void
   readOnly?: boolean
 }
 
@@ -206,7 +201,6 @@ const Combobox = ({
   renderOption,
   onClear,
   allowCustom = false,
-  onCreateClick,
   readOnly = false,
 }: ComboboxProps) => {
   const [open, setOpen] = useState(false)
@@ -263,20 +257,6 @@ const Combobox = ({
         />
         {!readOnly ? (
         <div className="absolute right-2.5 top-1/2 -translate-y-1/2 flex items-center gap-1">
-          {onCreateClick && (
-            <button
-              type="button"
-              onClick={(e) => {
-                e.preventDefault()
-                e.stopPropagation()
-                onCreateClick()
-              }}
-              className="p-0.5 text-primary hover:text-primary/80 rounded"
-              title="Create new"
-            >
-              <Plus className="w-4 h-4" />
-            </button>
-          )}
           {displayValue && onClear && (
             <button
               type="button"
@@ -476,11 +456,6 @@ export const CreatePrescriptionModal = ({
   const [loadingRoute, setLoadingRoute] = useState(false)
   const [loadingUom, setLoadingUom] = useState(false)
   const [longActingFrequencyQueries, setLongActingFrequencyQueries] = useState<Record<number, string>>({})
-  const [createFreqModal, setCreateFreqModal] = useState<{
-    kind: CreateFrequencyKind
-    rowIndex: number
-    initialName?: string
-  } | null>(null)
 
   const [submitting, setSubmitting] = useState(false)
   const [error, setError] = useState<string | null>(null)
@@ -2037,13 +2012,6 @@ export const CreatePrescriptionModal = ({
                                     placeholder="Select long acting frequency..."
                                     options={longActingFrequencyOptions}
                                     loading={loadingLongActingFrequency}
-                                    onCreateClick={() =>
-                                      setCreateFreqModal({
-                                        kind: 'long_acting',
-                                        rowIndex: index,
-                                        initialName: longActingFrequencyQueries[index] || '',
-                                      })
-                                    }
                                     onQueryChange={(q) => {
                                       setLongActingFrequencyQueries((prev) => ({ ...prev, [index]: q }))
                                       searchLongActingFrequencies(q)
@@ -2090,13 +2058,6 @@ export const CreatePrescriptionModal = ({
                                     options={frequencyOptions}
                                     loading={loadingFrequency}
                                     allowCustom={true}
-                                    onCreateClick={() =>
-                                      setCreateFreqModal({
-                                        kind: 'regular',
-                                        rowIndex: index,
-                                        initialName: frequencyQueries[index] || '',
-                                      })
-                                    }
                                     onQueryChange={(q) => {
                                       setFrequencyQueries((prev) => ({ ...prev, [index]: q }))
                                       searchFrequencies(q)
@@ -2468,52 +2429,6 @@ export const CreatePrescriptionModal = ({
         </form>
       </div>
 
-      {createFreqModal && (
-        <CreateFrequencyMiniModal
-          kind={createFreqModal.kind}
-          initialName={createFreqModal.initialName}
-          onClose={() => setCreateFreqModal(null)}
-          onCreated={(opt) => {
-            const { kind, rowIndex } = createFreqModal
-            if (kind === 'long_acting') {
-              setLongActingFrequencyOptions((prev) => {
-                if (prev.some((p) => p.name === opt.name)) return prev
-                return [...prev, opt]
-              })
-              setFrequencyOptions((prev) => {
-                if (prev.some((p) => p.name === opt.name)) return prev
-                return [...prev, opt]
-              })
-              updateMedicationRow(rowIndex, 'long_acting_frequency', opt.name)
-              setLongActingFrequencyQueries((prev) => ({
-                ...prev,
-                [rowIndex]: opt.label || opt.name,
-              }))
-              updateMedicationRow(rowIndex, 'patient_frequency', opt.name)
-              setFrequencyQueries((prev) => ({
-                ...prev,
-                [rowIndex]: opt.label || opt.name,
-              }))
-            } else {
-              setFrequencyOptions((prev) => {
-                if (prev.some((p) => p.name === opt.name)) return prev
-                return [...prev, opt]
-              })
-              updateMedicationRow(rowIndex, 'patient_frequency', opt.name)
-              updateMedicationRow(
-                rowIndex,
-                'frequency_in_a_day',
-                Number(opt.frequency_in_a_day) || 0,
-              )
-              setFrequencyQueries((prev) => ({
-                ...prev,
-                [rowIndex]: opt.label || opt.name,
-              }))
-            }
-            setCreateFreqModal(null)
-          }}
-        />
-      )}
       <PrescriptionDoseLimitConfirmModal
         open={doseLimitConfirmOpen}
         issues={doseLimitConfirmIssues}
