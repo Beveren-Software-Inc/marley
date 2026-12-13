@@ -162,10 +162,18 @@ class InpatientAdmission(Document):
 				frappe.db.set_value("Patient", self.patient, "file_no", file_number)
 	
 	def get_next_file_number(self):
-		"""Delegate to shared 6-digit Patient File No generator."""
+		"""Delegate to the shared Patient File No generator for this branch."""
 		from healthcare.api.patient import get_next_patient_file_no
 
-		return get_next_patient_file_no()
+		cost_center = self.get("cost_center")
+		if not cost_center and self.patient:
+			for fieldname in ("custom_cost_center", "cost_center", "custom_branch", "branch"):
+				if frappe.db.has_column("Patient", fieldname):
+					cost_center = frappe.db.get_value("Patient", self.patient, fieldname)
+					if cost_center:
+						break
+
+		return get_next_patient_file_no(cost_center=cost_center)
 
 	def validate_dates(self):
 		if (getdate(self.expected_discharge) < getdate(self.scheduled_date)) or (

@@ -75,10 +75,6 @@ import {
   filterPinkItems,
   type LinkFieldOption,
 } from '../../services/common'
-import {
-  CreateFrequencyMiniModal,
-  type CreateFrequencyKind,
-} from './CreateFrequencyMiniModal'
 import { DateFilterInput } from '../ui/DateFilterInput'
 import {
   medicationTypeBadgeStyle,
@@ -109,7 +105,6 @@ const MiniCombobox = ({
   onOpen,
   onClear,
   disabled,
-  onCreateClick,
 }: {
   value: string
   displayValue: string
@@ -121,7 +116,6 @@ const MiniCombobox = ({
   onOpen: () => void
   onClear?: () => void
   disabled?: boolean
-  onCreateClick?: () => void
 }) => {
   const [open, setOpen] = useState(false)
   const ref = useRef<HTMLDivElement>(null)
@@ -149,16 +143,6 @@ const MiniCombobox = ({
           className={linkComboboxInputWithClearClass + (disabled ? ' !bg-slate-100 !text-slate-500' : '')}
         />
         <div className="absolute right-2.5 top-1/2 -translate-y-1/2 flex items-center gap-1">
-          {onCreateClick && !disabled && (
-            <button
-              type="button"
-              onClick={(e) => { e.preventDefault(); e.stopPropagation(); onCreateClick() }}
-              className="p-0.5 text-primary hover:text-primary/80 rounded"
-              title="Create new"
-            >
-              <Plus className="w-4 h-4" />
-            </button>
-          )}
           {displayValue && onClear && !disabled && (
             <button type="button" onClick={(e) => { e.preventDefault(); e.stopPropagation(); onClear(); setOpen(false) }}
               className="text-slate-400 hover:text-slate-600 transition-colors p-0.5" title="Clear">
@@ -397,7 +381,6 @@ export const EditMedicationEntryModal = ({
   const [longActingFreqQuery, setLongActingFreqQuery] = useState(order.long_acting_frequency || 'Weekly')
   const [longActingFreqOptions, setLongActingFreqOptions] = useState<LinkFieldOption[]>([])
   const [longActingFreqLoading, setLongActingFreqLoading] = useState(false)
-  const [createFreqModal, setCreateFreqModal] = useState<CreateFrequencyKind | null>(null)
   const [routeQuery, setRouteQuery] = useState(order.route_of_administration || '')
   const [routeOptions, setRouteOptions] = useState<LinkFieldOption[]>([])
   const [routeLoading, setRouteLoading] = useState(false)
@@ -856,7 +839,6 @@ export const EditMedicationEntryModal = ({
                     options={longActingFreqOptions}
                     loading={longActingFreqLoading}
                     disabled={disabled}
-                    onCreateClick={() => setCreateFreqModal('long_acting')}
                     onQueryChange={(q) => { setLongActingFreqQuery(q); searchLongActingFrequencies(q) }}
                     onOpen={() => { if (longActingFreqOptions.length === 0) searchLongActingFrequencies('') }}
                     onSelect={(opt) => {
@@ -881,7 +863,6 @@ export const EditMedicationEntryModal = ({
                     options={freqOptions}
                     loading={freqLoading}
                     disabled={disabled}
-                    onCreateClick={() => setCreateFreqModal('regular')}
                     onQueryChange={(q) => { setFreqQuery(q); searchFrequencies(q) }}
                     onOpen={() => { if (freqOptions.length === 0) searchFrequencies('') }}
                     onSelect={(opt) => {
@@ -1090,26 +1071,6 @@ export const EditMedicationEntryModal = ({
         </div>
       </div>
     </div>
-    {createFreqModal && (
-      <CreateFrequencyMiniModal
-        kind={createFreqModal}
-        initialName={createFreqModal === 'long_acting' ? longActingFreqQuery : freqQuery}
-        onClose={() => setCreateFreqModal(null)}
-        onCreated={(opt) => {
-          if (createFreqModal === 'long_acting') {
-            setLongActingFreqOptions((prev) => (prev.some((p) => p.name === opt.name) ? prev : [...prev, opt]))
-            updateField('long_acting_frequency', opt.name)
-            setLongActingFreqQuery(opt.label || opt.name)
-          } else {
-            setFreqOptions((prev) => (prev.some((p) => p.name === opt.name) ? prev : [...prev, opt]))
-            updateField('patient_frequency', opt.name)
-            updateField('frequency_in_a_day', Number(opt.frequency_in_a_day) || 0)
-            setFreqQuery(opt.label || opt.name)
-          }
-          setCreateFreqModal(null)
-        }}
-      />
-    )}
     <PrescriptionDoseLimitConfirmModal
       open={doseLimitConfirmOpen}
       issues={
@@ -1192,7 +1153,6 @@ export const AddMedicationEntryModal = ({
   const [addLongActingFreqQuery, setAddLongActingFreqQuery] = useState('Weekly')
   const [addLongActingFreqOptions, setAddLongActingFreqOptions] = useState<LinkFieldOption[]>([])
   const [addLongActingFreqLoading, setAddLongActingFreqLoading] = useState(false)
-  const [addCreateFreqModal, setAddCreateFreqModal] = useState<CreateFrequencyKind | null>(null)
   const [addRouteQuery, setAddRouteQuery] = useState('')
   const [addRouteOptions, setAddRouteOptions] = useState<LinkFieldOption[]>([])
   const [addRouteLoading, setAddRouteLoading] = useState(false)
@@ -1626,7 +1586,6 @@ export const AddMedicationEntryModal = ({
                     placeholder="Select long acting frequency..."
                     options={addLongActingFreqOptions}
                     loading={addLongActingFreqLoading}
-                    onCreateClick={() => setAddCreateFreqModal('long_acting')}
                     onQueryChange={(q) => { setAddLongActingFreqQuery(q); addSearchLongActingFrequencies(q) }}
                     onOpen={() => { if (addLongActingFreqOptions.length === 0) addSearchLongActingFrequencies('') }}
                     onSelect={(opt) => {
@@ -1650,7 +1609,6 @@ export const AddMedicationEntryModal = ({
                     placeholder="Search frequency..."
                     options={addFreqOptions}
                     loading={addFreqLoading}
-                    onCreateClick={() => setAddCreateFreqModal('regular')}
                     onQueryChange={(q) => { setAddFreqQuery(q); addSearchFrequencies(q) }}
                     onOpen={() => { if (addFreqOptions.length === 0) addSearchFrequencies('') }}
                     onSelect={(opt) => {
@@ -1817,26 +1775,6 @@ export const AddMedicationEntryModal = ({
         </div>
       </div>
     </div>
-    {addCreateFreqModal && (
-      <CreateFrequencyMiniModal
-        kind={addCreateFreqModal}
-        initialName={addCreateFreqModal === 'long_acting' ? addLongActingFreqQuery : addFreqQuery}
-        onClose={() => setAddCreateFreqModal(null)}
-        onCreated={(opt) => {
-          if (addCreateFreqModal === 'long_acting') {
-            setAddLongActingFreqOptions((prev) => (prev.some((p) => p.name === opt.name) ? prev : [...prev, opt]))
-            updateField('long_acting_frequency', opt.name)
-            setAddLongActingFreqQuery(opt.label || opt.name)
-          } else {
-            setAddFreqOptions((prev) => (prev.some((p) => p.name === opt.name) ? prev : [...prev, opt]))
-            updateField('patient_frequency', opt.name)
-            updateField('frequency_in_a_day', Number(opt.frequency_in_a_day) || 0)
-            setAddFreqQuery(opt.label || opt.name)
-          }
-          setAddCreateFreqModal(null)
-        }}
-      />
-    )}
     <PrescriptionDoseLimitConfirmModal
       open={doseLimitConfirmOpen}
       issues={

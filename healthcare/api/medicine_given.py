@@ -504,6 +504,74 @@ def auto_resolve_medicine_given_batch_lot(
 	return resolved_batch, resolved_lot, resolved_dispensing
 
 
+def _split_dispensing_lot_names(value) -> list[str]:
+	"""Return unique Dispensing Lot names from one value, a list, or newline/comma text."""
+	if isinstance(value, (list, tuple, set)):
+		tokens = [cstr(v) for v in value]
+	else:
+		text = cstr(value or "")
+		for separator in (";", ","):
+			text = text.replace(separator, "\n")
+		tokens = text.splitlines()
+
+	names: list[str] = []
+	seen: set[str] = set()
+	for token in tokens:
+		name = (token or "").strip()
+		if name and name not in seen:
+			names.append(name)
+			seen.add(name)
+	return names
+
+
+def _uom_conversion_factor(item_code: str, uom: str | None, stock_uom: str | None = None) -> float:
+	"""Conversion factor to stock UOM; 1.0 when missing, same, or unresolvable."""
+	uom = (uom or "").strip()
+	stock_uom = (stock_uom or "").strip() or frappe.db.get_value("Item", item_code, "stock_uom")
+	if not uom or not stock_uom or uom == stock_uom:
+		return 1.0
+	try:
+		from erpnext.stock.get_item_details import get_conversion_factor
+
+		return flt(get_conversion_factor(item_code, uom).get("conversion_factor")) or 1.0
+	except Exception:
+		return 1.0
+
+
+def _resolve_batch_doc_name(batch_no: str | None, item_code: str | None = None) -> str | None:
+	"""Return the Batch document name for a batch id/name."""
+	batch_no = (batch_no or "").strip()
+	if not batch_no:
+		return None
+	if frappe.db.exists("Batch", batch_no):
+		return batch_no
+	if item_code:
+		name = frappe.db.get_value("Batch", {"batch_id": batch_no, "item": item_code}, "name")
+		if name:
+			return name
+	return batch_no
+
+
+def _get_batch_stock_qty(
+	batch_no: str | None, warehouse: str | None, cache: dict[str, float | None]
+) -> float | None:
+	"""Actual batch stock at the warehouse in stock UOM, or None if unavailable."""
+	if not batch_no or not warehouse:
+		return None
+	if batch_no not in cache:
+		try:
+			from erpnext.stock.doctype.batch.batch import get_batch_qty
+
+			cache[batch_no] = flt(get_batch_qty(batch_no=batch_no, warehouse=warehouse))
+		except Exception:
+			frappe.log_error(
+				title="Dispensing lot batch stock lookup failed",
+				message=f"Batch {batch_no} at {warehouse}\n{frappe.get_traceback()}",
+			)
+			cache[batch_no] = None
+	return cache[batch_no]
+
+
 def allocate_dispensing_lots_for_qty(
 	item_code: str,
 	warehouse: str | None,
@@ -511,12 +579,24 @@ def allocate_dispensing_lots_for_qty(
 	batch_no: str | None = None,
 	preferred_dispensing_lot: str | None = None,
 	allow_other_batches: bool = True,
+	qty_uom: str | None = None,
+	allocated_batch_stock: dict[str, float] | None = None,
 ) -> list[dict]:
 	"""FIFO-allocate qty across one or more Dispensing Lots (open next lot when short).
 
-	Returns a list of ``{batch_no, dispensing_lot, qty}`` covering ``qty`` in the lot UOM
-	(typically UNIT). Used by pharmacy give-out so a 6-UNIT issue can take 4 from lot A
-	and 2 from lot B instead of failing on the first lot.
+	Each lot is capped by the actual batch stock at ``warehouse`` (converted to the
+	lot UOM) so a stale ``Dispensing Lot.remaining_qty`` can never over-allocate a
+	batch. When the preferred lot(s) cannot cover the requested qty, the next FIFO
+	lots are opened. ``preferred_dispensing_lot`` accepts one name or several
+	(newline / comma / semicolon separated) so the UI can let users pick multiple
+	lots for one give-out.
+
+	Pass ``allocated_batch_stock`` to share already-promised stock across several
+	lines of the same give-out (keys are Batch names, values are stock UOM qty).
+
+	Returns ``{batch_no, dispensing_lot, qty}`` rows covering ``qty`` in ``qty_uom``
+	(when supplied) or the lot UOM (typically UNIT). One row is emitted per lot so
+	the Sales Order / Delivery Note can consume each batch correctly.
 	"""
 	needed = flt(qty)
 	if needed <= 0:
@@ -532,44 +612,76 @@ def allocate_dispensing_lots_for_qty(
 		]
 
 	warehouse = (warehouse or "").strip() or None
-	preferred = (preferred_dispensing_lot or "").strip() or None
+	preferred_names = _split_dispensing_lot_names(preferred_dispensing_lot)
+	target_uom = (qty_uom or "").strip() or None
+	target_factor = (
+		_uom_conversion_factor(item_code, target_uom, frappe.db.get_value("Item", item_code, "stock_uom"))
+		if target_uom
+		else 1.0
+	)
+
 	# Prefer lots on the selected batch first, then any other open lots for the item.
 	lots = _get_dispensing_lots_for_item(item_code, warehouse, batch_no, fifo=True)
 	if batch_no and allow_other_batches:
 		extra = _get_dispensing_lots_for_item(item_code, warehouse, None, fifo=True)
-		seen = {(l.get("name") or "").strip() for l in lots}
+		seen = {(lot.get("name") or "").strip() for lot in lots}
 		for lot in extra:
 			name = (lot.get("name") or "").strip()
 			if name and name not in seen:
 				lots.append(lot)
 				seen.add(name)
 
-	if preferred:
-		preferred_rows = [l for l in lots if (l.get("name") or "").strip() == preferred]
-		other_rows = [l for l in lots if (l.get("name") or "").strip() != preferred]
-		if not preferred_rows and not allow_other_batches:
-			frappe.throw(_("Selected dispensing lot is not available in the selected batch and warehouse."))
-		if not preferred_rows and frappe.db.exists("Dispensing Lot", preferred):
+	missing_preferred: list[str] = []
+	if preferred_names:
+		by_name = {
+			(lot.get("name") or "").strip(): lot
+			for lot in lots
+			if (lot.get("name") or "").strip()
+		}
+		for name in preferred_names:
+			if name in by_name:
+				continue
+			if not frappe.db.exists("Dispensing Lot", name):
+				missing_preferred.append(name)
+				continue
 			lot_doc = frappe.db.get_value(
 				"Dispensing Lot",
-				preferred,
-				["name", "remaining_qty", "batch_no", "uom", "serial_no"],
+				name,
+				["name", "remaining_qty", "batch_no", "uom", "stock_uom", "serial_no"],
 				as_dict=True,
 			)
-			if lot_doc and flt(lot_doc.remaining_qty) > 0:
-				preferred_rows = [
-					{
-						"name": lot_doc.name,
-						"remaining_qty": flt(lot_doc.remaining_qty),
-						"batch_no": lot_doc.batch_no,
-						"uom": lot_doc.uom,
-					}
-				]
-		lots = preferred_rows + other_rows
+			if not lot_doc or flt(lot_doc.remaining_qty) <= 0:
+				missing_preferred.append(name)
+				continue
+			by_name[name] = {
+				"name": lot_doc.name,
+				"serial_no": lot_doc.serial_no,
+				"remaining_qty": flt(lot_doc.remaining_qty),
+				"uom": lot_doc.uom,
+				"stock_uom": lot_doc.stock_uom,
+				"batch_no": lot_doc.batch_no,
+			}
+		if missing_preferred and not allow_other_batches:
+			frappe.throw(
+				_(
+					"Selected dispensing lot(s) {0} are not available in the selected batch and warehouse."
+				).format(", ".join(missing_preferred))
+			)
+		ordered = [by_name[name] for name in preferred_names if name in by_name]
+		if allow_other_batches:
+			selected = set(preferred_names)
+			lots = ordered + [
+				lot for lot in lots if (lot.get("name") or "").strip() not in selected
+			]
+		else:
+			lots = ordered
 
 	allocations: list[dict] = []
 	remaining = needed
-	uom_label = ""
+	uom_label = target_uom or ""
+	batch_stock_cache: dict[str, float | None] = {}
+	if allocated_batch_stock is None:
+		allocated_batch_stock = {}
 
 	for lot in lots:
 		if remaining <= 0:
@@ -578,30 +690,52 @@ def allocate_dispensing_lots_for_qty(
 		lot_remaining = flt(lot.get("remaining_qty"))
 		if not lot_name or lot_remaining <= 0:
 			continue
-		take = min(remaining, lot_remaining)
+
+		lot_factor = _uom_conversion_factor(item_code, lot.get("uom"), lot.get("stock_uom"))
+		available = lot_remaining
+		batch_key = _resolve_batch_doc_name(lot.get("batch_no"), item_code)
+		if batch_key and warehouse:
+			batch_stock = _get_batch_stock_qty(batch_key, warehouse, batch_stock_cache)
+			if batch_stock is not None:
+				stock_left = max(0.0, batch_stock - flt(allocated_batch_stock.get(batch_key)))
+				available = min(available, stock_left / lot_factor if lot_factor else stock_left)
+		if target_uom:
+			# Convert the lot balance into the UOM requested by the give-out row.
+			available = available * lot_factor / target_factor
+		available = flt(available, 6)
+
+		take = flt(min(remaining, available), 6)
 		if take <= 0:
 			continue
+
 		allocations.append(
 			{
-				"batch_no": (lot.get("batch_no") or batch_no or "").strip() or None,
+				"batch_no": batch_key or (lot.get("batch_no") or batch_no or "").strip() or None,
 				"dispensing_lot": lot_name,
 				"qty": take,
 			}
 		)
-		uom_label = (lot.get("uom") or uom_label or "").strip()
-		remaining = flt(remaining - take)
+		uom_label = uom_label or (lot.get("uom") or "").strip()
+		remaining = flt(remaining - take, 6)
+		if batch_key:
+			take_stock = take * (target_factor if target_uom else lot_factor)
+			allocated_batch_stock[batch_key] = flt(allocated_batch_stock.get(batch_key)) + take_stock
 
 	if remaining > 0:
 		available = needed - remaining
+		detail = ""
+		if warehouse:
+			detail = _(" No batch stock left for the open dispensing lots at {0}.").format(warehouse)
 		frappe.throw(
 			_(
-				"Insufficient dispensing lot quantity for {0}. Need {1}{2}, available {3}{2}. "
+				"Insufficient dispensing lot quantity for {0}. Need {1}{2}, available {3}{2}.{4} "
 				"Open or receive more dispensing lots at this warehouse."
 			).format(
 				item_code,
 				needed,
 				f" {uom_label}" if uom_label else "",
 				available,
+				detail,
 			)
 		)
 

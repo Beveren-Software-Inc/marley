@@ -150,6 +150,38 @@ function pickFirstDispensingLot(
   return lots[0]
 }
 
+/** Split the newline/comma-separated dispensing_lot value into unique lot names. */
+function splitLotNames(value?: string): string[] {
+  return Array.from(
+    new Set(
+      (value || '')
+        .split(/[\n,;]+/)
+        .map((name) => name.trim())
+        .filter(Boolean)
+    )
+  )
+}
+
+function joinLotNames(names: string[]): string {
+  return Array.from(new Set(names.map((name) => name.trim()).filter(Boolean))).join('\n')
+}
+
+function mergeDispensingLots(
+  ...groups: MedicineGivenDispensingLotOption[][]
+): MedicineGivenDispensingLotOption[] {
+  const seen = new Set<string>()
+  const merged: MedicineGivenDispensingLotOption[] = []
+  groups.forEach((group) => {
+    group.forEach((lot) => {
+      if (lot.name && !seen.has(lot.name)) {
+        merged.push(lot)
+        seen.add(lot.name)
+      }
+    })
+  })
+  return merged
+}
+
 function findOptionLabel(options: LinkFieldOption[], value: string): string {
   const match = options.find((o) => o.name === value)
   return match?.label || value
@@ -408,6 +440,150 @@ function SearchCombobox({
         ? createPortal(dropdownPanel, document.body)
         : null}
     </>
+  )
+}
+
+interface DispensingLotMultiSelectProps {
+  lots: MedicineGivenDispensingLotOption[]
+  selectedNames: string[]
+  query: string
+  loading: boolean
+  emptyMessage: string
+  requestedQty: number
+  requestedUom?: string
+  onQueryChange: (query: string) => void
+  onToggle: (name: string, checked: boolean) => void
+  onSelectAll: (names: string[]) => void
+  onClear: () => void
+}
+
+function DispensingLotMultiSelect({
+  lots,
+  selectedNames,
+  query,
+  loading,
+  emptyMessage,
+  requestedQty,
+  requestedUom,
+  onQueryChange,
+  onToggle,
+  onSelectAll,
+  onClear,
+}: DispensingLotMultiSelectProps) {
+  const filteredOptions = filterStockOptions(dispensingLotToOptions(lots), query)
+  const selectedLots = lots.filter((lot) => selectedNames.includes(lot.name))
+  const selectedQty = selectedLots.reduce(
+    (sum, lot) => sum + (Number(lot.remaining_qty) || 0),
+    0
+  )
+  const selectedUom = selectedLots[0]?.uom || ''
+  const selectedShort =
+    Boolean(requestedUom && selectedUom && requestedUom === selectedUom) &&
+    requestedQty > 0 &&
+    selectedQty + 1e-6 < requestedQty
+
+  return (
+    <div>
+      <div className="mb-1 flex items-center justify-between gap-2">
+        <label className="block text-xs font-medium text-slate-600">
+          Dispensing Lot{' '}
+          {lots.length > 0 ? <span className="text-red-500">*</span> : null}
+          {lots.length > 1 ? (
+            <span className="ml-1 font-normal text-slate-400">(select one or more)</span>
+          ) : null}
+        </label>
+        {lots.length > 0 ? (
+          <div className="flex items-center gap-3">
+            {lots.length > 1 ? (
+              <button
+                type="button"
+                onClick={() => onSelectAll(filteredOptions.map((opt) => opt.name))}
+                className="text-[11px] text-primary hover:text-primary/80"
+              >
+                {query.trim() ? 'Select visible' : 'Select all'}
+              </button>
+            ) : null}
+            {selectedNames.length > 0 ? (
+              <button
+                type="button"
+                onClick={onClear}
+                className="text-[11px] text-slate-500 hover:text-primary"
+              >
+                Clear
+              </button>
+            ) : null}
+          </div>
+        ) : null}
+      </div>
+      {loading ? (
+        <div className="rounded-md border border-slate-200 px-3 py-2 text-sm text-slate-500">
+          Loading dispensing lots…
+        </div>
+      ) : lots.length === 0 ? (
+        <div className="rounded-md border border-slate-200 px-3 py-2 text-xs text-slate-500">
+          {emptyMessage}
+        </div>
+      ) : (
+        <div className="overflow-hidden rounded-md border border-slate-300 bg-white">
+          <input
+            type="text"
+            value={query}
+            onChange={(e) => onQueryChange(e.target.value)}
+            placeholder="Filter dispensing lots…"
+            className="w-full border-0 border-b border-slate-200 px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-inset focus:ring-primary"
+          />
+          <div className="max-h-44 overflow-y-auto p-1">
+            {filteredOptions.length === 0 ? (
+              <p className="px-2 py-2 text-xs text-slate-500">No dispensing lots match.</p>
+            ) : (
+              filteredOptions.map((opt) => {
+                const lot = lots.find((entry) => entry.name === opt.name)
+                const checked = selectedNames.includes(opt.name)
+                return (
+                  <label
+                    key={opt.name}
+                    className={`flex cursor-pointer items-start gap-2 rounded px-2 py-1.5 text-xs ${
+                      checked ? 'bg-primary/5' : 'hover:bg-slate-50'
+                    }`}
+                  >
+                    <input
+                      type="checkbox"
+                      checked={checked}
+                      onChange={(e) => onToggle(opt.name, e.target.checked)}
+                      className="mt-0.5 h-3.5 w-3.5 rounded border-slate-300 text-primary focus:ring-primary"
+                    />
+                    <span className="min-w-0 flex-1">
+                      <span className="block truncate font-medium text-slate-800">
+                        {lot?.serial_no || opt.name}
+                      </span>
+                      <span className="block text-[11px] text-slate-500">
+                        {lot?.remaining_qty != null
+                          ? `${lot.remaining_qty} ${lot.uom || ''}`
+                          : ''}
+                        {lot?.batch_no ? ` · Batch ${lot.batch_no}` : ''}
+                      </span>
+                    </span>
+                  </label>
+                )
+              })
+            )}
+          </div>
+          <div
+            className={`border-t border-slate-100 px-3 py-1.5 text-[11px] ${
+              selectedShort ? 'bg-amber-50 text-amber-800' : 'text-slate-500'
+            }`}
+          >
+            {selectedNames.length === 0
+              ? `${lots.length} dispensing lot(s) available — select at least one`
+              : `${selectedNames.length} of ${lots.length} lot(s) selected` +
+                (selectedQty > 0
+                  ? ` · ${Number(selectedQty.toFixed(6))} ${selectedUom} on record`
+                  : '') +
+                (selectedShort ? ` · below requested ${requestedQty} ${requestedUom}` : '')}
+          </div>
+        </div>
+      )}
+    </div>
   )
 }
 
@@ -825,7 +1001,7 @@ export function NursingPharmacyGiveOutModal({
         const lot = pickFirstDispensingLot(opts.dispensing_lots || [])
         if (lot) {
           updateRow(i, { dispensing_lot: lot.name })
-          setDispensingLotQueries(prev => ({ ...prev, [i]: lot.label || lot.name }))
+          setDispensingLotQueries(prev => ({ ...prev, [i]: '' }))
         }
         setRowStock(prev => ({ ...prev, [i]: { ...prev[i], dispensingLots: opts.dispensing_lots || [] } }))
       }
@@ -941,7 +1117,7 @@ export function NursingPharmacyGiveOutModal({
       const first = pickFirstDispensingLot(lots)
       if (first) {
         updateRow(i, { dispensing_lot: first.name })
-        setDispensingLotQueries(prev => ({ ...prev, [i]: first.label || first.name }))
+        setDispensingLotQueries(prev => ({ ...prev, [i]: '' }))
       }
     } catch {
       const i = currentIndex()
@@ -952,8 +1128,15 @@ export function NursingPharmacyGiveOutModal({
     }
   }
 
-  const handleRowDispensingLotChange = (index: number, lotName: string) => {
-    updateRow(index, { dispensing_lot: lotName })
+  const handleRowDispensingLotToggle = (index: number, lotName: string, checked: boolean) => {
+    setRows((prev) =>
+      prev.map((row, i) => {
+        if (i !== index) return row
+        const current = splitLotNames(row.dispensing_lot)
+        const next = checked ? [...current, lotName] : current.filter((name) => name !== lotName)
+        return { ...row, dispensing_lot: joinLotNames(next) }
+      })
+    )
   }
 
   const searchUoms = async (query: string) => {
@@ -1486,16 +1669,12 @@ export function NursingPharmacyGiveOutModal({
                       batchQueries[index] ??
                       (row.batch_no ? findOptionLabel(batchOptionList, row.batch_no) : '')
                     const allDispensingLots = row.batch_no
-                      ? stockState?.dispensingLots || []
+                      ? mergeDispensingLots(
+                          stockState?.dispensingLots || [],
+                          stockOpts?.dispensing_lots || []
+                        )
                       : stockOpts?.has_batch_no ? [] : stockOpts?.dispensing_lots || []
-                    const lotOptionList = dispensingLotToOptions(allDispensingLots)
-                    const lotSearch = dispensingLotQueries[index] ?? ''
-                    const filteredLotOptions = filterStockOptions(lotOptionList, lotSearch)
-                    const lotDisplay =
-                      dispensingLotQueries[index] ??
-                      (row.dispensing_lot
-                        ? findOptionLabel(lotOptionList, row.dispensing_lot)
-                        : '')
+                    const selectedLotNames = splitLotNames(row.dispensing_lot)
 
                     return (
                     <div
@@ -1682,61 +1861,33 @@ export function NursingPharmacyGiveOutModal({
                             )}
 
                             {stockOpts?.requires_dispensing_lot && (
-                              <div>
-                                <label className="block text-xs font-medium text-slate-600 mb-1">
-                                  Dispensing Lot{' '}
-                                  {allDispensingLots.length > 0 ? (
-                                    <span className="text-red-500">*</span>
-                                  ) : null}
-                                </label>
-                                {stockState?.loadingDispensingLots ? (
-                                  <div className="rounded-md border border-slate-200 px-3 py-2 text-sm text-slate-500">
-                                    Loading dispensing lots…
-                                  </div>
-                                ) : allDispensingLots.length > 0 ? (
-                                  <SearchCombobox
-                                    value={row.dispensing_lot || ''}
-                                    displayValue={lotDisplay}
-                                    options={filteredLotOptions}
-                                    loading={!!stockState?.loadingDispensingLots}
-                                    placeholder="Search dispensing lot…"
-                                    onQueryChange={(q) =>
-                                      setDispensingLotQueries((prev) => ({ ...prev, [index]: q }))
-                                    }
-                                    onOpen={() => {
-                                      if (!dispensingLotQueries[index] && row.dispensing_lot) {
-                                        setDispensingLotQueries((prev) => ({
-                                          ...prev,
-                                          [index]: findOptionLabel(
-                                            lotOptionList,
-                                            row.dispensing_lot || ''
-                                          ),
-                                        }))
-                                      }
-                                    }}
-                                    onSelect={(opt) => {
-                                      handleRowDispensingLotChange(index, opt.name)
-                                      setDispensingLotQueries((prev) => ({
-                                        ...prev,
-                                        [index]: opt.label || opt.name,
-                                      }))
-                                    }}
-                                    onClear={() => {
-                                      handleRowDispensingLotChange(index, '')
-                                      setDispensingLotQueries((prev) => ({ ...prev, [index]: '' }))
-                                    }}
-                                  />
-                                ) : row.batch_no || !stockOpts.has_batch_no ? (
-                                  <div className="rounded-md border border-slate-200 px-3 py-2 text-xs text-slate-500">
-                                    No dispensing lots for batch{' '}
-                                    <span className="font-medium">{row.batch_no}</span> at{' '}
-                                    <span className="font-medium">{selectedWarehouse}</span>.
-                                  </div>
-                                ) : (
-                                  <div className="rounded-md border border-slate-200 px-3 py-2 text-xs text-slate-500">
-                                    Select a batch first to load dispensing lots.
-                                  </div>
-                                )}
+                              <div className="sm:col-span-2">
+                                <DispensingLotMultiSelect
+                                  lots={allDispensingLots}
+                                  selectedNames={selectedLotNames}
+                                  query={dispensingLotQueries[index] ?? ''}
+                                  loading={!!stockState?.loadingDispensingLots}
+                                  emptyMessage={
+                                    row.batch_no || !stockOpts.has_batch_no
+                                      ? `No dispensing lots for batch ${row.batch_no} at ${selectedWarehouse}.`
+                                      : 'Select a batch first to load dispensing lots.'
+                                  }
+                                  requestedQty={Number(row.quantity) || 0}
+                                  requestedUom={row.uom}
+                                  onQueryChange={(q) =>
+                                    setDispensingLotQueries((prev) => ({ ...prev, [index]: q }))
+                                  }
+                                  onToggle={(lotName, checked) =>
+                                    handleRowDispensingLotToggle(index, lotName, checked)
+                                  }
+                                  onSelectAll={(lotNames) =>
+                                    updateRow(index, { dispensing_lot: joinLotNames(lotNames) })
+                                  }
+                                  onClear={() => {
+                                    updateRow(index, { dispensing_lot: '' })
+                                    setDispensingLotQueries((prev) => ({ ...prev, [index]: '' }))
+                                  }}
+                                />
                               </div>
                             )}
                           </div>

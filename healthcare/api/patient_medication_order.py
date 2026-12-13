@@ -4889,6 +4889,9 @@ def _create_nursing_pharmacy_giveout_documents(
 			)
 
 	doc.flags.pharmacy_giveout_item_stock = []
+	# Track stock promised to earlier lines so a repeated drug cannot over-allocate the
+	# same batch when several rows are given out together.
+	giveout_batch_stock: dict[str, float] = {}
 	for row in valid_rows:
 		row = dict(row)
 		if not row.get("date"):
@@ -4931,6 +4934,8 @@ def _create_nursing_pharmacy_giveout_documents(
 					batch_no=batch_no,
 					preferred_dispensing_lot=dispensing_lot,
 					allow_other_batches=not manual_batch_lot_pick,
+					qty_uom=row.get("uom"),
+					allocated_batch_stock=giveout_batch_stock,
 				)
 				if allocations:
 					row["dispensing_lot"] = allocations[0].get("dispensing_lot")
