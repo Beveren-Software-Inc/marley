@@ -11,7 +11,9 @@ together.
 Lines not listed on the sheet are also filled when they carry a legacy ``medicine_no``
 and have a blank name: the name is resolved from the ERP ``ITEM_00_01`` master
 (``item_nam``) and, for codes missing from the ERP master, from Oracle
-``CLINIC2.ITEM_00_01``. A line whose medicine code has no master record is reported as
+``CLINIC2.ITEM_00_01``. Oracle can be read live or from an uploaded
+``SELECT * FROM CLINIC2.ITEM_00_01`` Excel export, so the fallback never depends on
+Docker being available. A line whose medicine code has no master record is reported as
 unresolved and skipped.
 
 Nothing is created, deleted or migrated, and a non-blank value that differs from the
@@ -305,6 +307,8 @@ def _summarize(plan: dict, sheet_rows: int) -> dict:
 		"item_unresolved": len(item_unresolved),
 		"item_conflicts": len(item_conflicts),
 		"item_master_error": item_error,
+		"item_oracle_excel_uploaded": bool(item_plan.get("oracle_excel_uploaded")),
+		"item_oracle_upload_hint": item_plan.get("oracle_upload_hint") or "",
 		"sample_updates": [
 			f"{target['erp'].get('reference_no')}: {target['erp'].get('parent')} "
 			f"[{(target['erp'].get('old_medicine_name') or target['erp'].get('medication') or '-')}] "
@@ -361,7 +365,7 @@ def _summarize(plan: dict, sheet_rows: int) -> dict:
 		summary["message"] = _(
 			"Nothing to fill. All {0} matched sheet row(s) already carry the sheet name; "
 			"{1} row(s) were already complete; {2} active IP line(s) with a medicine number "
-			"could not be resolved from ITEM_00_01."
+			"could not be resolved from ERP or Oracle ITEM_00_01."
 		).format(
 			summary["matched_rows"],
 			summary["already_ok"],
@@ -371,8 +375,8 @@ def _summarize(plan: dict, sheet_rows: int) -> dict:
 		summary["message"] = _(
 			"Ready to fill {0} row(s): {1} from the Excel sheet and {2} from ITEM_00_01 "
 			"(ERP master {3}, Oracle master {4}). {5} sheet row(s) already carry the same "
-			"name; {6} active IP line(s) could not be resolved from ITEM_00_01 and {7} "
-			"conflict(s) were left untouched."
+			"name; {6} active IP line(s) could not be resolved from ERP or Oracle "
+			"ITEM_00_01 and {7} conflict(s) were left untouched."
 		).format(
 			len(updates) + len(item_updates),
 			len(updates),
@@ -384,7 +388,24 @@ def _summarize(plan: dict, sheet_rows: int) -> dict:
 			len(item_conflicts),
 		)
 	if item_error:
-		summary["message"] += " " + _("Oracle ITEM_00_01 lookup warning: {0}").format(item_error)
+		if summary["item_oracle_excel_uploaded"]:
+			summary["message"] += " " + _(
+				"The uploaded Oracle ITEM_00_01 Excel could not be used: {0}"
+			).format(item_error)
+			if item_unresolved:
+				summary["message"] += " " + _("{0} active IP line(s) remain unresolved.").format(
+					len(item_unresolved)
+				)
+		elif item_unresolved:
+			summary["message"] += " " + _(
+				"Live Oracle ITEM_00_01 could not be read (Docker/SQL*Plus is unavailable), "
+				"so {0} active IP line(s) missing from the in-system ITEM_00_01 master stay "
+				"unresolved. You do not need Docker: {1}"
+			).format(len(item_unresolved), summary["item_oracle_upload_hint"])
+		else:
+			summary["message"] += " " + _(
+				"Live Oracle ITEM_00_01 could not be read; the ERP master names were used."
+			)
 	return summary
 
 
@@ -392,7 +413,12 @@ def _code_variants(code: str) -> set[str]:
 	text = (code or "").strip()
 	if not text:
 		return set()
-	return {text, text.lstrip("0") or "0"}
+	variants = {text, text.lstrip("0") or "0"}
+	digits = text.lstrip("+-")
+	if digits.isdigit():
+		normalized = digits.lstrip("0") or "0"
+		variants.update({normalized, f"-{normalized}"})
+	return {variant for variant in variants if variant and variant != "-0"}
 
 
 def _fetch_erp_item_names(codes: list[str]) -> dict[str, str]:
@@ -434,23 +460,33 @@ def _fetch_erp_item_names(codes: list[str]) -> dict[str, str]:
 	return result
 
 
+def _oracle_numeric_variants(code: str) -> list[int]:
+	digits = (code or "").strip().lstrip("+-")
+	if not digits.isdigit():
+		return []
+	number = int(digits)
+	return [number] if number == 0 else [number, -number]
+
+
 def _fetch_oracle_item_names(codes: list[str]) -> dict[str, str]:
-	"""Resolve codes missing from the ERP master from Oracle ``ITEM_00_01``."""
-	numeric_codes: dict[int, list[str]] = {}
-	for code in codes:
-		text = (code or "").strip()
-		if text.isdigit():
-			numeric_codes.setdefault(int(text), []).append(code)
-	if not numeric_codes:
+	"""Resolve codes missing from the ERP master from Oracle ``ITEM_00_01``.
+
+	Legacy prescriptions store codes without the sign that the Oracle master uses
+	(e.g. prescription ``55`` is Oracle ``-55``), so both sign variants are queried.
+	"""
+	numbers = sorted(
+		{number for code in codes for number in _oracle_numeric_variants(code)}
+	)
+	if not numbers:
 		return {}
 
 	from healthcare.api.oracle_sync import _oracle_schema, _query
 
 	schema = _oracle_schema()
 	lookup: dict[str, str] = {}
-	for chunk in _chunks([str(number) for number in numeric_codes], QUERY_CHUNK_SIZE):
+	for chunk in _chunks([str(number) for number in numbers], QUERY_CHUNK_SIZE):
 		rows = _query(
-			"SELECT TO_CHAR(ITEM_NUM) AS ITEM_NUM, ITEM_NAM "
+			"SELECT ITEM_NUM, ITEM_NAM "
 			f"FROM {schema}.{ORACLE_ITEM_TABLE} "
 			f"WHERE ITEM_NUM IN ({', '.join(chunk)})"
 		)
@@ -461,11 +497,12 @@ def _fetch_oracle_item_names(codes: list[str]) -> dict[str, str]:
 				lookup[number] = name
 
 	result: dict[str, str] = {}
-	for number, originals in numeric_codes.items():
-		name = lookup.get(str(number))
-		if name:
-			for original in originals:
-				result[original] = name
+	for code in codes:
+		for number in _oracle_numeric_variants(code):
+			name = lookup.get(str(number))
+			if name:
+				result[code] = name
+				break
 	return result
 
 
@@ -542,7 +579,17 @@ def _classify_item_master_rows(
 	return {"updates": updates, "conflicts": conflicts, "unresolved": unresolved}
 
 
-def _build_item_master_plan(blank_rows: list[dict]) -> dict:
+def _oracle_upload_hint() -> str:
+	from healthcare.api.oracle_excel_source import oracle_schema
+
+	return _(
+		"The in-system ITEM_00_01 master is already checked first. Only for codes missing "
+		"there, optionally export {0}.{1} from SQL Developer, save it as .xlsx and upload it "
+		"with 'Upload Oracle ITEM_00_01 Excel...'."
+	).format(oracle_schema(), ORACLE_ITEM_TABLE)
+
+
+def _build_item_master_plan(blank_rows: list[dict], oracle_files: Any = None) -> dict:
 	codes = sorted(
 		{str(row.get("medicine_no") or "").strip() for row in blank_rows if row.get("medicine_no")}
 	)
@@ -554,9 +601,18 @@ def _build_item_master_plan(blank_rows: list[dict]) -> dict:
 
 	remaining = [code for code in codes if code not in names]
 	oracle_error = None
+	oracle_entries: list[dict[str, str]] = []
 	if remaining:
 		try:
-			for code, name in _fetch_oracle_item_names(remaining).items():
+			from healthcare.api.oracle_excel_source import excel_source, normalize_files
+
+			oracle_entries = normalize_files(oracle_files)
+			with excel_source(
+				oracle_entries or None,
+				tables=[ORACLE_ITEM_TABLE] if oracle_entries else None,
+			):
+				oracle_names = _fetch_oracle_item_names(remaining)
+			for code, name in oracle_names.items():
 				names[code] = name
 				sources[code] = SOURCE_ORACLE_ITEM
 		except Exception as exc:  # noqa: BLE001 - ERP master matches must still be fillable
@@ -570,10 +626,12 @@ def _build_item_master_plan(blank_rows: list[dict]) -> dict:
 	plan["scanned_rows"] = len(blank_rows)
 	plan["codes_scanned"] = len(codes)
 	plan["oracle_error"] = oracle_error
+	plan["oracle_excel_uploaded"] = bool(oracle_entries)
+	plan["oracle_upload_hint"] = _oracle_upload_hint()
 	return plan
 
 
-def _prepare(file_url: str | None = None) -> dict:
+def _prepare(file_url: str | None = None, oracle_files: Any = None) -> dict:
 	source_url = _resolve_source_file_url(file_url)
 	if not source_url:
 		return {
@@ -603,7 +661,7 @@ def _prepare(file_url: str | None = None) -> dict:
 		conflict.get("row_name") for conflict in plan["conflicts"] if conflict.get("row_name")
 	)
 	blank_rows = [row for row in _fetch_blank_name_rows() if row.get("name") not in handled_rows]
-	plan["item_master"] = _build_item_master_plan(blank_rows)
+	plan["item_master"] = _build_item_master_plan(blank_rows, oracle_files)
 	summary = _summarize(plan, len(fill_rows))
 	return {
 		"ok": True,
@@ -615,10 +673,15 @@ def _prepare(file_url: str | None = None) -> dict:
 
 
 @frappe.whitelist()
-def preview_ip_medication_name_fill(file_url: str | None = None) -> dict:
-	"""Report how many active IP lines the sheet and ITEM_00_01 fallback would fill."""
+def preview_ip_medication_name_fill(file_url: str | None = None, oracle_files: Any = None) -> dict:
+	"""Report how many active IP lines the sheet and ITEM_00_01 fallback would fill.
+
+	``oracle_files`` may carry an uploaded Oracle ``ITEM_00_01`` Excel export
+	(``[{table: 'ITEM_00_01', file_url: ...}]`` or its JSON form) so the Oracle
+	lookup never requires Docker.
+	"""
 	_require_admin()
-	result = _prepare(file_url)
+	result = _prepare(file_url, oracle_files)
 	if not result.get("ok"):
 		return result
 	return {
@@ -630,10 +693,10 @@ def preview_ip_medication_name_fill(file_url: str | None = None) -> dict:
 
 
 @frappe.whitelist()
-def run_ip_medication_name_fill(file_url: str | None = None) -> dict:
+def run_ip_medication_name_fill(file_url: str | None = None, oracle_files: Any = None) -> dict:
 	"""Fill medication and old_medicine_name from the sheet and ITEM_00_01."""
 	_require_admin()
-	result = _prepare(file_url)
+	result = _prepare(file_url, oracle_files)
 	if not result.get("ok"):
 		return result
 

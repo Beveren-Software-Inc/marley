@@ -1,13 +1,17 @@
 # Copyright (c) 2026, Healthcare contributors
 # See license.txt
 
+from unittest.mock import patch
+
 from frappe.tests import UnitTestCase
 
 from healthcare.api.ip_medication_name_fill import (
 	SOURCE_ERP_ITEM,
 	SOURCE_ORACLE_ITEM,
+	_build_item_master_plan,
 	_classify_item_master_rows,
 	_classify_rows,
+	_code_variants,
 	_is_fill_workbook_name,
 	_summarize,
 )
@@ -101,6 +105,11 @@ class TestIpMedicationNameFill(UnitTestCase):
 		self.assertEqual(plan["duplicate_refs"], {"300": 2})
 		self.assertEqual(plan["blank_names"], ["400"])
 		self.assertFalse(summary["can_run"])
+
+	def test_code_variants_include_negative_legacy_code(self):
+		self.assertIn("-55", _code_variants("55"))
+		self.assertIn("55", _code_variants("-55"))
+		self.assertIn("-55", _code_variants("0055"))
 
 	def test_fill_workbook_file_names_are_recognised(self):
 		self.assertTrue(_is_fill_workbook_name("IP_Medicines_Check_20261213.xlsx"))
@@ -208,3 +217,61 @@ class TestIpMedicationNameFill(UnitTestCase):
 		self.assertEqual(summary["item_rows_to_update"], 0)
 		self.assertEqual(summary["item_unresolved"], 1)
 		self.assertFalse(summary["can_run"])
+
+	def test_item_master_plan_reads_oracle_names_from_uploaded_excel(self):
+		row = _erp_row(
+			name="row-oracle",
+			parent="783579",
+			reference_no="95001",
+			medicine_no="400",
+		)
+		oracle_files = '[{"table": "ITEM_00_01", "file_url": "/files/item_00_01.xlsx"}]'
+		with (
+			patch(
+				"healthcare.api.ip_medication_name_fill._fetch_erp_item_names",
+				return_value={},
+			),
+			patch(
+				"healthcare.api.ip_medication_name_fill._fetch_oracle_item_names",
+				return_value={"400": "ORACLE MEDICINE"},
+			),
+			patch(
+				"healthcare.api.oracle_excel_source.normalize_files",
+				return_value=[{"table": "ITEM_00_01", "file_url": "/files/item_00_01.xlsx"}],
+			),
+			patch("healthcare.api.oracle_excel_source.excel_source") as excel_source,
+		):
+			excel_source.return_value.__enter__.return_value = None
+			excel_source.return_value.__exit__.return_value = False
+			plan = _build_item_master_plan([row], oracle_files)
+
+		self.assertEqual(plan["updates"][0]["target_name"], "ORACLE MEDICINE")
+		self.assertEqual(plan["updates"][0]["source"], SOURCE_ORACLE_ITEM)
+		self.assertTrue(plan["oracle_excel_uploaded"])
+		self.assertIsNone(plan["oracle_error"])
+		excel_source.assert_called_once_with(
+			[{"table": "ITEM_00_01", "file_url": "/files/item_00_01.xlsx"}],
+			tables=["ITEM_00_01"],
+		)
+
+	def test_summary_explains_oracle_excel_upload_when_live_oracle_fails(self):
+		sheet_plan = _classify_rows([], {})
+		item_plan = _classify_item_master_rows(
+			[_erp_row(name="row-unresolved", medicine_no="400")],
+			{},
+		)
+		item_plan.update(
+			{
+				"scanned_rows": 1,
+				"oracle_error": "Docker is not available on this server.",
+				"oracle_excel_uploaded": False,
+				"oracle_upload_hint": "SELECT * FROM CLINIC2.ITEM_00_01 saved as .xlsx",
+			}
+		)
+		sheet_plan["item_master"] = item_plan
+
+		summary = _summarize(sheet_plan, 0)
+
+		self.assertIn("You do not need Docker", summary["message"])
+		self.assertIn("SELECT * FROM CLINIC2.ITEM_00_01", summary["message"])
+		self.assertFalse(summary["item_oracle_excel_uploaded"])
