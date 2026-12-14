@@ -796,9 +796,13 @@
    "group": "Medical Records",
    "link_doctype": "Patient Medical Record",
    "link_fieldname": "reference_name"
+  },
+  {
+   "link_doctype": "IP Service",
+   "link_fieldname": "patient_visit"
   }
  ],
- "modified": "2026-12-08 01:10:08.697046",
+ "modified": "2026-12-14 11:52:01.375941",
  "modified_by": "Administrator",
  "module": "Healthcare",
  "name": "Patient Visit",

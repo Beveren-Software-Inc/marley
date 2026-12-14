@@ -3731,6 +3731,16 @@ frappe.ui.form.on('Healthcare Settings', {
 			open_iop_note_author_repair(frm);
 		}, __('Cleanup'));
 
+		// IP_Medicines_Check_*.xlsx → "Fill Medicine Name" sheet: the legacy
+		// IP_ADMISSION_MEDICINE lines whose medicine name was blank in ERPNext.
+		// Matches TRANS_NUM → reference_no (not ERP_ORDER) and fills
+		// medication + old_medicine_name from the sheet's Oracle ITEM_NAM.
+		// Never creates or deletes prescriptions, and never overwrites a
+		// different existing name.
+		frm.add_custom_button(__('15. Fill IP Medicine Names (Fill Medicine Name)'), () => {
+			open_ip_medication_name_fill(frm);
+		}, __('Cleanup'));
+
 		frm.add_custom_button(__('IP Patient Short Leave — IP_PATIENT_SHORT_LEAVE'), () => {
 			open_direct_sync_excel_upload({
 				dialog_title: __('IP Patient Short Leave (IP_PATIENT_SHORT_LEAVE)'),
@@ -10577,6 +10587,196 @@ function open_ip_admission_cleanup_upload(frm, dialog) {
 				return;
 			}
 			preview_ip_admission_cleanup(frm, file.file_url);
+		},
+	});
+}
+
+/**
+ * Healthcare Settings → Cleanup → Fill IP Medicine Names (Fill Medicine Name).
+ * Fills medication and old_medicine_name on existing Inpatient Medication Order Entry
+ * lines from the "Fill Medicine Name" sheet, matching TRANS_NUM → reference_no.
+ * Never creates, deletes or migrates prescriptions and never overwrites a different
+ * non-blank name.
+ */
+function open_ip_medication_name_fill(frm) {
+	const dialog = new frappe.ui.Dialog({
+		title: __('Fill IP Medicine Names'),
+		size: 'large',
+		fields: [
+			{
+				fieldtype: 'HTML',
+				fieldname: 'help',
+				options:
+					'<p class="text-muted small">'
+					+ __(
+						'Fills medication and old_medicine_name on existing Inpatient Medication Order Entry lines from the "Fill Medicine Name" sheet of the IP_Medicines_Check Excel. Rows are matched on TRANS_NUM = reference_no and the sheet\'s ITEM_NAM is written to both fields. Nothing is created or deleted, and a non-blank name that differs is never overwritten.'
+					)
+					+ '</p>',
+			},
+			{
+				fieldtype: 'HTML',
+				fieldname: 'source_html',
+			},
+		],
+		primary_action_label: __('Preview'),
+		primary_action() {
+			preview_ip_medication_name_fill(frm, dialog._file_url, dialog);
+		},
+	});
+
+	dialog._file_url = null;
+	dialog._file_label = null;
+	render_ip_medication_name_fill_source(dialog);
+
+	dialog.$wrapper.find('.modal-footer').prepend(
+		$('<button type="button" class="btn btn-default btn-sm mr-2">')
+			.text(__('Upload IP_Medicines_Check Excel…'))
+			.on('click', () => {
+				open_ip_medication_name_fill_upload(frm, dialog);
+			})
+	);
+
+	dialog.show();
+}
+
+function render_ip_medication_name_fill_source(dialog) {
+	const label = dialog._file_label
+		? __('Sheet to use: {0}', [frappe.utils.escape_html(dialog._file_label)])
+		: __(
+				'No sheet picked here — the newest IP_Medicines_Check file stored on the server is used if one exists.'
+			);
+	dialog
+		.get_field('source_html')
+		.$wrapper.html(
+			'<p class="'
+				+ (dialog._file_label ? 'text-success' : 'text-muted')
+				+ ' small">'
+				+ label
+				+ '</p>'
+		);
+}
+
+function preview_ip_medication_name_fill(frm, file_url, dialog) {
+	frappe.call({
+		method: 'healthcare.api.ip_medication_name_fill.preview_ip_medication_name_fill',
+		args: { file_url: file_url || null },
+		freeze: true,
+		freeze_message: __('Reading Fill Medicine Name and matching IP lines…'),
+		callback(preview) {
+			const counts = preview.message || {};
+			if (!counts.ok) {
+				if (counts.needs_file) {
+					frappe.msgprint({
+						title: __('Fill Medicine Name sheet required'),
+						indicator: 'orange',
+						message: counts.message || __('Upload the IP_Medicines_Check Excel.'),
+					});
+					open_ip_medication_name_fill_upload(frm, dialog);
+					return;
+				}
+				frappe.msgprint({
+					title: __('Fill IP Medicine Names'),
+					indicator: 'red',
+					message: counts.message || __('Preview failed.'),
+				});
+				return;
+			}
+
+			if (dialog) {
+				dialog._file_url = counts.file_url || file_url || null;
+				dialog._file_label = counts.file_name || dialog._file_url;
+				render_ip_medication_name_fill_source(dialog);
+				dialog.hide();
+			}
+
+			if (!counts.can_run) {
+				const details = []
+					.concat(counts.sample_conflicts || [])
+					.concat(counts.sample_missing_refs || [])
+					.concat(counts.sample_duplicate_refs || [])
+					.concat(counts.sample_blank_names || []);
+				frappe.msgprint({
+					title: __('Fill IP Medicine Names'),
+					indicator:
+						counts.conflicts || counts.missing_refs || counts.duplicate_refs || counts.blank_names
+							? 'orange'
+							: 'green',
+					message:
+						frappe.utils.escape_html(counts.message || __('Nothing to update.')) +
+						(details.length
+							? '<br><br><pre style="white-space:pre-wrap">'
+								+ frappe.utils.escape_html(details.join('\n'))
+								+ '</pre>'
+							: ''),
+				});
+				return;
+			}
+
+			const samples = (counts.sample_updates || []).join('\n') || __('(none)');
+			frappe.confirm(
+				__(
+					'Fill medication and old_medicine_name from the "Fill Medicine Name" sheet?\n\n'
+						+ 'Sheet: {0}\n\n'
+						+ 'Excel rows: {1}\nMatched active IP lines: {2}\n'
+						+ 'Rows to update: {3}\nAlready filled with the same name: {4}\n\n'
+						+ 'Conflicts (not overwritten): {5}\nMissing active IP lines: {6}\n'
+						+ 'Duplicate active lines: {7}\nBlank ITEM_NAM rows: {8}\n\n'
+						+ 'Sample updates:\n{9}\n\nContinue?',
+					[
+						counts.file_name || counts.file_url || __('(server file)'),
+						counts.sheet_rows || 0,
+						counts.matched_rows || 0,
+						counts.rows_to_update || 0,
+						counts.already_ok || 0,
+						counts.conflicts || 0,
+						counts.missing_refs || 0,
+						counts.duplicate_refs || 0,
+						counts.blank_names || 0,
+						samples,
+					]
+				),
+				() => {
+					frappe.call({
+						method: 'healthcare.api.ip_medication_name_fill.run_ip_medication_name_fill',
+						args: { file_url: counts.file_url || file_url || null },
+						freeze: true,
+						freeze_message: __('Filling IP medicine names…'),
+						callback(r) {
+							const result = r.message || {};
+							frappe.msgprint({
+								title: __('Fill IP Medicine Names'),
+								indicator: result.ok
+									? result.errors || result.error_count
+										? 'orange'
+										: 'green'
+									: 'red',
+								message: frappe.utils
+									.escape_html(result.message || __('Done'))
+									.replace(/\n/g, '<br>'),
+							});
+						},
+					});
+				}
+			);
+		},
+	});
+}
+
+function open_ip_medication_name_fill_upload(frm, dialog) {
+	new frappe.ui.FileUploader({
+		dialog_title: __('Select IP_Medicines_Check Excel'),
+		allow_multiple: false,
+		restrictions: {
+			allowed_file_types: ['.xlsx', '.xls'],
+		},
+		on_success(file) {
+			if (dialog) {
+				dialog._file_url = file.file_url;
+				dialog._file_label = file.file_name || file.file_url;
+				render_ip_medication_name_fill_source(dialog);
+				return;
+			}
+			preview_ip_medication_name_fill(frm, file.file_url);
 		},
 	});
 }
