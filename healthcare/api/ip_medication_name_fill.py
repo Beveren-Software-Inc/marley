@@ -1,4 +1,4 @@
-"""Fill IP medicine names from the ``Fill Medicine Name`` sheet.
+"""Fill IP medicine names from the ``Fill Medicine Name`` sheet and ITEM_00_01.
 
 The IP_Medicines_Check workbook's ``Fill Medicine Name`` sheet lists the legacy
 ``IP_ADMISSION_MEDICINE`` rows whose medicine name was still blank in ERPNext. Each
@@ -8,8 +8,14 @@ belongs to prescription ``772631``). The sheet's Oracle ``ITEM_NAM`` is written 
 both ``medication`` and ``old_medicine_name``, the paired fields the importer sets
 together.
 
+Lines not listed on the sheet are also filled when they carry a legacy ``medicine_no``
+and have a blank name: the name is resolved from the ERP ``ITEM_00_01`` master
+(``item_nam``) and, for codes missing from the ERP master, from Oracle
+``CLINIC2.ITEM_00_01``. A line whose medicine code has no master record is reported as
+unresolved and skipped.
+
 Nothing is created, deleted or migrated, and a non-blank value that differs from the
-sheet is reported as a conflict instead of being overwritten.
+resolved name is reported as a conflict instead of being overwritten.
 """
 
 from __future__ import annotations
@@ -27,6 +33,10 @@ from healthcare.api.patient_info_import import _require_admin
 SHEET_NAME = "Fill Medicine Name"
 CHILD_DOCTYPE = "Inpatient Medication Order Entry"
 PARENT_DOCTYPE = "Patient Medication Order"
+ITEM_DOCTYPE = "ITEM_00_01"
+ORACLE_ITEM_TABLE = "ITEM_00_01"
+SOURCE_ERP_ITEM = "ERP ITEM_00_01"
+SOURCE_ORACLE_ITEM = "Oracle ITEM_00_01"
 REQUIRED_COLUMNS = ("ERP_ORDER", "TRANS_NUM", "MEDICINE_NUM", "ITEM_NAM")
 QUERY_CHUNK_SIZE = 500
 SET_VALUE_BATCH_SIZE = 200
@@ -268,18 +278,33 @@ def _summarize(plan: dict, sheet_rows: int) -> dict:
 	duplicate_refs = plan["duplicate_refs"]
 	blank_names = plan["blank_names"]
 	order_mismatch = plan["order_mismatch"]
+	item_plan = plan.get("item_master") or {}
+	item_updates = item_plan.get("updates") or []
+	item_conflicts = item_plan.get("conflicts") or []
+	item_unresolved = item_plan.get("unresolved") or []
+	item_erp_rows = sum(1 for target in item_updates if target.get("source") == SOURCE_ERP_ITEM)
+	item_oracle_rows = sum(1 for target in item_updates if target.get("source") == SOURCE_ORACLE_ITEM)
+	item_error = item_plan.get("oracle_error")
 
 	summary = {
 		"sheet": SHEET_NAME,
 		"sheet_rows": sheet_rows,
 		"matched_rows": len(updates) + len(plan["already_ok"]) + len(conflicts),
-		"rows_to_update": len(updates),
+		"rows_to_update": len(updates) + len(item_updates),
+		"sheet_rows_to_update": len(updates),
 		"already_ok": len(plan["already_ok"]),
 		"conflicts": len(conflicts),
 		"missing_refs": len(missing_refs),
 		"duplicate_refs": len(duplicate_refs),
 		"blank_names": len(blank_names),
 		"order_mismatches": len(order_mismatch),
+		"item_rows_scanned": item_plan.get("scanned_rows", 0),
+		"item_rows_to_update": len(item_updates),
+		"item_erp_master_rows": item_erp_rows,
+		"item_oracle_master_rows": item_oracle_rows,
+		"item_unresolved": len(item_unresolved),
+		"item_conflicts": len(item_conflicts),
+		"item_master_error": item_error,
 		"sample_updates": [
 			f"{target['erp'].get('reference_no')}: {target['erp'].get('parent')} "
 			f"[{(target['erp'].get('old_medicine_name') or target['erp'].get('medication') or '-')}] "
@@ -301,10 +326,26 @@ def _summarize(plan: dict, sheet_rows: int) -> dict:
 			f"{item['reference_no']}: sheet {item['workbook_order']} ≠ ERP {item['erp_order']}"
 			for item in order_mismatch[:SAMPLE_LIMIT]
 		],
+		"sample_item_updates": [
+			f"{target['erp'].get('reference_no')}: {target['erp'].get('parent')} "
+			f"[{target['erp'].get('medicine_no')}] → {target['target_name']} "
+			f"({target.get('source')})"
+			for target in item_updates[:SAMPLE_LIMIT]
+		],
+		"sample_item_conflicts": [
+			f"{conflict['reference_no']} ({conflict['row_name']}): "
+			f"{conflict['field']}='{conflict['current']}' ≠ '{conflict['target']}'"
+			for conflict in item_conflicts[:SAMPLE_LIMIT]
+		],
+		"sample_item_unresolved": [
+			f"{row['erp'].get('reference_no')}: {row['erp'].get('parent')} "
+			f"[{row.get('medicine_no')}] has no ITEM_00_01 name"
+			for row in item_unresolved[:SAMPLE_LIMIT]
+		],
 	}
 
 	blockers = len(conflicts) + len(missing_refs) + len(duplicate_refs) + len(blank_names)
-	summary["can_run"] = blockers == 0 and bool(updates)
+	summary["can_run"] = blockers == 0 and bool(updates or item_updates)
 	if blockers:
 		summary["message"] = _(
 			"Nothing was changed. Resolve the blockers first: "
@@ -316,16 +357,220 @@ def _summarize(plan: dict, sheet_rows: int) -> dict:
 			len(duplicate_refs),
 			len(blank_names),
 		)
-	elif not updates:
+	elif not updates and not item_updates:
 		summary["message"] = _(
-			"Nothing to fill. All {0} matched row(s) already carry the sheet name; "
-			"{1} row(s) were already complete."
-		).format(summary["matched_rows"], summary["already_ok"])
+			"Nothing to fill. All {0} matched sheet row(s) already carry the sheet name; "
+			"{1} row(s) were already complete; {2} active IP line(s) with a medicine number "
+			"could not be resolved from ITEM_00_01."
+		).format(
+			summary["matched_rows"],
+			summary["already_ok"],
+			len(item_unresolved),
+		)
 	else:
 		summary["message"] = _(
-			"Ready to fill {0} row(s). {1} row(s) already carry the same name."
-		).format(len(updates), summary["already_ok"])
+			"Ready to fill {0} row(s): {1} from the Excel sheet and {2} from ITEM_00_01 "
+			"(ERP master {3}, Oracle master {4}). {5} sheet row(s) already carry the same "
+			"name; {6} active IP line(s) could not be resolved from ITEM_00_01 and {7} "
+			"conflict(s) were left untouched."
+		).format(
+			len(updates) + len(item_updates),
+			len(updates),
+			len(item_updates),
+			item_erp_rows,
+			item_oracle_rows,
+			summary["already_ok"],
+			len(item_unresolved),
+			len(item_conflicts),
+		)
+	if item_error:
+		summary["message"] += " " + _("Oracle ITEM_00_01 lookup warning: {0}").format(item_error)
 	return summary
+
+
+def _code_variants(code: str) -> set[str]:
+	text = (code or "").strip()
+	if not text:
+		return set()
+	return {text, text.lstrip("0") or "0"}
+
+
+def _fetch_erp_item_names(codes: list[str]) -> dict[str, str]:
+	"""Resolve legacy medicine codes from ERP ``tabITEM_00_01.item_nam``."""
+	variants = sorted({variant for code in codes for variant in _code_variants(code)})
+	if not variants:
+		return {}
+
+	lookup: dict[str, str] = {}
+	for chunk in _chunks(variants, QUERY_CHUNK_SIZE):
+		rows = frappe.db.sql(
+			f"""
+			SELECT name, item_num, item_nam, item_name
+			FROM `tab{ITEM_DOCTYPE}`
+			WHERE name IN %(codes)s OR CAST(item_num AS CHAR) IN %(codes)s
+			""",
+			{"codes": chunk},
+			as_dict=True,
+		)
+		for row in rows:
+			name = (row.get("item_nam") or row.get("item_name") or "").strip()
+			if not name:
+				continue
+			keys = {
+				(row.get("name") or "").strip(),
+				str(row.get("item_num") or "").strip(),
+			}
+			keys.update(_code_variants(row.get("name") or ""))
+			for key in keys:
+				if key and key not in lookup:
+					lookup[key] = name
+
+	result: dict[str, str] = {}
+	for code in codes:
+		for variant in _code_variants(code):
+			if variant in lookup:
+				result[code] = lookup[variant]
+				break
+	return result
+
+
+def _fetch_oracle_item_names(codes: list[str]) -> dict[str, str]:
+	"""Resolve codes missing from the ERP master from Oracle ``ITEM_00_01``."""
+	numeric_codes: dict[int, list[str]] = {}
+	for code in codes:
+		text = (code or "").strip()
+		if text.isdigit():
+			numeric_codes.setdefault(int(text), []).append(code)
+	if not numeric_codes:
+		return {}
+
+	from healthcare.api.oracle_sync import _oracle_schema, _query
+
+	schema = _oracle_schema()
+	lookup: dict[str, str] = {}
+	for chunk in _chunks([str(number) for number in numeric_codes], QUERY_CHUNK_SIZE):
+		rows = _query(
+			"SELECT TO_CHAR(ITEM_NUM) AS ITEM_NUM, ITEM_NAM "
+			f"FROM {schema}.{ORACLE_ITEM_TABLE} "
+			f"WHERE ITEM_NUM IN ({', '.join(chunk)})"
+		)
+		for row in rows:
+			number = str(row.get("ITEM_NUM") or "").strip()
+			name = str(row.get("ITEM_NAM") or "").strip()
+			if number and name:
+				lookup[number] = name
+
+	result: dict[str, str] = {}
+	for number, originals in numeric_codes.items():
+		name = lookup.get(str(number))
+		if name:
+			for original in originals:
+				result[original] = name
+	return result
+
+
+def _fetch_blank_name_rows() -> list[dict]:
+	"""Active IP lines with a medicine number but a missing legacy/modern name."""
+	return frappe.db.sql(
+		f"""
+		SELECT c.name, c.parent, c.idx, c.reference_no, c.medicine_no,
+		       c.old_medicine_name, c.medication, c.drug_name
+		FROM `tab{CHILD_DOCTYPE}` c
+		INNER JOIN `tab{PARENT_DOCTYPE}` p ON p.name = c.parent
+		WHERE p.docstatus = 1
+		  AND p.care_context = 'Inpatient Admission'
+		  AND IFNULL(c.medicine_no, '') <> ''
+		  AND (
+		        IFNULL(c.old_medicine_name, '') = ''
+		     OR IFNULL(c.medication, '') = ''
+		  )
+		ORDER BY c.parent, c.idx
+		""",
+		as_dict=True,
+	)
+
+
+def _classify_item_master_rows(
+	blank_rows: list[dict],
+	names: dict[str, str],
+	sources: dict[str, str] | None = None,
+) -> dict:
+	updates: list[dict] = []
+	conflicts: list[dict] = []
+	unresolved: list[dict] = []
+	sources = sources or {}
+
+	for erp in blank_rows:
+		code = str(erp.get("medicine_no") or "").strip()
+		name = (names.get(code) or "").strip()
+		if not name:
+			unresolved.append({"erp": erp, "medicine_no": code})
+			continue
+
+		old_name = (erp.get("old_medicine_name") or "").strip()
+		medication = (erp.get("medication") or "").strip()
+		if old_name and old_name != name:
+			conflicts.append(
+				{
+					"reference_no": erp.get("reference_no"),
+					"row_name": erp.get("name"),
+					"field": "old_medicine_name",
+					"current": old_name,
+					"target": name,
+				}
+			)
+			continue
+		if medication and medication != name:
+			conflicts.append(
+				{
+					"reference_no": erp.get("reference_no"),
+					"row_name": erp.get("name"),
+					"field": "medication",
+					"current": medication,
+					"target": name,
+				}
+			)
+			continue
+
+		target = {
+			"erp": erp,
+			"target_name": name,
+			"source": sources.get(code) or SOURCE_ERP_ITEM,
+		}
+		updates.append(target)
+
+	return {"updates": updates, "conflicts": conflicts, "unresolved": unresolved}
+
+
+def _build_item_master_plan(blank_rows: list[dict]) -> dict:
+	codes = sorted(
+		{str(row.get("medicine_no") or "").strip() for row in blank_rows if row.get("medicine_no")}
+	)
+	names: dict[str, str] = {}
+	sources: dict[str, str] = {}
+	for code, name in _fetch_erp_item_names(codes).items():
+		names[code] = name
+		sources[code] = SOURCE_ERP_ITEM
+
+	remaining = [code for code in codes if code not in names]
+	oracle_error = None
+	if remaining:
+		try:
+			for code, name in _fetch_oracle_item_names(remaining).items():
+				names[code] = name
+				sources[code] = SOURCE_ORACLE_ITEM
+		except Exception as exc:  # noqa: BLE001 - ERP master matches must still be fillable
+			oracle_error = str(exc)[:300]
+			frappe.log_error(
+				title="IP medication name fill: Oracle ITEM_00_01 lookup failed",
+				message=oracle_error,
+			)
+
+	plan = _classify_item_master_rows(blank_rows, names, sources)
+	plan["scanned_rows"] = len(blank_rows)
+	plan["codes_scanned"] = len(codes)
+	plan["oracle_error"] = oracle_error
+	return plan
 
 
 def _prepare(file_url: str | None = None) -> dict:
@@ -346,6 +591,19 @@ def _prepare(file_url: str | None = None) -> dict:
 
 	refs = [row["TRANS_NUM"] for row in fill_rows]
 	plan = _classify_rows(fill_rows, _fetch_erp_rows_by_ref(refs))
+
+	# Lines handled by the sheet keep the sheet's name; ITEM_00_01 is the fallback for
+	# active lines that have a medicine_no but are missing both name fields.
+	handled_rows = {
+		target["erp"].get("name")
+		for target in plan["updates"] + plan["already_ok"]
+		if (target.get("erp") or {}).get("name")
+	}
+	handled_rows.update(
+		conflict.get("row_name") for conflict in plan["conflicts"] if conflict.get("row_name")
+	)
+	blank_rows = [row for row in _fetch_blank_name_rows() if row.get("name") not in handled_rows]
+	plan["item_master"] = _build_item_master_plan(blank_rows)
 	summary = _summarize(plan, len(fill_rows))
 	return {
 		"ok": True,
@@ -358,7 +616,7 @@ def _prepare(file_url: str | None = None) -> dict:
 
 @frappe.whitelist()
 def preview_ip_medication_name_fill(file_url: str | None = None) -> dict:
-	"""Report how many active IP lines the Fill Medicine Name sheet would fill."""
+	"""Report how many active IP lines the sheet and ITEM_00_01 fallback would fill."""
 	_require_admin()
 	result = _prepare(file_url)
 	if not result.get("ok"):
@@ -373,7 +631,7 @@ def preview_ip_medication_name_fill(file_url: str | None = None) -> dict:
 
 @frappe.whitelist()
 def run_ip_medication_name_fill(file_url: str | None = None) -> dict:
-	"""Fill medication and old_medicine_name on the matched active IP lines."""
+	"""Fill medication and old_medicine_name from the sheet and ITEM_00_01."""
 	_require_admin()
 	result = _prepare(file_url)
 	if not result.get("ok"):
@@ -390,6 +648,8 @@ def run_ip_medication_name_fill(file_url: str | None = None) -> dict:
 				and not summary["blank_names"]
 			),
 			"updated": 0,
+			"updated_sheet": 0,
+			"updated_item": 0,
 			"file_url": result["file_url"],
 			"file_name": result["file_name"],
 			**summary,
@@ -398,10 +658,16 @@ def run_ip_medication_name_fill(file_url: str | None = None) -> dict:
 		}
 
 	updated = 0
+	updated_sheet = 0
+	updated_item = 0
 	errors: list[str] = []
-	for index, target in enumerate(plan["updates"], start=1):
+	all_updates = list(plan["updates"]) + list(
+		(plan.get("item_master") or {}).get("updates") or []
+	)
+	for index, target in enumerate(all_updates, start=1):
 		erp = target["erp"]
 		name = target["target_name"]
+		is_sheet = "workbook" in target
 		savepoint = f"ip_ms_name_fill_{index}"
 		try:
 			frappe.db.savepoint(savepoint)
@@ -431,6 +697,10 @@ def run_ip_medication_name_fill(file_url: str | None = None) -> dict:
 				update_modified=True,
 			)
 			updated += 1
+			if is_sheet:
+				updated_sheet += 1
+			else:
+				updated_item += 1
 			if index % SET_VALUE_BATCH_SIZE == 0:
 				frappe.db.commit()
 		except Exception as exc:  # noqa: BLE001 - one bad row must not stop the run
@@ -440,27 +710,39 @@ def run_ip_medication_name_fill(file_url: str | None = None) -> dict:
 
 	frappe.db.commit()
 	message = _(
-		"Fill Medicine Name finished.\n\n"
+		"Fill IP Medicine Names finished.\n\n"
 		"Sheet: {0}\n"
 		"Excel rows: {1}\n"
 		"Matched active IP lines: {2}\n"
-		"Updated rows: {3}\n"
-		"Already filled with the same name: {4}\n"
-		"Conflicts (not overwritten): {5}\n"
-		"Missing active IP lines: {6}\n"
-		"Duplicate active lines: {7}\n"
-		"Blank ITEM_NAM rows: {8}\n"
-		"Errors: {9}"
+		"Updated rows: {3} (Excel sheet: {4}, ITEM_00_01: {5})\n"
+		"Already filled with the same name: {6}\n"
+		"Conflicts (not overwritten): {7}\n"
+		"Missing active IP lines: {8}\n"
+		"Duplicate active lines: {9}\n"
+		"Blank ITEM_NAM rows: {10}\n"
+		"ITEM_00_01 blank lines scanned: {11}\n"
+		"ITEM_00_01 rows resolved: {12} (ERP master: {13}, Oracle master: {14})\n"
+		"ITEM_00_01 unresolved: {15}\n"
+		"ITEM_00_01 conflicts (not overwritten): {16}\n"
+		"Errors: {17}"
 	).format(
 		result["file_name"] or result["file_url"],
 		summary["sheet_rows"],
 		summary["matched_rows"],
 		updated,
+		updated_sheet,
+		updated_item,
 		summary["already_ok"],
 		summary["conflicts"],
 		summary["missing_refs"],
 		summary["duplicate_refs"],
 		summary["blank_names"],
+		summary["item_rows_scanned"],
+		summary["item_rows_to_update"],
+		summary["item_erp_master_rows"],
+		summary["item_oracle_master_rows"],
+		summary["item_unresolved"],
+		summary["item_conflicts"],
 		len(errors),
 	)
 	if errors:
@@ -471,6 +753,8 @@ def run_ip_medication_name_fill(file_url: str | None = None) -> dict:
 		"file_url": result["file_url"],
 		"file_name": result["file_name"],
 		"updated": updated,
+		"updated_sheet": updated_sheet,
+		"updated_item": updated_item,
 		"errors": len(errors),
 		"error_count": len(errors),
 		"error_samples": errors[:SAMPLE_LIMIT],

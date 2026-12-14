@@ -4,6 +4,9 @@
 from frappe.tests import UnitTestCase
 
 from healthcare.api.ip_medication_name_fill import (
+	SOURCE_ERP_ITEM,
+	SOURCE_ORACLE_ITEM,
+	_classify_item_master_rows,
 	_classify_rows,
 	_is_fill_workbook_name,
 	_summarize,
@@ -104,3 +107,104 @@ class TestIpMedicationNameFill(UnitTestCase):
 		self.assertTrue(_is_fill_workbook_name("IP_Medicines_Check_20261213abc123def456.xlsx"))
 		self.assertTrue(_is_fill_workbook_name("Fill Medicine Name.xlsx"))
 		self.assertFalse(_is_fill_workbook_name("IP_ADMISSION_MEDICINE.xlsx"))
+
+	def test_item_master_fallback_fills_blank_medicine_number_lines(self):
+		row = _erp_row(
+			name="row-9",
+			parent="2051",
+			reference_no="92214",
+			medicine_no="514117",
+		)
+		plan = _classify_item_master_rows(
+			[row],
+			{"514117": "HYOPAN"},
+			{"514117": SOURCE_ERP_ITEM},
+		)
+
+		self.assertEqual(len(plan["updates"]), 1)
+		self.assertEqual(plan["updates"][0]["target_name"], "HYOPAN")
+		self.assertEqual(plan["updates"][0]["source"], SOURCE_ERP_ITEM)
+		self.assertEqual(plan["unresolved"], [])
+
+	def test_item_master_fallback_reports_unresolved_and_conflicts(self):
+		rows = [
+			_erp_row(
+				name="row-ok",
+				parent="2051",
+				reference_no="92214",
+				medicine_no="514117",
+			),
+			_erp_row(
+				name="row-conflict",
+				parent="2054",
+				reference_no="91986",
+				medicine_no="514573",
+				old_medicine_name="HALDOL",
+			),
+			_erp_row(
+				name="row-unresolved",
+				parent="783579",
+				reference_no="95001",
+				medicine_no="400",
+			),
+		]
+		plan = _classify_item_master_rows(
+			rows,
+			{"514117": "HYOPAN", "514573": "ZYPREXA"},
+			{"514117": SOURCE_ORACLE_ITEM, "514573": SOURCE_ERP_ITEM},
+		)
+
+		self.assertEqual([target["erp"]["name"] for target in plan["updates"]], ["row-ok"])
+		self.assertEqual(plan["updates"][0]["source"], SOURCE_ORACLE_ITEM)
+		self.assertEqual(len(plan["conflicts"]), 1)
+		self.assertEqual(plan["conflicts"][0]["field"], "old_medicine_name")
+		self.assertEqual(len(plan["unresolved"]), 1)
+		self.assertEqual(plan["unresolved"][0]["medicine_no"], "400")
+
+	def test_summary_counts_sheet_and_item_master_updates(self):
+		sheet_plan = _classify_rows([], {})
+		item_plan = _classify_item_master_rows(
+			[
+				_erp_row(
+					name="row-ok",
+					parent="2051",
+					reference_no="92214",
+					medicine_no="514117",
+				),
+				_erp_row(
+					name="row-unresolved",
+					parent="783579",
+					reference_no="95001",
+					medicine_no="400",
+				),
+			],
+			{"514117": "HYOPAN"},
+			{"514117": SOURCE_ERP_ITEM},
+		)
+		item_plan["scanned_rows"] = 2
+		sheet_plan["item_master"] = item_plan
+
+		summary = _summarize(sheet_plan, 0)
+
+		self.assertEqual(summary["rows_to_update"], 1)
+		self.assertEqual(summary["sheet_rows_to_update"], 0)
+		self.assertEqual(summary["item_rows_to_update"], 1)
+		self.assertEqual(summary["item_erp_master_rows"], 1)
+		self.assertEqual(summary["item_oracle_master_rows"], 0)
+		self.assertEqual(summary["item_unresolved"], 1)
+		self.assertTrue(summary["can_run"])
+
+	def test_summary_cannot_run_when_item_master_has_no_resolved_rows(self):
+		sheet_plan = _classify_rows([], {})
+		item_plan = _classify_item_master_rows(
+			[_erp_row(name="row-unresolved", medicine_no="400")],
+			{},
+		)
+		item_plan["scanned_rows"] = 1
+		sheet_plan["item_master"] = item_plan
+
+		summary = _summarize(sheet_plan, 0)
+
+		self.assertEqual(summary["item_rows_to_update"], 0)
+		self.assertEqual(summary["item_unresolved"], 1)
+		self.assertFalse(summary["can_run"])

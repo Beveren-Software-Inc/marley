@@ -10594,9 +10594,10 @@ function open_ip_admission_cleanup_upload(frm, dialog) {
 /**
  * Healthcare Settings → Cleanup → Fill IP Medicine Names (Fill Medicine Name).
  * Fills medication and old_medicine_name on existing Inpatient Medication Order Entry
- * lines from the "Fill Medicine Name" sheet, matching TRANS_NUM → reference_no.
- * Never creates, deletes or migrates prescriptions and never overwrites a different
- * non-blank name.
+ * lines from the "Fill Medicine Name" sheet (matching TRANS_NUM → reference_no) and
+ * also fills active lines that have a medicine_no but no name by looking the code up
+ * in ITEM_00_01 (ERP master first, then Oracle ITEM_00_01). Never creates, deletes or
+ * migrates prescriptions and never overwrites a different non-blank name.
  */
 function open_ip_medication_name_fill(frm) {
 	const dialog = new frappe.ui.Dialog({
@@ -10609,7 +10610,7 @@ function open_ip_medication_name_fill(frm) {
 				options:
 					'<p class="text-muted small">'
 					+ __(
-						'Fills medication and old_medicine_name on existing Inpatient Medication Order Entry lines from the "Fill Medicine Name" sheet of the IP_Medicines_Check Excel. Rows are matched on TRANS_NUM = reference_no and the sheet\'s ITEM_NAM is written to both fields. Nothing is created or deleted, and a non-blank name that differs is never overwritten.'
+						'Fills medication and old_medicine_name on existing Inpatient Medication Order Entry lines from the "Fill Medicine Name" sheet of the IP_Medicines_Check Excel (TRANS_NUM = reference_no). Also fills active IP lines that have a medicine_no but a blank medication / old_medicine_name by taking the name from ITEM_00_01 (ERP master first, then Oracle ITEM_00_01 when the ERP master lacks that code). Nothing is created or deleted, and a non-blank name that differs is never overwritten.'
 					)
 					+ '</p>',
 			},
@@ -10661,7 +10662,7 @@ function preview_ip_medication_name_fill(frm, file_url, dialog) {
 		method: 'healthcare.api.ip_medication_name_fill.preview_ip_medication_name_fill',
 		args: { file_url: file_url || null },
 		freeze: true,
-		freeze_message: __('Reading Fill Medicine Name and matching IP lines…'),
+		freeze_message: __('Reading Fill Medicine Name, matching IP lines and ITEM_00_01…'),
 		callback(preview) {
 			const counts = preview.message || {};
 			if (!counts.ok) {
@@ -10694,7 +10695,9 @@ function preview_ip_medication_name_fill(frm, file_url, dialog) {
 					.concat(counts.sample_conflicts || [])
 					.concat(counts.sample_missing_refs || [])
 					.concat(counts.sample_duplicate_refs || [])
-					.concat(counts.sample_blank_names || []);
+					.concat(counts.sample_blank_names || [])
+					.concat(counts.sample_item_conflicts || [])
+					.concat(counts.sample_item_unresolved || []);
 				frappe.msgprint({
 					title: __('Fill IP Medicine Names'),
 					indicator:
@@ -10713,15 +10716,22 @@ function preview_ip_medication_name_fill(frm, file_url, dialog) {
 			}
 
 			const samples = (counts.sample_updates || []).join('\n') || __('(none)');
+			const itemSamples = (counts.sample_item_updates || []).join('\n') || __('(none)');
 			frappe.confirm(
 				__(
-					'Fill medication and old_medicine_name from the "Fill Medicine Name" sheet?\n\n'
+					'Fill medication and old_medicine_name from the "Fill Medicine Name" sheet and ITEM_00_01?\n\n'
 						+ 'Sheet: {0}\n\n'
 						+ 'Excel rows: {1}\nMatched active IP lines: {2}\n'
-						+ 'Rows to update: {3}\nAlready filled with the same name: {4}\n\n'
+						+ 'Rows to update: {3} (Excel sheet: {10}, ITEM_00_01: {11})\n'
+						+ 'Already filled with the same name: {4}\n\n'
 						+ 'Conflicts (not overwritten): {5}\nMissing active IP lines: {6}\n'
 						+ 'Duplicate active lines: {7}\nBlank ITEM_NAM rows: {8}\n\n'
-						+ 'Sample updates:\n{9}\n\nContinue?',
+						+ 'Sample sheet updates:\n{9}\n\n'
+						+ 'ITEM_00_01 blank lines scanned: {12}\n'
+						+ 'ITEM_00_01 rows to fill: {11} (ERP master: {13}, Oracle master: {14})\n'
+						+ 'ITEM_00_01 unresolved: {15}\n'
+						+ 'ITEM_00_01 conflicts (not overwritten): {16}\n\n'
+						+ 'Sample ITEM_00_01 updates:\n{17}\n\nContinue?',
 					[
 						counts.file_name || counts.file_url || __('(server file)'),
 						counts.sheet_rows || 0,
@@ -10733,6 +10743,14 @@ function preview_ip_medication_name_fill(frm, file_url, dialog) {
 						counts.duplicate_refs || 0,
 						counts.blank_names || 0,
 						samples,
+						counts.sheet_rows_to_update || 0,
+						counts.item_rows_to_update || 0,
+						counts.item_rows_scanned || 0,
+						counts.item_erp_master_rows || 0,
+						counts.item_oracle_master_rows || 0,
+						counts.item_unresolved || 0,
+						counts.item_conflicts || 0,
+						itemSamples,
 					]
 				),
 				() => {
