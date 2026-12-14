@@ -117,17 +117,6 @@ ORACLE_SOURCES: dict[str, dict[str, Any]] = {
 			},
 		],
 	},
-	"item_master": {
-		"label": "IP Medicine Name Fill (ITEM_00_01)",
-		"doctype": "ITEM_00_01",
-		"tables": [
-			{
-				"table": "ITEM_00_01",
-				"label": "Medicine master names (ITEM_NUM, ITEM_NAM)",
-				"required": ["ITEM_NUM", "ITEM_NAM"],
-			},
-		],
-	},
 	"long_acting": {
 		"label": "Reconcile Long Acting Medicine",
 		"doctype": "Long Acting Medicine",

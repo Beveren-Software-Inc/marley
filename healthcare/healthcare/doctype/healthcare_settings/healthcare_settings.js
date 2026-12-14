@@ -10596,9 +10596,8 @@ function open_ip_admission_cleanup_upload(frm, dialog) {
  * Fills medication and old_medicine_name on existing Inpatient Medication Order Entry
  * lines from the "Fill Medicine Name" sheet (matching TRANS_NUM → reference_no) and
  * also fills active lines that have a medicine_no but no name by looking the code up
- * in ITEM_00_01 (ERP master first, then Oracle ITEM_00_01, live or from an uploaded
- * Oracle ITEM_00_01 Excel export when Docker is unavailable). Never creates, deletes
- * or migrates prescriptions and never overwrites a different non-blank name.
+ * in the ERPNext ITEM_00_01 DocType already imported in the system. Never creates,
+ * deletes or migrates prescriptions and never overwrites a different non-blank name.
  */
 function open_ip_medication_name_fill(frm) {
 	const dialog = new frappe.ui.Dialog({
@@ -10611,7 +10610,7 @@ function open_ip_medication_name_fill(frm) {
 				options:
 					'<p class="text-muted small">'
 					+ __(
-						'Fills medication and old_medicine_name on existing Inpatient Medication Order Entry lines from the "Fill Medicine Name" sheet of the IP_Medicines_Check Excel (TRANS_NUM = reference_no). Also fills active IP lines that have a medicine_no but a blank medication / old_medicine_name from the ITEM_00_01 master already in the system (negative/positive legacy code variants are both checked). No Oracle export or Docker connection is needed; an Oracle ITEM_00_01 Excel upload is optional only for codes genuinely missing from the in-system ITEM_00_01 master. Nothing is created or deleted, and a non-blank name that differs is never overwritten.'
+						'Fills medication and old_medicine_name on existing Inpatient Medication Order Entry lines from the "Fill Medicine Name" sheet of the IP_Medicines_Check Excel (TRANS_NUM = reference_no). Also fills active IP lines that have a medicine_no but a blank medication / old_medicine_name from the ITEM_00_01 DocType already imported in ERPNext (negative/positive legacy code variants are both checked). Nothing is created or deleted, and a non-blank name that differs is never overwritten.'
 					)
 					+ '</p>',
 			},
@@ -10628,16 +10627,9 @@ function open_ip_medication_name_fill(frm) {
 
 	dialog._file_url = null;
 	dialog._file_label = null;
-	dialog._oracle_files = [];
-	dialog._oracle_label = null;
 	render_ip_medication_name_fill_source(dialog);
 
 	dialog.$wrapper.find('.modal-footer').prepend(
-		$('<button type="button" class="btn btn-default btn-sm mr-2">')
-			.text(__('Upload Oracle ITEM_00_01 Excel…'))
-			.on('click', () => {
-				open_ip_medication_item_master_upload(frm, dialog);
-			}),
 		$('<button type="button" class="btn btn-default btn-sm mr-2">')
 			.text(__('Upload IP_Medicines_Check Excel…'))
 			.on('click', () => {
@@ -10654,15 +10646,6 @@ function render_ip_medication_name_fill_source(dialog) {
 		: __(
 				'No sheet picked here — the newest IP_Medicines_Check file stored on the server is used if one exists.'
 			);
-	const hasOracleExcel = !!(dialog._oracle_files && dialog._oracle_files.length);
-	const oracleLabel = hasOracleExcel
-		? __(
-				'Oracle ITEM_00_01 Excel: {0} — Oracle names are read from this file (no Docker needed).',
-				[frappe.utils.escape_html(dialog._oracle_label || dialog._oracle_files[0].file_url || '')]
-		  )
-		: __(
-				'Optional Oracle ITEM_00_01 Excel: not uploaded — the ITEM_00_01 master already in ERP is used first; live Oracle is only tried for codes missing there. No Docker or export is required.'
-		  );
 	dialog
 		.get_field('source_html')
 		.$wrapper.html(
@@ -10671,22 +10654,13 @@ function render_ip_medication_name_fill_source(dialog) {
 				+ ' small">'
 				+ label
 				+ '</p>'
-				+ '<p class="'
-				+ (hasOracleExcel ? 'text-success' : 'text-muted')
-				+ ' small">'
-				+ oracleLabel
-				+ '</p>'
 		);
 }
 
 function preview_ip_medication_name_fill(frm, file_url, dialog) {
-	const oracleFiles =
-		dialog && dialog._oracle_files && dialog._oracle_files.length
-			? JSON.stringify(dialog._oracle_files)
-			: '';
 	frappe.call({
 		method: 'healthcare.api.ip_medication_name_fill.preview_ip_medication_name_fill',
-		args: { file_url: file_url || null, oracle_files: oracleFiles },
+		args: { file_url: file_url || null },
 		freeze: true,
 		freeze_message: __('Reading Fill Medicine Name, matching IP lines and ITEM_00_01…'),
 		callback(preview) {
@@ -10709,17 +10683,11 @@ function preview_ip_medication_name_fill(frm, file_url, dialog) {
 				return;
 			}
 
-			const keepForOracleUpload =
-				counts.item_unresolved > 0 &&
-				!counts.item_oracle_excel_uploaded &&
-				!!counts.item_master_error;
 			if (dialog) {
 				dialog._file_url = counts.file_url || file_url || null;
 				dialog._file_label = counts.file_name || dialog._file_url;
 				render_ip_medication_name_fill_source(dialog);
-				if (!keepForOracleUpload) {
-					dialog.hide();
-				}
+				dialog.hide();
 			}
 
 			if (!counts.can_run) {
@@ -10736,8 +10704,7 @@ function preview_ip_medication_name_fill(frm, file_url, dialog) {
 					counts.duplicate_refs ||
 					counts.blank_names ||
 					counts.item_conflicts ||
-					counts.item_unresolved ||
-					counts.item_master_error;
+					counts.item_unresolved;
 				frappe.msgprint({
 					title: __('Fill IP Medicine Names'),
 					indicator: hasWarnings ? 'orange' : 'green',
@@ -10765,10 +10732,10 @@ function preview_ip_medication_name_fill(frm, file_url, dialog) {
 						+ 'Duplicate active lines: {7}\nBlank ITEM_NAM rows: {8}\n\n'
 						+ 'Sample sheet updates:\n{9}\n\n'
 						+ 'ITEM_00_01 blank lines scanned: {12}\n'
-						+ 'ITEM_00_01 rows to fill: {11} (ERP master: {13}, Oracle master: {14})\n'
-						+ 'ITEM_00_01 unresolved: {15}\n'
-						+ 'ITEM_00_01 conflicts (not overwritten): {16}\n\n'
-						+ 'Sample ITEM_00_01 updates:\n{17}\n\nContinue?',
+						+ 'ITEM_00_01 rows to fill: {11} (from ERP ITEM_00_01 DocType: {13})\n'
+						+ 'ITEM_00_01 unresolved: {14}\n'
+						+ 'ITEM_00_01 conflicts (not overwritten): {15}\n\n'
+						+ 'Sample ITEM_00_01 updates:\n{16}\n\nContinue?',
 					[
 						counts.file_name || counts.file_url || __('(server file)'),
 						counts.sheet_rows || 0,
@@ -10784,7 +10751,6 @@ function preview_ip_medication_name_fill(frm, file_url, dialog) {
 						counts.item_rows_to_update || 0,
 						counts.item_rows_scanned || 0,
 						counts.item_erp_master_rows || 0,
-						counts.item_oracle_master_rows || 0,
 						counts.item_unresolved || 0,
 						counts.item_conflicts || 0,
 						itemSamples,
@@ -10796,7 +10762,7 @@ function preview_ip_medication_name_fill(frm, file_url, dialog) {
 					}
 					frappe.call({
 						method: 'healthcare.api.ip_medication_name_fill.run_ip_medication_name_fill',
-						args: { file_url: counts.file_url || file_url || null, oracle_files: oracleFiles },
+						args: { file_url: counts.file_url || file_url || null },
 						freeze: true,
 						freeze_message: __('Filling IP medicine names…'),
 						callback(r) {
@@ -10835,23 +10801,6 @@ function open_ip_medication_name_fill_upload(frm, dialog) {
 				return;
 			}
 			preview_ip_medication_name_fill(frm, file.file_url);
-		},
-	});
-}
-
-function open_ip_medication_item_master_upload(frm, dialog) {
-	new frappe.ui.FileUploader({
-		dialog_title: __('Select Oracle ITEM_00_01 Excel export'),
-		allow_multiple: false,
-		restrictions: {
-			allowed_file_types: ['.xlsx'],
-		},
-		on_success(file) {
-			if (dialog) {
-				dialog._oracle_files = [{ table: 'ITEM_00_01', file_url: file.file_url }];
-				dialog._oracle_label = file.file_name || file.file_url;
-				render_ip_medication_name_fill_source(dialog);
-			}
 		},
 	});
 }

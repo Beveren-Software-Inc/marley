@@ -7,7 +7,6 @@ from frappe.tests import UnitTestCase
 
 from healthcare.api.ip_medication_name_fill import (
 	SOURCE_ERP_ITEM,
-	SOURCE_ORACLE_ITEM,
 	_build_item_master_plan,
 	_classify_item_master_rows,
 	_classify_rows,
@@ -160,11 +159,11 @@ class TestIpMedicationNameFill(UnitTestCase):
 		plan = _classify_item_master_rows(
 			rows,
 			{"514117": "HYOPAN", "514573": "ZYPREXA"},
-			{"514117": SOURCE_ORACLE_ITEM, "514573": SOURCE_ERP_ITEM},
+			{"514117": SOURCE_ERP_ITEM, "514573": SOURCE_ERP_ITEM},
 		)
 
 		self.assertEqual([target["erp"]["name"] for target in plan["updates"]], ["row-ok"])
-		self.assertEqual(plan["updates"][0]["source"], SOURCE_ORACLE_ITEM)
+		self.assertEqual(plan["updates"][0]["source"], SOURCE_ERP_ITEM)
 		self.assertEqual(len(plan["conflicts"]), 1)
 		self.assertEqual(plan["conflicts"][0]["field"], "old_medicine_name")
 		self.assertEqual(len(plan["unresolved"]), 1)
@@ -199,7 +198,7 @@ class TestIpMedicationNameFill(UnitTestCase):
 		self.assertEqual(summary["sheet_rows_to_update"], 0)
 		self.assertEqual(summary["item_rows_to_update"], 1)
 		self.assertEqual(summary["item_erp_master_rows"], 1)
-		self.assertEqual(summary["item_oracle_master_rows"], 0)
+		self.assertNotIn("item_oracle_master_rows", summary)
 		self.assertEqual(summary["item_unresolved"], 1)
 		self.assertTrue(summary["can_run"])
 
@@ -218,60 +217,38 @@ class TestIpMedicationNameFill(UnitTestCase):
 		self.assertEqual(summary["item_unresolved"], 1)
 		self.assertFalse(summary["can_run"])
 
-	def test_item_master_plan_reads_oracle_names_from_uploaded_excel(self):
+	def test_item_master_plan_uses_erp_item_doctype_only(self):
 		row = _erp_row(
-			name="row-oracle",
-			parent="783579",
-			reference_no="95001",
-			medicine_no="400",
+			name="row-item",
+			parent="82781",
+			reference_no="1616",
+			medicine_no="125",
 		)
-		oracle_files = '[{"table": "ITEM_00_01", "file_url": "/files/item_00_01.xlsx"}]'
-		with (
-			patch(
-				"healthcare.api.ip_medication_name_fill._fetch_erp_item_names",
-				return_value={},
-			),
-			patch(
-				"healthcare.api.ip_medication_name_fill._fetch_oracle_item_names",
-				return_value={"400": "ORACLE MEDICINE"},
-			),
-			patch(
-				"healthcare.api.oracle_excel_source.normalize_files",
-				return_value=[{"table": "ITEM_00_01", "file_url": "/files/item_00_01.xlsx"}],
-			),
-			patch("healthcare.api.oracle_excel_source.excel_source") as excel_source,
-		):
-			excel_source.return_value.__enter__.return_value = None
-			excel_source.return_value.__exit__.return_value = False
-			plan = _build_item_master_plan([row], oracle_files)
+		with patch(
+			"healthcare.api.ip_medication_name_fill._fetch_erp_item_names",
+			return_value={"125": "DOGMATIL"},
+		) as fetch_names:
+			plan = _build_item_master_plan([row])
 
-		self.assertEqual(plan["updates"][0]["target_name"], "ORACLE MEDICINE")
-		self.assertEqual(plan["updates"][0]["source"], SOURCE_ORACLE_ITEM)
-		self.assertTrue(plan["oracle_excel_uploaded"])
-		self.assertIsNone(plan["oracle_error"])
-		excel_source.assert_called_once_with(
-			[{"table": "ITEM_00_01", "file_url": "/files/item_00_01.xlsx"}],
-			tables=["ITEM_00_01"],
-		)
+		fetch_names.assert_called_once_with(["125"])
+		self.assertEqual(plan["updates"][0]["target_name"], "DOGMATIL")
+		self.assertEqual(plan["updates"][0]["source"], SOURCE_ERP_ITEM)
+		self.assertEqual(plan["scanned_rows"], 1)
+		self.assertEqual(plan["unresolved"], [])
+		self.assertNotIn("oracle_error", plan)
 
-	def test_summary_explains_oracle_excel_upload_when_live_oracle_fails(self):
+	def test_summary_reports_item_master_unresolved_without_oracle(self):
 		sheet_plan = _classify_rows([], {})
 		item_plan = _classify_item_master_rows(
 			[_erp_row(name="row-unresolved", medicine_no="400")],
 			{},
 		)
-		item_plan.update(
-			{
-				"scanned_rows": 1,
-				"oracle_error": "Docker is not available on this server.",
-				"oracle_excel_uploaded": False,
-				"oracle_upload_hint": "SELECT * FROM CLINIC2.ITEM_00_01 saved as .xlsx",
-			}
-		)
+		item_plan["scanned_rows"] = 1
 		sheet_plan["item_master"] = item_plan
 
 		summary = _summarize(sheet_plan, 0)
 
-		self.assertIn("You do not need Docker", summary["message"])
-		self.assertIn("SELECT * FROM CLINIC2.ITEM_00_01", summary["message"])
-		self.assertFalse(summary["item_oracle_excel_uploaded"])
+		self.assertIn("ITEM_00_01 master in ERP", summary["message"])
+		self.assertNotIn("Oracle", summary["message"])
+		self.assertNotIn("Docker", summary["message"])
+		self.assertNotIn("item_oracle_excel_uploaded", summary)
