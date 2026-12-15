@@ -190,6 +190,11 @@ export function isAdmin(roles: string[]): boolean {
   )
 }
 
+/** Patient 360 uses a strict allowlist, not the broader portal admin list. */
+export function canViewPatient360(roles: string[] | undefined): boolean {
+  return !!roles?.some(role => ['patient 360 viewer', 'system manager', 'healthcare administrator', 'administrator'].includes(role.trim().toLowerCase()))
+}
+
 /** Matches healthcare.api.user_activity_audit.AUDIT_VIEW_ROLES */
 export function isCEO(roles: string[] | undefined): boolean {
   if (!roles?.length) return false
@@ -224,6 +229,7 @@ export function hasHealthcareRole(roles: string[]): boolean {
   if (!roles || roles.length === 0) return false
   if (isAdmin(roles)) return true
   if (isCEO(roles)) return true
+  if (canViewPatient360(roles)) return true
   const r = roles.map(x => x.trim().toLowerCase())
   return (
     r.some(x => x.includes('doctor') || x.includes('physician') || x.includes('practitioner')) ||
@@ -239,7 +245,8 @@ export function hasHealthcareRole(roles: string[]): boolean {
   )
 }
 
-export function canAccessRoute(pathname: string, roles: string[]): boolean {
+export function canAccessRoute(pathname: string, roles: string[], search = ''): boolean {
+  if (pathname === '/doctor' && new URLSearchParams(search).get('screen') === 'patient-360') return canViewPatient360(roles)
   if (!roles || roles.length === 0) return false
 
   // CEO-only routes (no admin bypass)
@@ -314,7 +321,7 @@ export function getVisibleMainLinks(links: MainLinkItem[], roles: string[]): Mai
 
   const filtered = isAdmin(roles)
     ? links
-    : links.filter(link => canAccessRoute(link.to, roles))
+    : links.filter(link => canAccessRoute(link.to, roles) || (link.to === '/doctor' && canViewPatient360(roles)))
 
   // Staff Activity Audit is CEO-only (even system admins without CEO role)
   let visible = filtered
@@ -566,6 +573,7 @@ export function getDefaultRouteForUser(roles: string[]): string {
   if (r.some(x => x.includes('psychologist'))) return '/psychologist'
   if (r.some(x => x.includes('anesthesiologist') || x.includes('anaesthesiologist'))) return '/anesthesiologist'
   if (r.some(x => x.includes('insurance'))) return '/insurance'
+  if (canViewPatient360(roles)) return '/doctor?screen=patient-360'
   if (canAccessPatientHistory(roles)) return '/patient-history'
   if (canEditPatientDetails(roles)) return '/patient'
   return '/settings'

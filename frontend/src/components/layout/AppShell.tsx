@@ -20,7 +20,7 @@ import { useAuth } from '../../providers/AuthProvider'
 import { useCareContext } from '../../providers/CareContextProvider'
 import { useRiskAssessmentGaps } from '../../hooks/useRiskAssessmentGaps'
 import { HOMICIDE_RISK_SCREEN_ID, SUICIDAL_RISK_SCREEN_ID } from '../../services/generalRisk'
-import { getVisibleMainLinks, type MainLinkItem, type ScreenGroup } from '../../config/permissions'
+import { canViewPatient360, canAccessRoute, getVisibleMainLinks, type MainLinkItem, type ScreenGroup } from '../../config/permissions'
 import type { ScreenItem } from '../../config/doctorScreens'
 import { SHOW_EMPLOYEE_PORTAL } from '../../config/features'
 import { careScopeFromCostCenterField, filterDoctorScreenGroups, filterNurseScreenGroups, filterReceptionScreenGroups } from '../../config/costCenterCareScope'
@@ -557,7 +557,11 @@ export const AppShell = ({ children }: { children: ReactNode }) => {
           : doctorScreenGroups
         return {
           ...link,
-          screenGroups: filterDoctorScreenGroups(base, ccScope, sidebarModeForDoctor),
+          screenGroups: filterDoctorScreenGroups(base, ccScope, sidebarModeForDoctor)
+            .map(group => ({ ...group, screens: group.screens.filter(screen =>
+              screen.id === 'patient-360' ? canViewPatient360(roles) : canAccessRoute('/doctor', roles)
+            ) }))
+            .filter(group => group.screens.length > 0),
         }
       }
       if (link.to === '/nurse') {

@@ -30,6 +30,7 @@ add_to_apps_screen = [
 
 
 fixtures = [
+    {"doctype": "Role", "filters": [["name", "=", "Patient 360 Viewer"]]},
     {
         "doctype": "Custom Field",
         "filters": [

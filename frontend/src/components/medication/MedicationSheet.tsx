@@ -310,6 +310,11 @@ export const MedicationSheet = ({ patient, admission: admissionProp }: Medicatio
                             <span className="block text-sm font-semibold text-slate-900">
                               {displayMedicationDrugName(med)}
                             </span>
+                            {med.instructions?.trim() ? (
+                              <span className="mt-1 block text-xs text-slate-700 whitespace-pre-wrap break-words">
+                                <span className="font-semibold">Notes: </span>{med.instructions}
+                              </span>
+                            ) : null}
                             {(sheet?.prescriptions?.length || 0) > 1 && med.prescription ? (
                               <span className="mt-0.5 block font-mono text-[11px] text-slate-500">
                                 {med.prescription}

@@ -56,11 +56,11 @@ export const RoleGuard = ({ children }: Props) => {
     return <Navigate to="/login" replace />
   }
 
-  if (isAdmin(userRoles)) {
+  if (isAdmin(userRoles) && !(pathname === '/doctor' && new URLSearchParams(location.search).get('screen') === 'patient-360')) {
     return <>{children}</>
   }
 
-  const allowed = canAccessRoute(pathname, userRoles)
+  const allowed = canAccessRoute(pathname, userRoles, location.search)
   if (!allowed) {
     const defaultRoute = getDefaultRouteForUser(userRoles)
     return <Navigate to={defaultRoute} replace />
