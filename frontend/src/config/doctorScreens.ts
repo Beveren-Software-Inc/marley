@@ -182,6 +182,10 @@ export const doctorScreenGroups: ScreenGroup[] = [
     groupTitle: '',
     screens: [{ id: 'd-ip-warnings', title: 'Current IP Warnings & Allergies' }],
   },
+  {
+    groupTitle: '',
+    screens: [{ id: 'patient-360', title: 'Patient 360' }],
+  },
 ]
 
 // Psychologists run the standard assessments — shown in their sidebar, not the doctor's.

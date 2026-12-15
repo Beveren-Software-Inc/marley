@@ -209,6 +209,11 @@ const MedicationRow = ({
           {order.is_long_acting_medicine && <SmallBadge cls="bg-teal-100 text-teal-700">⏳ Long Acting</SmallBadge>}
           {isFuture && <SmallBadge cls="bg-indigo-100 text-indigo-800 border border-indigo-200">📅 Future Plan</SmallBadge>}
         </div>
+        {displayMedicationInstructions(order) && (
+          <div className="mt-1 text-xs text-slate-700 whitespace-pre-wrap break-words">
+            <span className="font-semibold">Notes: </span>{displayMedicationInstructions(order)}
+          </div>
+        )}
         <div className="hidden text-xs text-slate-400 mt-0.5" aria-hidden="true">
           {displayDrugCode}
         </div>
@@ -302,7 +307,7 @@ const MedicationDetailCard = ({ order, parentStartDate }: { order: any; parentSt
         ].join(' · ')}
       </p>
       <div className="grid grid-cols-2 md:grid-cols-3 gap-x-6 gap-y-1 text-xs">
-        {instructions && <div><span className="font-medium text-slate-700">Instructions:</span> <span className="text-slate-600">{instructions}</span></div>}
+        {instructions && <div className="whitespace-pre-wrap break-words"><span className="font-medium text-slate-700">Instructions:</span> <span className="text-slate-600">{instructions}</span></div>}
         <div><span className="font-medium text-slate-700">Frequency:</span> <span className="text-slate-600">{displayMedicationFrequency(order)}</span></div>
         <div><span className="font-medium text-slate-700">Start:</span> <span className="text-slate-600">{displayMedicationStartDate(order, parentStartDate)}</span></div>
         {order.reference_no  && <div><span className="font-medium text-slate-700">Ref No:</span> <span className="text-slate-600">{order.reference_no}</span></div>}

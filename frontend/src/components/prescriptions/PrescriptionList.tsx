@@ -866,7 +866,7 @@ export const PrescriptionList = ({
                 {fmtDate(m?.end_date || row.end_date)}
               </td>
               <td className="px-3 py-2 text-slate-600 max-w-[220px]">
-                <span className="line-clamp-2">{m?.instructions || '-'}</span>
+                <span className="whitespace-pre-wrap break-words">{m?.instructions || '-'}</span>
               </td>
               <td className="px-3 py-2 text-slate-700 whitespace-nowrap">{branchLabel(row.cost_center)}</td>
               <td className="px-3 py-2">
