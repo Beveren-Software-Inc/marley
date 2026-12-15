@@ -795,7 +795,7 @@ def create_patient(data):
 		try:
 			from healthcare.api.patient_file_no_charge import create_patient_file_no_sales_order
 
-			so_info = create_patient_file_no_sales_order(patient.name)
+			so_info = create_patient_file_no_sales_order(patient.name, cost_center=branch)
 			result["sales_order"] = so_info.get("sales_order")
 			result["file_no_charge_rate"] = so_info.get("rate")
 		except Exception:

@@ -6,10 +6,16 @@ import frappe
 from frappe import _
 from frappe.utils import flt, nowdate
 
-from healthcare.api.sales_order_cost_center import apply_cost_center_to_sales_order
+from healthcare.api.sales_order_cost_center import (
+	apply_cost_center_to_sales_order,
+	cost_center_from_sales_order,
+)
 from healthcare.healthcare.doctype.healthcare_service_template.healthcare_service_template import (
 	get_healthcare_service_template_rate,
 )
+
+# Same branch fields the Patient create/update APIs look at.
+PATIENT_BRANCH_FIELDS = ("custom_cost_center", "cost_center", "custom_branch", "branch")
 
 
 def get_file_no_charge_config() -> dict:
@@ -92,6 +98,33 @@ def _ensure_patient_customer(patient_name: str) -> str:
 	return customer
 
 
+def _clean_cost_center(value) -> str | None:
+	if isinstance(value, str):
+		value = value.strip()
+	return value or None
+
+
+def cost_center_from_patient(patient_name: str) -> str | None:
+	"""Branch (cost center) stored on the Patient row.
+
+	The registration payload branch is written to whichever branch field the site
+	has on Patient (custom_cost_center / cost_center / custom_branch / branch);
+	read it back so the file-number Sales Order lands on that branch instead of
+	falling back to the company default cost center.
+	"""
+	if not patient_name or not frappe.db.exists("Patient", patient_name):
+		return None
+
+	meta = frappe.get_meta("Patient")
+	for fieldname in PATIENT_BRANCH_FIELDS:
+		if not meta.has_field(fieldname):
+			continue
+		value = _clean_cost_center(frappe.db.get_value("Patient", patient_name, fieldname))
+		if value:
+			return value
+	return None
+
+
 def _file_no_charge_sales_order_names(
 	patient_name: str,
 	*,
@@ -124,8 +157,15 @@ def _existing_file_no_charge_sales_order(patient_name: str) -> str | None:
 	return names[0] if names else None
 
 
-def create_patient_file_no_sales_order(patient_name: str, *, submit: bool = True) -> dict:
-	"""Create (or return) a Sales Order for the file number registration charge."""
+def create_patient_file_no_sales_order(
+	patient_name: str, *, submit: bool = True, cost_center: str | None = None
+) -> dict:
+	"""Create (or return) a Sales Order for the file number registration charge.
+
+	``cost_center`` is the branch chosen at registration. When not passed, the
+	branch stored on the Patient row is used, so the order is billed under the
+	registration branch instead of the company default cost center.
+	"""
 	if not patient_name or not frappe.db.exists("Patient", patient_name):
 		frappe.throw(_("Patient not found"))
 
@@ -138,9 +178,16 @@ def create_patient_file_no_sales_order(patient_name: str, *, submit: bool = True
 			)
 		)
 
+	cc = _clean_cost_center(cost_center) or cost_center_from_patient(patient_name)
+
 	existing = _existing_file_no_charge_sales_order(patient_name)
 	if existing:
 		so = frappe.get_doc("Sales Order", existing)
+		# Heal a draft order that was raised before the branch was stamped.
+		if so.docstatus == 0 and cc and not cost_center_from_sales_order(so):
+			apply_cost_center_to_sales_order(so, cc)
+			so.flags.ignore_permissions = True
+			so.save()
 		if submit and so.docstatus == 0:
 			so.flags.ignore_permissions = True
 			so.submit()
@@ -149,6 +196,7 @@ def create_patient_file_no_sales_order(patient_name: str, *, submit: bool = True
 			"status": so.status,
 			"existing": True,
 			"rate": config.get("rate"),
+			"cost_center": cost_center_from_sales_order(so),
 		}
 
 	patient = frappe.get_doc("Patient", patient_name)
@@ -193,7 +241,7 @@ def create_patient_file_no_sales_order(patient_name: str, *, submit: bool = True
 		},
 	)
 
-	apply_cost_center_to_sales_order(so, None)
+	apply_cost_center_to_sales_order(so, cc)
 	so.insert(ignore_permissions=True)
 
 	if submit:
@@ -205,6 +253,7 @@ def create_patient_file_no_sales_order(patient_name: str, *, submit: bool = True
 		"status": so.status,
 		"existing": False,
 		"rate": rate,
+		"cost_center": cc,
 	}
 
 
