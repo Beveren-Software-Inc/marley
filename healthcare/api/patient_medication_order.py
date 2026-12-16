@@ -937,6 +937,21 @@ def _is_other_frequency(value) -> bool:
 	return re.sub(r"[^a-z]", "", cstr(value or "").lower()) == "other"
 
 
+def _is_pharmacy_giveout_pmo(doc) -> bool:
+	"""True for a Pharmacy Give Out PMO (dispensing), not a prescription.
+
+	Give-out lines are copied from the current prescription and dispensed by
+	quantity; the nurse never enters the prescribed dose, so prescribing-only
+	checks (like the Frequency "Other" total dose pair) must not run on them.
+	"""
+	if doc is None:
+		return False
+	return bool(
+		cint(getattr(doc, "nursing_pharmacy_giveout", 0))
+		or cint(getattr(doc, "is_pharmacy_give_out", 0))
+	)
+
+
 def _assert_other_frequency_dose_complete(
 	patient_frequency,
 	total_dose,
@@ -1105,6 +1120,9 @@ def _set_medication_row(doc, row):
 	# "Other" frequency: doctor enters the total dose for a period and how often
 	# that period is (Dose Frequency, e.g. Per Week). The per-day dose used by the
 	# daily max-dose check is total dose ÷ Dose Frequency days.
+	# Pharmacy give-out rows only record what was dispensed (quantity + batch), so
+	# the prescribing completeness checks below are skipped on give-out PMOs.
+	is_giveout = _is_pharmacy_giveout_pmo(doc)
 	if _is_other_frequency(entry.patient_frequency):
 		if entry.meta.has_field('total_dose'):
 			entry.total_dose = cstr(row.get('total_dose') or '').strip() or None
@@ -1117,7 +1135,8 @@ def _set_medication_row(doc, row):
 			shown = cstr(row.get('written_frequency') or '').strip()
 			entry.written_frequency = shown or None
 			if (
-				not shown
+				not is_giveout
+				and not shown
 				and cstr(entry.get('total_dose') or '').strip()
 				and cstr(entry.get('total_dose_per') or '').strip()
 			):
@@ -1127,13 +1146,14 @@ def _set_medication_row(doc, row):
 					),
 					title=_("Missing Frequency"),
 				)
-		_assert_other_frequency_dose_complete(
-			entry.patient_frequency,
-			entry.get('total_dose'),
-			entry.get('total_dose_per'),
-			dosage=entry.get('dosage'),
-			drug_label=row.get('drug_name') or row.get('drug'),
-		)
+		if not is_giveout:
+			_assert_other_frequency_dose_complete(
+				entry.patient_frequency,
+				entry.get('total_dose'),
+				entry.get('total_dose_per'),
+				dosage=entry.get('dosage'),
+				drug_label=row.get('drug_name') or row.get('drug'),
+			)
 	else:
 		if entry.meta.has_field('total_dose'):
 			entry.total_dose = None
@@ -3494,13 +3514,16 @@ def update_medication_order_entry(
         if entry.meta.has_field("total_dose_per"):
             entry.total_dose_per = None
     # Frequency "Other" is dosed as a total over a period → both are required.
-    _assert_other_frequency_dose_complete(
-        entry.get("patient_frequency"),
-        entry.get("total_dose"),
-        entry.get("total_dose_per"),
-        dosage=entry.get("dosage"),
-        drug_label=entry.get("drug_name") or entry.get("drug") or order_entry_name,
-    )
+    # Pharmacy give-out lines only carry the dispensed quantity, so skip the
+    # prescribing check there.
+    if not _is_pharmacy_giveout_pmo(doc):
+        _assert_other_frequency_dose_complete(
+            entry.get("patient_frequency"),
+            entry.get("total_dose"),
+            entry.get("total_dose_per"),
+            dosage=entry.get("dosage"),
+            drug_label=entry.get("drug_name") or entry.get("drug") or order_entry_name,
+        )
 
     # Pink Item Group lines always keep Is Pink ticked (UI shows it read-only).
     _force_pink_from_item_group(entry)

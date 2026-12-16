@@ -266,6 +266,11 @@ function mapEntryToRow(
     end_date: entry.end_date || startDate,
     time: entry.time || currentTimeStr(),
     patient_frequency: entry.patient_frequency || '',
+    // Keep the prescribed "Other" frequency details on the give-out line so the
+    // PMO copy still shows what was prescribed (the nurse does not re-enter them).
+    written_frequency: entry.written_frequency || '',
+    total_dose: entry.total_dose || '',
+    total_dose_per: entry.total_dose_per || '',
     route_of_administration: entry.route_of_administration || '',
     medication_type: entry.medication_type || '',
     is_prn: entry.is_prn === 1,
