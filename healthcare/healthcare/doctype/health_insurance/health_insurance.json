@@ -20,6 +20,7 @@
   "outpatient_discount",
   "inpatient_discount",
   "allows_hospital",
+  "allow_pharmacy",
   "discounts_section",
   "special_note",
   "section_break_nmng",
@@ -155,12 +156,19 @@
    "fieldname": "allows_hospital",
    "fieldtype": "Check",
    "label": "Allows Hospital"
+  },
+  {
+   "default": "0",
+   "fieldname": "allow_pharmacy",
+   "fieldtype": "Check",
+   "label": "Allow Pharmacy"
   }
  ],
  "grid_page_length": 50,
  "index_web_pages_for_search": 1,
+ "link_display_mode": "Search",
  "links": [],
- "modified": "2026-11-12 02:06:09.466143",
+ "modified": "2026-12-17 11:55:55.572386",
  "modified_by": "Administrator",
  "module": "Healthcare",
  "name": "Health Insurance",
