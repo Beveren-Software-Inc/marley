@@ -1190,8 +1190,8 @@ def get_admission_package_details(admission_name):
 
 
 @frappe.whitelist()
-def change_admission_package(admission_name, package_name, rate_per_day=None, pricing_mode=None):
-	"""Apply the new snapshot to all unbilled stay days; never rewrite posted charges."""
+def change_admission_package(admission_name, package_name, rate_per_day=None, pricing_mode=None, effective_from=None):
+	"""Change package pricing, optionally from a dated unbilled stay day."""
 	from healthcare.api.package_change_history import record_package_change
 	from healthcare.api.room_package_pricing import resolve_room_package_price, daily_room_package_price
 
@@ -1208,6 +1208,10 @@ def change_admission_package(admission_name, package_name, rate_per_day=None, pr
 	package_name = cstr(package_name or "").strip()
 	if not package_name:
 		frappe.throw(_("Package is required"))
+	from healthcare.api.package_change_history import get_package_changes
+	from healthcare.api.package_effective_rates import validate_effective_date, billing_snapshot
+	changes = get_package_changes(admission_name)
+	effective_from = validate_effective_date(admission, effective_from, changes)
 	old_key, old_source = _resolve_admission_package(admission)
 	old_rate = flt(admission.get("rate_per_day"))
 	old_mode = admission.get("package_pricing_mode")
@@ -1239,10 +1243,22 @@ def change_admission_package(admission_name, package_name, rate_per_day=None, pr
 		result = get_admission_package_details(admission_name)
 		result["message"] = _("Package is already set to {0}").format(new_label)
 		return result
+	previous_billing = None
+	if effective_from and old_key and old_rate > 0:
+		from healthcare.api.package_charge_to_today import _find_admission_package_quotation
+		old_quote = _find_admission_package_quotation(admission_name, old_key, allow_draft=True)
+		previous_billing = billing_snapshot(admission, old_key, old_mode, old_rate, old_quote)
+	if effective_from and not previous_billing:
+		from healthcare.api.package_charge_to_today import _admission_start_date, _days_already_billed
+		from frappe.utils import add_days, getdate
+		first_unbilled = add_days(_admission_start_date(admission), _days_already_billed(admission_name))
+		if getdate(effective_from) > first_unbilled:
+			frappe.throw(_("Earlier unbilled days have no package rate. Assign the first package from the first unbilled day."))
 	quotation_change = None
 	if admission.status in ("Admitted", "Discharge Scheduled"):
 		from healthcare.api.package_change_quotation import create_package_change_quotation
-		quotation_change = create_package_change_quotation(admission, old_key, package_name, mode, rate)
+		quotation_change = (create_package_change_quotation(admission, old_key, package_name, mode, rate, effective_from=effective_from)
+			if effective_from else create_package_change_quotation(admission, old_key, package_name, mode, rate))
 	admission.inpatient_package = new_key or None
 	admission.rate_per_day = rate
 	admission.package_pricing_mode = mode
@@ -1250,6 +1266,11 @@ def change_admission_package(admission_name, package_name, rate_per_day=None, pr
 	admission.save(ignore_permissions=True)
 	if new_key:
 		_sync_active_package_enrollment(admission, new_key, rate)
+	if effective_from:
+		quotation_change = dict(quotation_change or {})
+		new_quote = frappe.get_doc("Quotation", quotation_change["new_quotation"]) if quotation_change.get("new_quotation") else None
+		quotation_change.update(effective_from=effective_from, previous_billing=previous_billing,
+			new_billing=billing_snapshot(admission, package_name, mode, rate, new_quote))
 	record_package_change(admission, old_key, old_mode, old_rate, package_name, mode, rate, quotation_change)
 	# Frappe commits successful POST requests atomically, including audit history.
 	result = get_admission_package_details(admission_name)
