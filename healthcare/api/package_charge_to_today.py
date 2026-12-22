@@ -385,8 +385,13 @@ def _charge_window(admission, package, as_of=None, *, through_discharge=False) -
 
 	amount = flt(flt(per_day) * cint(days_to_charge), 2) if admission.get("package_pricing_mode") else flt(per_day) * cint(days_to_charge)
 	charge_item = _package_charge_item(admission, quotation, service_unit=service_unit)
+	from healthcare.api.package_effective_rates import package_rate_segments
+	rate_segments = package_rate_segments(admission.name, from_date, to_date) if days_to_charge > 0 else []
+	if rate_segments:
+		amount = flt(sum(segment["amount"] for segment in rate_segments), 2)
 
 	return {
+		"rate_segments": rate_segments,
 		"package_changed": package_changed,
 		"change_quotation": change_quotation if quotation and quotation.name == change_quotation else None,
 		"admission": admission.name,
@@ -685,8 +690,10 @@ def _charge_package_days(
 		flt(per_day) * days_to_charge,
 	)
 
-	def _standalone(days: int, from_date, to_date, so_note: str) -> str:
-		item = _package_charge_item(adm, quotation, service_unit=preview.get("service_unit"))
+	def _standalone(days: int, from_date, to_date, so_note: str, segment=None) -> str:
+		selected_quote = quotation if segment is None else (frappe.get_doc("Quotation", segment["quotation"]) if segment.get("quotation") else None)
+		selected_rate = per_day if segment is None else flt(segment["rate"])
+		item = segment["item"] if segment else _package_charge_item(adm, quotation, service_unit=preview.get("service_unit"))
 		if not item:
 			if not throw_if_nothing:
 				return ""
@@ -695,36 +702,38 @@ def _charge_package_days(
 			)
 		desc = (
 			f"{item.get('description') or item.get('item_name') or 'Inpatient Package'} "
-			f"— {days} day(s) @ {per_day:.2f}/day"
+			f"— {days} day(s) @ {selected_rate:.2f}/day"
 			f" ({from_date} to {to_date})"
 		).strip()
 		return _make_standalone_package_sales_order(
 			adm,
 			days_to_charge=days,
-			amount_per_day=per_day,
+			amount_per_day=selected_rate,
 			item_code=item["item_code"],
 			item_name=item.get("item_name"),
 			description=desc,
 			note=so_note,
-			quotation=quotation,
+			quotation=selected_quote,
 			as_of=to_date,
 		)
 
-	def _ledger(sales_order: str, days: int, from_date, to_date) -> None:
+	def _ledger(sales_order: str, days: int, from_date, to_date, segment=None) -> None:
+		selected_rate = per_day if segment is None else flt(segment["rate"])
+		selected_quote = quotation if segment is None else (frappe.get_doc("Quotation", segment["quotation"]) if segment.get("quotation") else None)
 		try:
 			record_partial_package_charge(
-				quotation=quotation,
+				quotation=selected_quote,
 				sales_order=sales_order,
 				days=days,
-				amount=flt(flt(per_day) * cint(days), 2) if adm.get("package_pricing_mode") else flt(per_day) * cint(days),
-				amount_per_day=per_day,
+				amount=flt(flt(selected_rate) * cint(days), 2) if adm.get("package_pricing_mode") else flt(selected_rate) * cint(days),
+				amount_per_day=selected_rate,
 				from_date=from_date,
 				to_date=to_date,
 				admission=admission,
-				package=package_name,
+				package=segment["package"] if segment else package_name,
 			)
 		except Exception:
-			if adm.get("package_pricing_mode"):
+			if segment or adm.get("package_pricing_mode"):
 				raise
 			frappe.log_error(
 				title=f"Package charge ledger (SOA) failed: {quotation.name if quotation else admission}"
@@ -736,7 +745,27 @@ def _charge_package_days(
 	use_standalone = through_discharge or (bool(preview.get("package_changed")) and not preview.get("change_quotation")) or not quotation or (is_daily and quote_remaining <= 0)
 
 	sales_orders: list[str] = []
-	if package_can_charge and days_to_charge > 0:
+	if package_can_charge and preview.get("rate_segments"):
+		for segment in preview["rate_segments"]:
+			selected_quote = frappe.get_doc("Quotation", segment["quotation"]) if segment.get("quotation") else None
+			if selected_quote and (selected_quote.get("custom_inpatient_admission") != admission or cint(selected_quote.docstatus) == 2):
+				frappe.throw(_("Review the dated package quotation before charging."))
+			# Submit only the current Draft when its effective period is actually charged.
+			if selected_quote and quotation and selected_quote.name == quotation.name and cint(selected_quote.docstatus) == 0:
+				frappe.flags.healthcare_skip_package_auto_so = True
+				try:
+					selected_quote.flags.ignore_permissions = True
+					selected_quote.flags.ignore_mandatory = True
+					selected_quote.submit()
+				finally:
+					frappe.flags.healthcare_skip_package_auto_so = False
+			so_note = _("Dated package charge: {0} to {1}, {2} day(s) @ {3}.").format(segment["from_date"], segment["to_date"], segment["days"], segment["rate"])
+			sales_order = _standalone(segment["days"], segment["from_date"], segment["to_date"], so_note, segment=segment)
+			if not sales_order:
+				frappe.throw(_("Unable to charge dated package period."))
+			sales_orders.append(sales_order)
+			_ledger(sales_order, segment["days"], segment["from_date"], segment["to_date"], segment=segment)
+	elif package_can_charge and days_to_charge > 0:
 		# Submit the current quotation without creating an automatic full order.
 		if quotation and cint(quotation.docstatus) == 0 and (not use_standalone or preview.get("change_quotation")):
 			frappe.flags.healthcare_skip_package_auto_so = True
@@ -863,7 +892,7 @@ def _charge_package_days(
 		msg_parts.append(
 			_("Charged {0} package day(s) for {1} via Sales Order {2}.").format(
 				days_to_charge,
-				flt(per_day) * days_to_charge,
+				preview["amount"],
 				", ".join(sales_orders),
 			)
 		)

@@ -1353,6 +1353,7 @@ export interface AdmissionPackageSummary {
 }
 
 export interface AdmissionPackageChange {
+  effective_from?: string
   name: string
   previous_package?: string | null
   previous_mode?: string | null
@@ -1414,12 +1415,14 @@ export async function changeAdmissionPackage(
   admissionName: string,
   packageName: string,
   ratePerDay?: number,
-  pricingMode?: RoomPricingMode
+  pricingMode?: RoomPricingMode,
+  effectiveFrom?: string
 ): Promise<AdmissionPackageDetailsResponse> {
   const body: Record<string, unknown> = {
     admission_name: admissionName,
     package_name: packageName,
     pricing_mode: pricingMode || null,
+    effective_from: effectiveFrom || null,
   }
   if (ratePerDay != null && Number.isFinite(ratePerDay)) {
     body.rate_per_day = ratePerDay

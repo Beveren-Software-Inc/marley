@@ -19,6 +19,7 @@ export function PackageChangeHistory({ changes, currency = 'BHD' }: { changes: A
           </td>
           <td className="px-3 py-2" title={change.new_price_from_current_config ? priceNote : undefined}>
             {selection(change.new_package, change.new_mode, change.new_package_price)}
+            {change.effective_from && <p className="mt-1 text-slate-500">Effective from {change.effective_from}</p>}
           </td>
         </tr>)}</tbody>
       </table>

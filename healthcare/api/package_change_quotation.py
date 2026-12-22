@@ -300,7 +300,7 @@ def _quotation_has_billing(quotation, admission_name):
 
 
 def create_package_change_quotation(
-    admission, previous_package, package_name, mode, rate
+    admission, previous_package, package_name, mode, rate, effective_from=None
 ):
     from healthcare.api.inpatient_admission import _resolve_package_quotation_item
     from healthcare.api.package_change_history import get_package_changes
@@ -337,6 +337,19 @@ def create_package_change_quotation(
     if reuse:
         source.check_permission("write")
     planned, remaining = _remaining_planned_days(admission, source, changes)
+    if effective_from:
+        from healthcare.api.package_charge_to_today import _admission_start_date, _days_already_billed
+        start = _admission_start_date(admission)
+        offset = (getdate(effective_from) - start).days
+        billed = _days_already_billed(admission.name)
+        # Retain the old Draft when earlier unbilled days still need its snapshot.
+        if offset > billed:
+            reuse = False
+        if not admission.get("expected_discharge"):
+            planned = max(planned, offset + 1)
+        remaining = planned - max(billed, offset)
+        if remaining <= 0:
+            frappe.throw(_("No remaining planned days from Effective From."))
     source_line = _package_line_from_quotation(source) if source else None
     original_items = source.get("items") or [] if source else []
     extra_rows = [row for row in original_items if row is not source_line]
