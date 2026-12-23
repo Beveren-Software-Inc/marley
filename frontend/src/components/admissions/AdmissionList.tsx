@@ -40,8 +40,6 @@ import {
 } from '../../services/inpatientRecords'
 import { CreatePatientReferralModal } from '../referrals/CreatePatientReferralModal'
 import { PatientDiagnosisModal } from '../diagnosis/PatientDiagnosisModal'
-import { createInvoiceForInpatientAdmission } from '../../services/inpatientRecords' // Add this import
-import { toast } from '../../hooks/useToast' // Add this import if not already present
 import { Stethoscope, Eye } from 'lucide-react'
 import { InpatientDiagnosisModal } from './InpatientDiagnosisModal'
 import { CreateAdmissionModal } from './CreateAdmissionModal'
@@ -195,7 +193,6 @@ export const AdmissionList = ({
   const [patientHistoryAdmission, setPatientHistoryAdmission] = useState<InpatientRecord | null>(null)
   const [referralAdmission, setReferralAdmission] = useState<InpatientRecord | null>(null)
   const [diagnosisAdmission, setDiagnosisAdmission] = useState<InpatientRecord | null>(null)
-  const [actionLoading, setActionLoading] = useState<string | null>(null)
   const [diagnosisModalAdmission, setDiagnosisModalAdmission] = useState<InpatientRecord | null>(null)
   const [editAdmissionName, setEditAdmissionName] = useState<string | null>(null)
   const [modifyPackageAdmission, setModifyPackageAdmission] = useState<string | null>(null)
@@ -453,21 +450,6 @@ export const AdmissionList = ({
     setShowTransferCostCenter(false)
     setSelectedAdmissionForTransfer(null)
     refetch()
-  }
-
-  // Add this function to handle invoice creation
-  const handleCreateInvoice = async (admissionName: string) => {
-    setActionLoading(admissionName + '_invoice')
-    try {
-      const invoice = await createInvoiceForInpatientAdmission(admissionName)
-      toast.success(`Invoice created: ${invoice.sales_invoice}`)
-      refetch()
-    } catch (err) {
-      toast.error(err instanceof Error ? err.message : 'Failed to create invoice')
-    } finally {
-      setActionLoading(null)
-      setOpenActionRow(null)
-    }
   }
 
   // Close actions dropdown when clicking outside (ignore portaled menu and the three-dot trigger)
@@ -834,17 +816,6 @@ export const AdmissionList = ({
                                 <Eye className="h-3.5 w-3.5 shrink-0 text-slate-500" aria-hidden />
                                 View
                               </button>
-                              {/* Add Create Invoice button - visible for most statuses */}
-                              {record.status !== 'Cancelled' && record.status !== 'Discharged' && (
-                                <button
-                                  type="button"
-                                  onClick={() => handleCreateInvoice(record.name)}
-                                  disabled={actionLoading === record.name + '_invoice'}
-                                  className="block w-full text-left px-3 py-2 text-sm text-green-600 hover:bg-green-50 disabled:opacity-50"
-                                >
-                                  {actionLoading === record.name + '_invoice' ? 'Creating...' : 'Create Invoice'}
-                                </button>
-                              )}
 
                               {(record.status === 'Admission Scheduled' || record.status === 'Admitted') && (
                                 <button
