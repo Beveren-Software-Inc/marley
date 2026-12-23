@@ -886,6 +886,7 @@ interface SignaturePadProps {
 
 const SignaturePad = ({ label, onSave, onClear, existingUrl, uploading }: SignaturePadProps) => {
   const canvasRef = useRef<HTMLCanvasElement>(null)
+  const uploadRef = useRef<HTMLInputElement>(null)
   const isDrawing = useRef(false)
   const [hasStrokes, setHasStrokes] = useState(false)
   const [mode, setMode] = useState<'idle' | 'drawing' | 'done'>(existingUrl ? 'done' : 'idle')
@@ -965,6 +966,30 @@ const SignaturePad = ({ label, onSave, onClear, existingUrl, uploading }: Signat
   return (
     <div className="space-y-2">
       <p className="text-xs font-semibold text-slate-600">{label}</p>
+      <input
+        ref={uploadRef}
+        type="file"
+        accept="image/png,image/jpeg"
+        aria-label={`Upload ${label}`}
+        className="hidden"
+        disabled={uploading}
+        onChange={e => {
+          const file = e.target.files?.[0]
+          e.target.value = ''
+          if (!file) return
+          if (!['image/png', 'image/jpeg'].includes(file.type)) {
+            toast.error('Please select a PNG or JPG signature image.')
+            return
+          }
+          onSave(file)
+          setMode('done')
+        }}
+      />
+      <button type="button" onClick={() => uploadRef.current?.click()}
+        disabled={uploading}
+        className="px-3 py-1.5 text-xs font-medium text-slate-600 bg-white border border-slate-300 rounded-md hover:bg-slate-50 disabled:opacity-60">
+        {uploading ? 'Uploading…' : 'Upload Signature'}
+      </button>
       {mode === 'done' && existingUrl ? (
         <div className="relative rounded-lg border-2 border-green-300 bg-green-50 p-3">
           <div className="flex items-center gap-2 mb-2">

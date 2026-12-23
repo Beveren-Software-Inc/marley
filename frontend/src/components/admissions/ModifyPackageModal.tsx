@@ -16,6 +16,10 @@ export const ModifyPackageModal = ({ admissionName, onClose }: {
   const [details, setDetails] = useState<AdmissionPackageDetailsResponse | null>(null)
   const [showPicker, setShowPicker] = useState(false)
   const [pendingPackage, setPendingPackage] = useState<InpatientPackage | null>(null)
+  const [effectiveFrom, setEffectiveFrom] = useState(() => {
+    const date = new Date()
+    return `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}-${String(date.getDate()).padStart(2, '0')}`
+  })
   const [pricingMode, setPricingMode] = useState<RoomPricingMode>('Daily')
   const [preview, setPreview] = useState<{ rate: number; periodPrice: number; source?: string } | null>(null)
   const [previewLoading, setPreviewLoading] = useState(false)
@@ -65,12 +69,12 @@ export const ModifyPackageModal = ({ admissionName, onClose }: {
   }, [pendingPackage, pricingMode, admissionName, details?.admission.company])
 
   const applyPackageChange = async () => {
-    if (!pendingPackage || !preview || servicesDirty || !canChange) return
+    if (!pendingPackage || !preview || !effectiveFrom || servicesDirty || !canChange) return
     setChanging(true)
     setChangeError('')
     try {
       const result = await changeAdmissionPackage(admissionName, pendingPackage.name,
-        pendingPackage.name === '__custom__' ? pendingPackage.package_rate : undefined, pricingMode)
+        pendingPackage.name === '__custom__' ? pendingPackage.package_rate : undefined, pricingMode, effectiveFrom)
       setDetails(result)
       setResolvedPackage(result.active_package)
       setPendingPackage(null)
@@ -95,6 +99,7 @@ export const ModifyPackageModal = ({ admissionName, onClose }: {
               <p className="text-xs font-medium uppercase tracking-wide text-slate-500">Currently assigned package</p>
               <p className="mt-1 text-base font-semibold text-slate-900">{resolvedPackage.package_name || resolvedPackage.name}</p>
               {details && <p className="mt-1 text-sm text-slate-600">{assignedMode || 'Legacy pricing'}{assignedPeriodPrice != null ? ` · ${formatPrice(Number(assignedPeriodPrice))} ${details.default_currency}` : ''}</p>}
+              {latestChange?.effective_from && <p className="mt-1 text-xs text-slate-500">Rate effective from {latestChange.effective_from}</p>}
               <h3 className="mt-4 text-sm font-semibold text-slate-700">Included services</h3>
               {resolvedPackage.services?.length ? (
                 <ul className="mt-2 flex flex-wrap gap-1.5">
@@ -112,7 +117,7 @@ export const ModifyPackageModal = ({ admissionName, onClose }: {
           {canChange && (
             <section className="mb-5 rounded-lg border border-slate-200 p-4" aria-label="Change Package">
               <h3 className="text-base font-semibold text-slate-900">Change Package</h3>
-              <p className="mt-1 text-xs text-slate-500">The new rate applies to all remaining unbilled stay days, including earlier days. Posted charges remain unchanged.</p>
+              <p className="mt-1 text-xs text-slate-500">The new rate applies from Effective From. Earlier unbilled days keep their previous rate. Posted charges remain unchanged.</p>
               <button type="button" disabled={changing} onClick={() => setShowPicker(true)}
                 className="mt-3 rounded-md border border-primary px-3 py-2 text-sm font-medium text-primary hover:bg-primary/5">Select Package</button>
               {pendingPackage && <div className="mt-3 rounded-lg bg-slate-50 p-3">
@@ -120,8 +125,13 @@ export const ModifyPackageModal = ({ admissionName, onClose }: {
                 {modes.length > 0 && <PackagePricingSelector modes={modes} value={pricingMode} onChange={(mode) => { setPricingMode(mode); setPreview(null) }} disabled={changing} />}
                 {previewLoading ? <p className="text-sm text-slate-500">Calculating rate...</p> : preview && <p className="text-sm text-slate-700">{pricingMode} · {formatPrice(preview.periodPrice)} {details?.default_currency || 'BHD'}</p>}
                 {pricingMode === 'Daily' && preview?.source && <p className="mt-1 text-xs text-slate-500">Daily rate source: {preview.source} · Room Type: {details?.admission.admission_service_unit_type || '—'}</p>}
+                <label className="mt-3 block text-sm font-medium text-slate-700">
+                  Effective From <span className="text-red-500">*</span>
+                  <input type="date" required value={effectiveFrom} onChange={(event) => setEffectiveFrom(event.target.value)} disabled={changing}
+                    className="mt-1 block w-full rounded-md border border-slate-300 bg-white px-3 py-2 text-sm" />
+                </label>
                 {servicesDirty && <p className="mt-2 text-xs text-amber-700">Save any Additional Services, Lab Tests or Observation edits with Update Quotation before changing the package.</p>}
-                <button type="button" disabled={changing || previewLoading || !preview || servicesDirty} onClick={applyPackageChange}
+                <button type="button" disabled={changing || previewLoading || !preview || !effectiveFrom || servicesDirty} onClick={applyPackageChange}
                   className="mt-3 rounded-md bg-primary px-4 py-2 text-sm font-medium text-white hover:bg-primary/90 disabled:opacity-50">{changing ? 'Applying...' : 'Apply Package Change'}</button>
               </div>}
               {changeError && <p role="alert" className="mt-2 text-sm text-red-600">{changeError}</p>}

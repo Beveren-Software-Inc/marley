@@ -182,6 +182,8 @@ function NoteMedicationListItem({
 }
 
 interface ClinicalNoteDetailPanelProps {
+  loadNote?: typeof fetchClinicalNote
+  noteOnly?: boolean
   name: string
   onClose: () => void
   /** Slide-over title, e.g. "Patient Progress Note" */
@@ -326,6 +328,8 @@ export function ClinicalNoteDetailPanel({
   name,
   onClose,
   title = 'Clinical Note',
+  loadNote = fetchClinicalNote,
+  noteOnly = false,
   preview,
   onPatientClick,
   onPrev,
@@ -358,7 +362,7 @@ export function ClinicalNoteDetailPanel({
     setDoc(nextPreview ? { ...nextPreview, name } : null)
     setLoading(true)
     setError(null)
-    fetchClinicalNote(name)
+    loadNote(name)
       .then((data) => {
         if (!cancelled) setDoc(mapClinicalNoteDoc(data))
       })
@@ -373,13 +377,13 @@ export function ClinicalNoteDetailPanel({
     return () => {
       cancelled = true
     }
-  }, [name])
+  }, [name, loadNote])
 
   useEffect(() => {
     const source = doc ?? preview
     const patient = source?.patient
     const noteDay = noteCalendarDay(source?.posting_date)
-    if (!patient || !noteDay) {
+    if (noteOnly || !patient || !noteDay) {
       setDayMedications([])
       setMedTypeFilter('All')
       return
@@ -417,6 +421,7 @@ export function ClinicalNoteDetailPanel({
       cancelled = true
     }
   }, [
+    noteOnly,
     doc?.patient,
     doc?.posting_date,
     doc?.inpatient_admission,
@@ -632,7 +637,7 @@ export function ClinicalNoteDetailPanel({
       hasPrev={hasPrev}
       hasNext={hasNext}
       navLabel={navLabel}
-      headerActions={
+      headerActions={noteOnly ? undefined :
         <PrintFormatDropdown
           doctype="Clinical Note"
           docName={name}
@@ -681,7 +686,7 @@ export function ClinicalNoteDetailPanel({
             </div>
           </section>
 
-          <section className={MODAL_SECTION_CLASS}>
+          {!noteOnly && <section className={MODAL_SECTION_CLASS}>
             <div className="mb-3 flex items-center justify-between gap-3 border-b border-slate-100 pb-2">
               <h3 className={`${MODAL_SECTION_TITLE_CLASS} mb-0 border-0 pb-0`}>
                 <Pill className="h-4 w-4 text-emerald-600" strokeWidth={2} />
@@ -767,7 +772,7 @@ export function ClinicalNoteDetailPanel({
                 ) : null}
               </div>
             )}
-          </section>
+          </section>}
 
           <section className={MODAL_SECTION_CLASS}>
             <h3 className={MODAL_SECTION_TITLE_CLASS}>

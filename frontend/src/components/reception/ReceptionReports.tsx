@@ -504,6 +504,8 @@ export function ReceptionReports() {
   const [visitQuery, setVisitQuery] = useState(savedFilters?.visitQuery || '')
   const [visitOptions, setVisitOptions] = useState<LinkFieldOption[]>([])
   const [visitOpen, setVisitOpen] = useState(false)
+  const [receptionist, setReceptionist] = useState('')
+  const [receptionists, setReceptionists] = useState<{ name: string; label: string }[]>([])
   const [loading, setLoading] = useState(false)
   const [loadingPackagePreview, setLoadingPackagePreview] = useState(false)
   const [chargingPackage, setChargingPackage] = useState(false)
@@ -682,6 +684,7 @@ export function ReceptionReports() {
       if (fromDate) params.append('from_date', fromDate)
       if (toDate) params.append('to_date', toDate)
       if (report === 'receipts' && userCostCenter) params.append('cost_center', userCostCenter)
+      if (report === 'receipts' && receptionist) params.append('receptionist', receptionist)
       if (needsAdmission) params.append('admission', resolvedAdmission)
       if (isSoaOp) {
         if (resolvedVisit) params.append('visit', resolvedVisit)
@@ -698,6 +701,7 @@ export function ReceptionReports() {
       const res = await apiRequest<any>(
         `/api/method/healthcare.api.reception_reports.${method}?${params.toString()}`,
       )
+      if (report === 'receipts') setReceptionists(res.receptionists || [])
       setData(res)
     } catch (err) {
       toast.error(err instanceof Error ? err.message : 'Failed to load report')
@@ -918,6 +922,25 @@ export function ReceptionReports() {
           <label className="text-xs font-medium text-slate-500">To Date</label>
           <DateFilterInput value={toDate} onChange={(e) => setToDate(e.target.value)} className="rounded-md border border-slate-300 px-2 py-1.5 text-sm bg-white" />
         </div>
+        {report === 'receipts' && (
+          <div className="flex flex-col gap-1 min-w-[200px]">
+            <label htmlFor="receipt-receptionist" className="text-xs font-medium text-slate-500">Receptionist</label>
+            <select
+              id="receipt-receptionist"
+              value={receptionist}
+              onChange={(e) => { setReceptionist(e.target.value); setData(null) }}
+              className="rounded-md border border-slate-300 px-2 py-1.5 text-sm bg-white"
+            >
+              <option value="">All receptionists</option>
+              {receptionist && !receptionists.some(user => user.name === receptionist) && (
+                <option value={receptionist}>{receptionist}</option>
+              )}
+              {receptionists.map(user => (
+                <option key={user.name} value={user.name}>{user.label}</option>
+              ))}
+            </select>
+          </div>
+        )}
         {needsAdmission && activeAdmission ? (
           <div className="flex flex-col gap-1 min-w-[180px]">
             <label className="text-xs font-medium text-slate-500">Case</label>

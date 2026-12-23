@@ -160,7 +160,7 @@ def _letter_head_for_cost_center(cost_center=None, **seed):
 
 
 @frappe.whitelist()
-def get_patient_receipts_summary(from_date, to_date, cost_center=None):
+def get_patient_receipts_summary(from_date, to_date, cost_center=None, receptionist=None):
 	"""Patient Receipts Summary: OP / Payment Only / IP receipt rows + mode totals."""
 	from healthcare.api.common import resolve_cost_center_filter
 
@@ -169,7 +169,7 @@ def get_patient_receipts_summary(from_date, to_date, cost_center=None):
 
 	resolved_cc = resolve_cost_center_filter(cost_center)
 	if resolved_cc is False:
-		return {"op": [], "payment_only": [], "ip": [], "summary": {}, "grand_total": 0}
+		return {"op": [], "payment_only": [], "ip": [], "summary": {}, "grand_total": 0, "receptionists": []}
 	requested_cc = (cost_center or "").strip()
 
 	pe_meta = frappe.get_meta("Payment Entry")
@@ -188,7 +188,7 @@ def get_patient_receipts_summary(from_date, to_date, cost_center=None):
 		limit_page_length=0,
 	)
 	if not entries:
-		return {"op": [], "payment_only": [], "ip": [], "summary": {}, "grand_total": 0}
+		return {"op": [], "payment_only": [], "ip": [], "summary": {}, "grand_total": 0, "receptionists": []}
 
 	refs = frappe.get_all(
 		"Payment Entry Reference",
@@ -209,6 +209,8 @@ def get_patient_receipts_summary(from_date, to_date, cost_center=None):
 	elif resolved_cc:
 		allowed_cc = {resolved_cc}
 
+	receptionists = {}
+	receptionist = (receptionist or "").strip()
 	sections = {"op": [], "payment_only": [], "ip": []}
 	summary = {}
 	grand_total = 0.0
@@ -244,6 +246,11 @@ def get_patient_receipts_summary(from_date, to_date, cost_center=None):
 					continue
 			elif payment_cc and payment_cc not in allowed_cc:
 				continue
+
+		# Match Received By (Payment Entry owner), after the branch permission filter.
+		receptionists[e.owner] = _full_name(e.owner, name_cache)
+		if receptionist and e.owner != receptionist:
+			continue
 
 		patient = so_patient or _patient_for_customer(e.party, cust_cache)
 		pdisp = _patient_display(patient, pat_cache)
@@ -289,6 +296,10 @@ def get_patient_receipts_summary(from_date, to_date, cost_center=None):
 
 	return {
 		**sections,
+		"receptionists": [
+			{"name": user, "label": label or user}
+			for user, label in sorted(receptionists.items(), key=lambda entry: ((entry[1] or entry[0]).lower(), entry[0]))
+		],
 		"totals": {k: round(sum(flt(r["amount"]) for r in v), 3) for k, v in sections.items()},
 		"summary": {k: round(v, 3) for k, v in sorted(summary.items())},
 		"grand_total": round(grand_total, 3),

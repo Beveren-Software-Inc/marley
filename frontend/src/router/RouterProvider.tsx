@@ -1,4 +1,5 @@
-import { useRoutes, Navigate } from 'react-router-dom'
+import { useRoutes, Navigate, useSearchParams } from 'react-router-dom'
+import { ClinicalNotesAudit } from '../components/reception/ClinicalNotesAudit'
 import { RoleGuard } from './RoleGuard'
 import { LoginPage } from '../pages/Login'
 import { DoctorPage } from '../pages/Doctor'
@@ -24,6 +25,11 @@ import { SHOW_EMPLOYEE_PORTAL } from '../config/features'
 import { useAuth } from '../providers/AuthProvider'
 import { getDefaultRouteForUser } from '../config/permissions'
 
+const DoctorRoute = () => {
+  const [params] = useSearchParams()
+  return params.get('screen') === 'patient-360' ? <ClinicalNotesAudit /> : <DoctorPage />
+}
+
 const EmployeeRoute = () => {
   const { user } = useAuth()
   if (!SHOW_EMPLOYEE_PORTAL) {
@@ -47,7 +53,7 @@ export const RouterProvider = () => {
       path: '/doctor',
       element: (
         <RoleGuard>
-          <DoctorPage />
+          <DoctorRoute />
         </RoleGuard>
       )
     },

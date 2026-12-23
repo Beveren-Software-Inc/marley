@@ -1,0 +1,9 @@
+[
+ {
+  "doctype": "Role",
+  "name": "Patient 360 Viewer",
+  "role_name": "Patient 360 Viewer",
+  "desk_access": 1,
+  "disabled": 0
+ }
+]
