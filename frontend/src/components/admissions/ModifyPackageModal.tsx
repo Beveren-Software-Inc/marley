@@ -1,10 +1,14 @@
 import { useEffect, useMemo, useState } from 'react'
 import { AdmissionOtherServicesTab } from './AdmissionOtherServicesTab'
 import { calculatePackagePrice, changeAdmissionPackage, type AdmissionPackageDetailsResponse, type InpatientPackage, getPackagePricingModes, type RoomPricingMode } from '../../services/inpatientRecords'
+import { fetchDischargeDayRemoval, saveDischargeDayRemoval } from '../../services/dischargeDayRemoval'
 import { PackageSelectionModal } from './PackageSelectionModal'
 import { PackagePricingSelector } from './PackagePricingSelector'
 import { PackageChangeHistory } from './PackageChangeHistory'
 import { toast } from '../../hooks/useToast'
+import { useAuth } from '../../providers/AuthProvider'
+
+const DISCHARGE_DAY_ROLES = ['Service Price Editor', 'System Manager', 'Administrator']
 
 export const ModifyPackageModal = ({ admissionName, onClose }: {
   admissionName: string
@@ -27,6 +31,15 @@ export const ModifyPackageModal = ({ admissionName, onClose }: {
   const [servicesDirty, setServicesDirty] = useState(true)
   const [changeError, setChangeError] = useState('')
   const [refreshKey, setRefreshKey] = useState(0)
+  const { user } = useAuth()
+  const userRoles = user?.roles?.length ? user.roles : [user?.role, user?.role_profile_name].filter(Boolean) as string[]
+  const canManageDischargeDay = userRoles.some((role) => DISCHARGE_DAY_ROLES.includes(role))
+  const [removeDischargeDay, setRemoveDischargeDay] = useState(false)
+  const [dischargeDayReason, setDischargeDayReason] = useState('')
+  const [dischargeDayResult, setDischargeDayResult] = useState('')
+  const [dischargeDayLoading, setDischargeDayLoading] = useState(false)
+  const [dischargeDaySaving, setDischargeDaySaving] = useState(false)
+  const [dischargeDayError, setDischargeDayError] = useState('')
   const modes = useMemo(() => pendingPackage ? getPackagePricingModes(pendingPackage) : [], [pendingPackage])
   const assignedMode = details?.admission.package_pricing_mode
   const latestChange = details?.package_changes?.[0]
@@ -68,6 +81,24 @@ export const ModifyPackageModal = ({ admissionName, onClose }: {
     return () => { cancelled = true }
   }, [pendingPackage, pricingMode, admissionName, details?.admission.company])
 
+  useEffect(() => {
+    if (!canManageDischargeDay) return
+    let cancelled = false
+    setDischargeDayLoading(true)
+    setDischargeDayError('')
+    fetchDischargeDayRemoval(admissionName).then((record) => {
+      if (cancelled) return
+      setRemoveDischargeDay(Boolean(record.remove_day))
+      setDischargeDayReason(record.reason || '')
+      setDischargeDayResult(record.result || '')
+    }).catch((error) => {
+      if (!cancelled) setDischargeDayError(error instanceof Error ? error.message : 'Unable to load discharge day removal')
+    }).finally(() => {
+      if (!cancelled) setDischargeDayLoading(false)
+    })
+    return () => { cancelled = true }
+  }, [admissionName, canManageDischargeDay])
+
   const applyPackageChange = async () => {
     if (!pendingPackage || !preview || !effectiveFrom || servicesDirty || !canChange) return
     setChanging(true)
@@ -83,6 +114,27 @@ export const ModifyPackageModal = ({ admissionName, onClose }: {
     } catch (error) {
       setChangeError(error instanceof Error ? error.message : 'Unable to change package')
     } finally { setChanging(false) }
+  }
+
+  const saveDischargeDay = async () => {
+    const reason = dischargeDayReason.trim()
+    if (!reason) {
+      setDischargeDayError('Reason is required')
+      return
+    }
+    setDischargeDaySaving(true)
+    setDischargeDayError('')
+    try {
+      const record = await saveDischargeDayRemoval(admissionName, removeDischargeDay, reason)
+      setRemoveDischargeDay(Boolean(record.remove_day))
+      setDischargeDayReason(record.reason || reason)
+      setDischargeDayResult(record.result || '')
+      toast.success(record.result || 'Discharge day removal saved')
+    } catch (error) {
+      setDischargeDayError(error instanceof Error ? error.message : 'Unable to save discharge day removal')
+    } finally {
+      setDischargeDaySaving(false)
+    }
   }
 
 
@@ -135,6 +187,51 @@ export const ModifyPackageModal = ({ admissionName, onClose }: {
                   className="mt-3 rounded-md bg-primary px-4 py-2 text-sm font-medium text-white hover:bg-primary/90 disabled:opacity-50">{changing ? 'Applying...' : 'Apply Package Change'}</button>
               </div>}
               {changeError && <p role="alert" className="mt-2 text-sm text-red-600">{changeError}</p>}
+            </section>
+          )}
+          {canManageDischargeDay && (
+            <section className="mb-5 rounded-lg border border-slate-200 p-4" aria-label="Remove Discharge Day From Bill">
+              <h3 className="text-base font-semibold text-slate-900">Remove Discharge Day From Bill</h3>
+              <p className="mt-1 text-xs text-slate-500">This stays available after the quotation is submitted. Saving updates the admission record; the package total is recalculated on the server.</p>
+              {dischargeDayLoading ? (
+                <p className="mt-3 text-sm text-slate-500">Loading discharge day setting...</p>
+              ) : (
+                <>
+                  <label className="mt-3 flex items-center gap-2 text-sm font-medium text-slate-700">
+                    <input
+                      type="checkbox"
+                      checked={removeDischargeDay}
+                      onChange={(event) => setRemoveDischargeDay(event.target.checked)}
+                      disabled={dischargeDaySaving}
+                      className="h-4 w-4 rounded border-slate-300"
+                    />
+                    Remove Discharge Day From Bill
+                  </label>
+                  <label className="mt-3 block text-sm font-medium text-slate-700">
+                    Reason <span className="text-red-500">*</span>
+                    <textarea
+                      required
+                      value={dischargeDayReason}
+                      onChange={(event) => setDischargeDayReason(event.target.value)}
+                      disabled={dischargeDaySaving}
+                      rows={3}
+                      className="mt-1 block w-full rounded-md border border-slate-300 bg-white px-3 py-2 text-sm"
+                    />
+                  </label>
+                  <button
+                    type="button"
+                    disabled={dischargeDaySaving || !dischargeDayReason.trim()}
+                    onClick={() => void saveDischargeDay()}
+                    className="mt-3 rounded-md bg-primary px-4 py-2 text-sm font-medium text-white hover:bg-primary/90 disabled:opacity-50"
+                  >
+                    {dischargeDaySaving ? 'Saving...' : 'Save Discharge Day'}
+                  </button>
+                  {dischargeDayResult && (
+                    <p className="mt-3 rounded-md bg-slate-50 px-3 py-2 text-sm text-slate-700">{dischargeDayResult}</p>
+                  )}
+                </>
+              )}
+              {dischargeDayError && <p role="alert" className="mt-2 text-sm text-red-600">{dischargeDayError}</p>}
             </section>
           )}
           <AdmissionOtherServicesTab
