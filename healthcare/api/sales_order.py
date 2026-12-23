@@ -23,12 +23,17 @@ def get_service_orders(
     limit=50,
     offset=0
 ):
-    """Get list of Sales Orders for services"""
+    """Get list of Sales Orders for services.
+
+    ``limit=0`` returns every matching order. The default remains 50.
+    """
     from healthcare.api.billing_search import billing_search_or_filters
 
     filters = {}
     search_term = (search or "").strip()
     or_filters = billing_search_or_filters(search_term, patient) if search_term else None
+    limit = cint(limit)
+    offset = cint(offset)
 
     if not search_term and reference_name:
         if reference_type:

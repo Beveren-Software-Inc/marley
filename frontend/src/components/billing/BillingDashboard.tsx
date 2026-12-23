@@ -3,7 +3,8 @@ import { useState, useEffect, useRef, useMemo } from 'react'
 
 import { ServiceOrderServiceCell } from './ServiceOrderServiceCell'
 import { 
-  fetchServiceOrders, 
+  fetchServiceOrders,
+  ALL_SERVICE_ORDERS_LIMIT, 
   fetchServiceInvoices,
   fetchServiceOrderSummary,
   fetchInvoiceSummary,
@@ -721,7 +722,7 @@ const handleMakePayment = async (
       const [ordersSummary, invSummary, recentOrdersData, recentInvoicesData] = await Promise.all([
         fetchServiceOrderSummary(scopedReferenceType, scopedReferenceName, effectivePatient, fromDate || undefined, toDate || undefined),
         fetchInvoiceSummary(scopedReferenceType, scopedReferenceName, effectivePatient, fromDate || undefined, toDate || undefined, undefined, shiftFilterActive, effectiveBranchFilter),
-        fetchServiceOrders(scopedReferenceType, scopedReferenceName, effectivePatient, undefined, fromDate || undefined, toDate || undefined),
+        fetchServiceOrders(scopedReferenceType, scopedReferenceName, effectivePatient, undefined, fromDate || undefined, toDate || undefined, undefined, ALL_SERVICE_ORDERS_LIMIT),
         fetchServiceInvoices(scopedReferenceType, scopedReferenceName, effectivePatient, undefined, fromDate || undefined, toDate || undefined, undefined, shiftFilterActive, effectiveBranchFilter),
       ])
 

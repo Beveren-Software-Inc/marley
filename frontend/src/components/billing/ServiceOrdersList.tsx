@@ -3,6 +3,7 @@ import { useState, useEffect } from 'react'
 import {
   fetchServiceOrders,
   fetchServiceOrderSummary,
+  ALL_SERVICE_ORDERS_LIMIT,
   type ServiceOrder,
   type OrderSummary,
 } from '../../services/serviceOrders'
@@ -75,7 +76,8 @@ export const ServiceOrdersList = ({ patient, admission, visit, fromDate, toDate,
           statusFilter,
           fromDate,
           toDate,
-          debouncedCaseSearch || undefined
+          debouncedCaseSearch || undefined,
+          ALL_SERVICE_ORDERS_LIMIT
         ),
         fetchServiceOrderSummary(
           hasCaseSearch ? undefined : scopedReferenceType,

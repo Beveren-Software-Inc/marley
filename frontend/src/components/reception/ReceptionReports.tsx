@@ -169,14 +169,14 @@ function soaInfoCell(label: string, value: string | number | null | undefined) {
   return `<td class="soa-lbl">${label}</td><td class="soa-val">${value ?? ''}</td>`
 }
 
-/** Right half of the last header row: Service Category | IP/OP | Case Branch | branch */
+/** Right half of the last header row: Service Category | IP/OP | Branch | branch */
 function soaCategoryBranchCells(care: 'IP' | 'OP', branch: string | number | null | undefined) {
   return `<td colspan="2" class="soa-cat-wrap"><table class="soa-cat-branch"><colgroup>
       <col class="soa-c-sc"/><col class="soa-c-sv"/><col class="soa-c-cb"/><col class="soa-c-br"/>
     </colgroup><tbody><tr>
       <td class="soa-lbl">Service Category</td>
       <td class="soa-val">${care}</td>
-      <td class="soa-lbl">Case Branch</td>
+      <td class="soa-lbl">Branch</td>
       <td class="soa-val">${branch ?? ''}</td>
     </tr></tbody></table></td>`
 }
