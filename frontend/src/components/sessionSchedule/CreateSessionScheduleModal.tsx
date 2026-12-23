@@ -10,6 +10,7 @@ import {
   fetchSessionScheduleAmount,
   getHealthcareServiceTemplates,
   updateSessionSchedule,
+  uploadSessionScheduleAttachments,
   type CreateSessionScheduleData,
   type HealthcareServiceTemplateOption,
   type SessionSchedule,
@@ -29,6 +30,7 @@ import {
   LOCKED_PRACTITIONER_INPUT_CLASS,
   useLockedLinkedPractitioner,
 } from '../../hooks/useLockedLinkedPractitioner'
+import { PendingSessionAttachments, SessionScheduleAttachments } from './SessionScheduleAttachments'
 import { DateFilterInput } from '../ui/DateFilterInput'
 
 interface CreateSessionScheduleModalProps {
@@ -38,6 +40,7 @@ interface CreateSessionScheduleModalProps {
   initialPatientVisit?: string
   editName?: string
   initialRecord?: SessionSchedule
+  onAttachmentCountChange?: (count: number) => void
 }
 
 function toDateInput(value?: string): string {
@@ -189,6 +192,7 @@ export const CreateSessionScheduleModal = ({
   initialPatientVisit,
   editName,
   initialRecord,
+  onAttachmentCountChange,
 }: CreateSessionScheduleModalProps) => {
   const { mode, activeVisit, activeAdmission, selectedPatient } = useCareContext()
   const isEdit = Boolean(editName)
@@ -214,6 +218,7 @@ export const CreateSessionScheduleModal = ({
         },
   )
 
+  const [pendingFiles, setPendingFiles] = useState<File[]>([])
   const [loading, setLoading] = useState(false)
   const [loadingRecord, setLoadingRecord] = useState(Boolean(editName && !initialRecord))
   const [error, setError] = useState<string | null>(null)
@@ -515,8 +520,15 @@ export const CreateSessionScheduleModal = ({
         await updateSessionSchedule(editName, data)
         toast.success('Session Schedule updated')
       } else {
-        await createSessionSchedule(data)
+        const created = await createSessionSchedule(data)
         toast.success('Session Schedule created successfully')
+        if (pendingFiles.length) {
+          // The session exists now, so a failed file must not keep the form open for a second create.
+          const failed = await uploadSessionScheduleAttachments(created.name, pendingFiles)
+          failed.forEach((f) =>
+            toast.error(`${f.fileName} was not uploaded: ${f.message}. Open ${created.name} to try again.`),
+          )
+        }
       }
       onSuccess?.()
       onClose()
@@ -875,6 +887,15 @@ export const CreateSessionScheduleModal = ({
               placeholder="Optional notes"
               className="w-full rounded-md border border-slate-300 px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-primary"
             />
+          </div>
+
+          <div>
+            <p className="block text-sm font-medium text-slate-700 mb-1">Attachments</p>
+            {isEdit && editName ? (
+              <SessionScheduleAttachments name={editName} onCountChange={onAttachmentCountChange} />
+            ) : (
+              <PendingSessionAttachments files={pendingFiles} onChange={setPendingFiles} disabled={busy} />
+            )}
           </div>
 
           {/* Actions */}

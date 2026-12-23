@@ -77,6 +77,22 @@ def _attach_sales_orders(schedules):
 	return schedules
 
 
+def _attach_attachment_counts(schedules):
+	"""Set ``attachment_count`` on list rows from the File records of each session."""
+	names = [row["name"] for row in schedules if row.get("name")]
+	counts = {}
+	if names:
+		for name in frappe.get_all(
+			"File",
+			filters={"attached_to_doctype": "Session Schedule", "attached_to_name": ["in", names]},
+			pluck="attached_to_name",
+		):
+			counts[name] = counts.get(name, 0) + 1
+	for row in schedules:
+		row["attachment_count"] = counts.get(row.get("name"), 0)
+	return schedules
+
+
 def _patient_care_type_from_schedule(doc):
 	if doc.get("admission_number"):
 		return "IP"
@@ -545,7 +561,7 @@ def get_session_schedules(
 			row["patient_name"] = patient_names.get(row.get("patient_num"))
 
 	return {
-		"data": _attach_sales_orders(schedules),
+		"data": _attach_attachment_counts(_attach_sales_orders(schedules)),
 		"total_count": int(total_count or 0),
 	}
 
@@ -706,6 +722,80 @@ def update_session_schedule_status(session_schedule_name: str, status: str):
 
 	row = session_schedule.as_dict()
 	return _attach_sales_orders([row])[0]
+
+
+def _attachment_row(file_doc):
+	return {
+		"name": file_doc.name,
+		"file_name": file_doc.file_name,
+		"file_url": file_doc.file_url,
+		"file_size": cint(file_doc.file_size),
+		"creation": str(file_doc.creation),
+		"uploaded_by": frappe.utils.get_fullname(file_doc.owner),
+	}
+
+
+@frappe.whitelist()
+def get_session_schedule_attachments(session_schedule_name: str):
+	"""List the files attached to a session the user can read."""
+	doc = frappe.get_doc("Session Schedule", session_schedule_name)
+	doc.check_permission("read")
+	files = frappe.get_all(
+		"File",
+		filters={"attached_to_doctype": "Session Schedule", "attached_to_name": doc.name},
+		fields=["name", "file_name", "file_url", "file_size", "creation", "owner"],
+		order_by="creation desc",
+	)
+	return {
+		"attachments": [_attachment_row(row) for row in files],
+		"can_write": bool(doc.has_permission("write")),
+	}
+
+
+@frappe.whitelist(methods=["POST"])
+def upload_session_schedule_attachment(session_schedule_name: str):
+	"""Attach an uploaded picture / document to a session, always as a private File.
+
+	Allowed on billed (Submitted) sessions too: therapy documents often arrive after
+	billing, and attaching one changes no session or billing field.
+	"""
+	doc = frappe.get_doc("Session Schedule", session_schedule_name)
+	doc.check_permission("write")
+
+	uploaded = frappe.request.files.get("file") if (frappe.request and frappe.request.files) else None
+	if not uploaded:
+		frappe.throw(_("No file uploaded"))
+	content = uploaded.stream.read()
+	if not content:
+		frappe.throw(_("Uploaded file is empty"))
+
+	file_doc = frappe.get_doc(
+		{
+			"doctype": "File",
+			"file_name": uploaded.filename or "attachment",
+			"folder": "Home/Attachments",
+			"attached_to_doctype": "Session Schedule",
+			"attached_to_name": doc.name,
+			"is_private": 1,
+			"content": content,
+		}
+	)
+	file_doc.insert(ignore_permissions=True)
+	if not cint(file_doc.is_private) or not (file_doc.file_url or "").startswith("/private/"):
+		# Raising rolls the File back, so a patient document is never left public.
+		frappe.throw(_("The file could not be stored privately."))
+	return _attachment_row(file_doc)
+
+
+@frappe.whitelist(methods=["POST"])
+def delete_session_schedule_attachment(file_name: str):
+	"""Remove one attachment from a session the user can write."""
+	assert_editing_allowed()
+	file_doc = frappe.get_doc("File", file_name)
+	if file_doc.attached_to_doctype != "Session Schedule":
+		frappe.throw(_("This file is not a session attachment."))
+	frappe.get_doc("Session Schedule", file_doc.attached_to_name).check_permission("write")
+	frappe.delete_doc("File", file_doc.name, ignore_permissions=True)
 
 
 def _draft_zero_amount_schedules():
