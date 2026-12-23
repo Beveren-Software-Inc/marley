@@ -185,6 +185,9 @@ export interface PatientBillingCcBreakdown {
   rows: PatientBillingCcRow[]
 }
 
+/** `0` asks the API for every matching order. The API default remains 50. */
+export const ALL_SERVICE_ORDERS_LIMIT = 0
+
 export async function fetchServiceOrders(
   referenceType?: string,
   referenceName?: string,
@@ -192,7 +195,8 @@ export async function fetchServiceOrders(
   status?: string,
   fromDate?: string,
   toDate?: string,
-  search?: string
+  search?: string,
+  limit?: number
 ): Promise<ServiceOrder[]> {
   const params = new URLSearchParams()
   if (referenceType) params.append('reference_type', referenceType)
@@ -202,6 +206,7 @@ export async function fetchServiceOrders(
   if (fromDate) params.append('from_date', fromDate)
   if (toDate) params.append('to_date', toDate)
   if (search?.trim()) params.append('search', search.trim())
+  if (limit != null) params.append('limit', String(limit))
 
   const response = await fetch(
     `/api/method/healthcare.api.sales_order.get_service_orders?${params.toString()}`
