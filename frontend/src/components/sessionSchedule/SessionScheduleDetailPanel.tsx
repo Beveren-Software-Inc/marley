@@ -1,10 +1,11 @@
 import { useEffect, useMemo, useState, type ReactNode } from 'react'
-import { Building2, Calendar, Clock, FileText, Stethoscope, User } from 'lucide-react'
+import { Building2, Calendar, Clock, FileText, Paperclip, Stethoscope, User } from 'lucide-react'
 import {
   fetchSessionSchedule,
   resolveSessionPractitionerName,
   type SessionSchedule,
 } from '../../services/sessionSchedule'
+import { SessionScheduleAttachments } from './SessionScheduleAttachments'
 import { DetailSlideOver } from '../ui/DetailSlideOver'
 import { PrintFormatDropdown } from '../ui/PrintFormatDropdown'
 import { StatusPill } from '../ui/StatusPill'
@@ -15,6 +16,7 @@ interface SessionScheduleDetailPanelProps {
   onClose: () => void
   preview?: SessionSchedule
   onEdit?: () => void
+  onAttachmentCountChange?: (count: number) => void
 }
 
 function displayValue(value: unknown): string {
@@ -78,6 +80,7 @@ export function SessionScheduleDetailPanel({
   onClose,
   preview,
   onEdit,
+  onAttachmentCountChange,
 }: SessionScheduleDetailPanelProps) {
   const [doc, setDoc] = useState<SessionSchedule | null>(preview ? { ...preview, name } : null)
   const [loading, setLoading] = useState(true)
@@ -238,6 +241,14 @@ export function SessionScheduleDetailPanel({
                 />
               ) : null}
             </div>
+          </section>
+
+          <section className={MODAL_SECTION_CLASS}>
+            <h3 className={MODAL_SECTION_TITLE_CLASS}>
+              <Paperclip className="h-4 w-4 text-emerald-600" strokeWidth={2} />
+              Attachments
+            </h3>
+            <SessionScheduleAttachments name={name} onCountChange={onAttachmentCountChange} />
           </section>
 
           {source.doc_remarks?.trim() ? (
