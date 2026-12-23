@@ -737,14 +737,16 @@ def create_invoice(reference_doctype: str, reference_name: str):
         filters={
             "custom_reference_type": reference_doctype,
             "custom_reference_name": reference_name,
-            # "docstatus": 0,  # Only draft Sales Orders
-            # "status": "Draft"
+            "docstatus": 1,
+            "status": ["not in", ["Closed", "Completed"]],
+            "per_billed": ["<", 100],
         },
-        fields=["name", "company", "customer", "patient"]
+        fields=["name", "company", "customer", "patient"],
+        limit_page_length=0,
     )
     
     if not sales_orders:
-        frappe.throw(_("No draft Sales Orders found for this {0}").format(reference_doctype))
+        frappe.throw(_("No submitted Sales Orders found for this {0}").format(reference_doctype))
     
     # Check if invoice already exists
     existing_invoice = frappe.db.exists(
@@ -764,6 +766,12 @@ def create_invoice(reference_doctype: str, reference_name: str):
             "message": _("Invoice already exists for this {0}").format(reference_doctype)
         }
     
+    from healthcare.api.pos_dispense_return import sales_order_has_billable_qty
+    order_docs = {so.name: frappe.get_doc("Sales Order", so.name) for so in sales_orders}
+    sales_orders = [so for so in sales_orders if sales_order_has_billable_qty(order_docs[so.name])]
+    if not sales_orders:
+        frappe.throw(_("No remaining billable items on submitted Sales Orders for this {0}").format(reference_doctype))
+
     # Get company from first Sales Order
     company = sales_orders[0].company
     
@@ -811,7 +819,7 @@ def create_invoice(reference_doctype: str, reference_name: str):
     header_cc = None
     loaded_sales_orders = []
     for so in sales_orders:
-        sales_order_doc = frappe.get_doc("Sales Order", so.name)
+        sales_order_doc = order_docs[so.name]
         loaded_sales_orders.append(sales_order_doc)
         so_cc = cost_center_from_sales_order(sales_order_doc)
         if not header_cc and so_cc:
@@ -879,7 +887,7 @@ def create_invoice(reference_doctype: str, reference_name: str):
     
     # Link back to all Sales Orders
     for so in sales_orders:
-        sales_order_doc = frappe.get_doc("Sales Order", so.name)
+        sales_order_doc = order_docs[so.name]
         sales_order_doc.custom_invoice_reference = invoice.name
         sales_order_doc.save(ignore_permissions=True)
     

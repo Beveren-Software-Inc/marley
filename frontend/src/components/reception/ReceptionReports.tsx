@@ -154,7 +154,7 @@ function sectionTable(title: string, rows: any[], cols: readonly (readonly [stri
     .map(
       (r) =>
         `<tr>${cols
-          .map(([k]) => `<td${k === 'amount' ? ' class="num"' : ''}>${k === 'amount' ? fmtAmt(r[k]) : r[k] ?? ''}</td>`)
+          .map(([k]) => `<td${k === 'amount' ? ' class="num"' : k === 'rv_no' ? ' style="white-space:nowrap"' : ''}>${k === 'amount' ? fmtAmt(r[k]) : r[k] ?? ''}</td>`)
           .join('')}</tr>`,
     )
     .join('')
@@ -242,7 +242,7 @@ function soaCategoryRows(cats: Record<string, any[]>, opts?: { showDays?: boolea
           const serviceCode = isIp && isMedOrLab ? (isLab ? 'IP-LAB' : 'IP-MED') : (r.item_code ?? '')
           const serviceName =
             isIp && isMedOrLab ? (isLab ? 'Lab Tests' : 'Medicines') : (r.item_name ?? '')
-          return `<tr>${i === 0 ? `<td class="soa-cat" rowspan="${rows.length}">${cat}</td>` : ''}<td>${serviceCode}</td><td>${serviceName}</td><td class="num">${rateCell}</td>${daysCell}<td class="num">${freqCell}</td><td class="num">${fmtAmt(r.amount)}</td></tr>`
+          return `<tr>${i === 0 ? `<td class="soa-cat" rowspan="${rows.length}">${cat}</td>` : ''}<td>${serviceCode}</td><td>${serviceName}</td><td class="num">${rateCell}</td>${daysCell}<td class="num">${freqCell}</td><td class="num">${fmtAmt(Number(r.amount || 0) + Number(r.discount_amount || 0))}</td></tr>`
         })
         .join(''),
     )
@@ -595,10 +595,10 @@ export function ReceptionReports() {
           `/api/resource/Inpatient%20Admission/${encodeURIComponent(resolvedAdmission)}?fields=${encodeURIComponent(fields)}`,
         )
         if (cancelled || !row) return
-        // Match SOA report's admission_date (scheduled_date), then fall back to admitted datetime.
-        const scheduled = (row.scheduled_date || '').toString().slice(0, 10)
-        if (scheduled) {
-          setFromDate(scheduled)
+        // Match the SOA's recorded actual admission date; never alter billing dates.
+        const actual = (row.admitted_datetime || row.admission_date || row.scheduled_date || '').toString().slice(0, 10)
+        if (actual) {
+          setFromDate(actual)
           return
         }
         const dt = resolveAdmissionDateTime(row)
@@ -784,7 +784,11 @@ export function ReceptionReports() {
     if (!data) return null
     const range = fromDate && toDate ? `From Date: ${fromDate} to ${toDate}` : ''
     if (report === 'receipts') {
-      let html = buildLetterhead('Patient Receipts Summary', range)
+      const branch = data.branch || userCostCenter || 'All accessible branches'
+      let html = buildLetterhead('Patient Receipts Summary', `${range}${range ? ' · ' : ''}Branch: ${branch}`)
+      if (Number(data.unassigned_receipts?.count) > 0) {
+        html += `<p role="alert">${data.unassigned_receipts.count} receipts (${fmtAmt(data.unassigned_receipts.amount)} BHD) excluded: branch could not be identified from their saved references.</p>`
+      }
       html += sectionTable('OP', data.op || [], RECEIPT_COLS, data.totals?.op)
       html += sectionTable('Payment Only', data.payment_only || [], RECEIPT_COLS, data.totals?.payment_only)
       html += sectionTable('IP', data.ip || [], RECEIPT_COLS, data.totals?.ip)
