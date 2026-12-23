@@ -170,7 +170,7 @@ export function AdditionalCollectionInvoiceModal({
           setActiveTab('items')
         }
       } catch (error) {
-        if (opts?.verbose) toast.error(error instanceof Error ? error.message : 'Failed to load billable orders')
+        toast.error(error instanceof Error ? error.message : 'Failed to load billable orders')
       } finally {
         setLoadingOrders(false)
       }

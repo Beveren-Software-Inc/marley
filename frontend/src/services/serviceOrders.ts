@@ -1073,9 +1073,14 @@ export async function fetchRelatedSalesOrders(
   referenceType: 'Patient Visit' | 'Inpatient Admission',
   referenceName: string
 ): Promise<RelatedSalesOrder[]> {
+  const csrf = await ensureCSRF()
   const response = await fetch('/api/method/healthcare.api.billing.get_related_sales_orders', {
     method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
+    credentials: 'include',
+    headers: {
+      'Content-Type': 'application/json',
+      ...(csrf ? { 'X-Frappe-CSRF-Token': csrf } : {}),
+    },
     body: JSON.stringify({ reference_type: referenceType, reference_name: referenceName }),
   })
   const data = await response.json()
