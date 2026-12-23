@@ -3578,34 +3578,25 @@ def set_profile_photo():
 
 
 def ensure_file_url_public(file_url):
-	"""If a File is private, move it to /files so other desk users can open it."""
-	file_url = (file_url or "").strip()
-	if not file_url:
-		return file_url
+	"""Return ``file_url`` unchanged.
 
-	names = frappe.get_all("File", filters={"file_url": file_url}, pluck="name")
-	if not names:
-		return file_url
-
-	public_url = file_url
-	for name in names:
-		doc = frappe.get_doc("File", name)
-		if not cint(doc.is_private) and not (doc.file_url or "").startswith("/private/"):
-			public_url = doc.file_url or public_url
-			continue
-		doc.is_private = 0
-		try:
-			doc.save(ignore_permissions=True)
-		except Exception:
-			frappe.log_error(frappe.get_traceback(), "ensure_file_url_public")
-			continue
-		public_url = doc.file_url or public_url
-	return public_url
+	Historically this moved Files to public ``/files/...`` so desk users could
+	open them without File permissions. That exposed patient documents to anyone
+	with the link. Patient / clinical attachments must stay private; logged-in
+	staff open ``/private/files/...`` with their session. Call sites are kept so
+	existing code does not break — they no longer flip privacy.
+	"""
+	return (file_url or "").strip()
 
 
 @frappe.whitelist()
-def upload_public_file():
-	"""Upload an attachment as a public File (/files/...), not /private/files/."""
+def upload_patient_file():
+	"""Upload a patient / clinical attachment as a private File (/private/files/...).
+
+	Requires a logged-in user. Returns ``file_url`` under ``/private/files/...``
+	so the file is not world-readable. Item pictures and website images should
+	use the normal public upload path, not this method.
+	"""
 	if frappe.session.user == "Guest":
 		frappe.throw(_("Not permitted"))
 
@@ -3623,16 +3614,27 @@ def upload_public_file():
 			"doctype": "File",
 			"file_name": filename,
 			"folder": "Home/Attachments",
-			"is_private": 0,
+			"is_private": 1,
 			"content": content,
 		}
 	)
 	file_doc.insert(ignore_permissions=True)
-	if cint(file_doc.is_private) or (file_doc.file_url or "").startswith("/private/"):
-		file_doc.is_private = 0
+	# Guard against site defaults flipping the File public after insert.
+	if not cint(file_doc.is_private) or not (file_doc.file_url or "").startswith("/private/"):
+		file_doc.is_private = 1
 		file_doc.save(ignore_permissions=True)
 	frappe.db.commit()
 	return {"file_url": file_doc.file_url, "name": file_doc.name}
+
+
+@frappe.whitelist()
+def upload_public_file():
+	"""Deprecated alias for :func:`upload_patient_file` (private uploads).
+
+	Kept so older portal builds keep working; all patient attachments must be
+	private. Do not use this for intentional public assets (item/website images).
+	"""
+	return upload_patient_file()
 
 
 @frappe.whitelist()

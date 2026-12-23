@@ -276,7 +276,7 @@ async function ensureUploadCSRFToken(): Promise<string | null> {
   }
 }
 
-/** Upload a file as a public attachment so other users can view it. Returns file_url. */
+/** Upload a patient / clinical attachment as a private File. Returns file_url under /private/files/.... */
 export async function uploadPatientFile(file: File): Promise<string> {
   const csrf = await ensureUploadCSRFToken()
   const form = new FormData()
@@ -285,7 +285,7 @@ export async function uploadPatientFile(file: File): Promise<string> {
 
   // Use current origin so upload works on 127.0.0.1 and live (not only localhost)
   const base = (typeof window !== 'undefined' && window.location?.origin) ? window.location.origin : ''
-  const uploadUrl = `${base}/api/method/healthcare.api.common.upload_public_file`
+  const uploadUrl = `${base}/api/method/healthcare.api.common.upload_patient_file`
 
   const res = await fetch(uploadUrl, {
     method: 'POST',
