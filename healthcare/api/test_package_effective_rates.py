@@ -205,6 +205,7 @@ class EffectiveDraftChargingTest(unittest.TestCase):
             patch.object(charges, "_ms_catch_up_window", return_value={}),
             patch.object(charges, "_make_standalone_package_sales_order", side_effect=["OLD-SO", "NEW-SO"]) as orders,
             patch.object(charges, "record_partial_package_charge") as ledger,
+            patch.object(charges, "_ordered_amount", return_value=None),
             patch.object(charges, "_days_already_billed", return_value=0),
             patch.object(charges, "_", side_effect=lambda text: text),
         ):

@@ -231,6 +231,9 @@ function soaCategoryRows(cats: Record<string, any[]>, opts?: { showDays?: boolea
             name === 'Medicines' ||
             name === 'Lab tests' ||
             name === 'Lab Tests'
+          // Covered rows already carry the full value in amount; it is discounted again in the totals.
+          const isCovered = ['Package Covered Medical Supervision', 'Package included sessions', 'Package-covered Services'].includes(cat)
+          const lineTotal = Number(r.amount || 0) + (isCovered ? 0 : Number(r.discount_amount || 0))
           const isSessions = isIp && ['Services', 'Sessions', 'Package included sessions', 'Package-covered Services'].includes(cat)
           const rateCell = isMedOrLab || r.rate == null ? '—' : isIp && cat === 'Room Charge' ? Number(r.rate).toFixed(2) : fmtAmt(r.rate)
           const daysCell = opts?.showDays
@@ -242,7 +245,7 @@ function soaCategoryRows(cats: Record<string, any[]>, opts?: { showDays?: boolea
           const serviceCode = isIp && isMedOrLab ? (isLab ? 'IP-LAB' : 'IP-MED') : (r.item_code ?? '')
           const serviceName =
             isIp && isMedOrLab ? (isLab ? 'Lab Tests' : 'Medicines') : (r.item_name ?? '')
-          return `<tr>${i === 0 ? `<td class="soa-cat" rowspan="${rows.length}">${cat}</td>` : ''}<td>${serviceCode}</td><td>${serviceName}</td><td class="num">${rateCell}</td>${daysCell}<td class="num">${freqCell}</td><td class="num">${fmtAmt(Number(r.amount || 0) + Number(r.discount_amount || 0))}</td></tr>`
+          return `<tr>${i === 0 ? `<td class="soa-cat" rowspan="${rows.length}">${cat}</td>` : ''}<td>${serviceCode}</td><td>${serviceName}</td><td class="num">${rateCell}</td>${daysCell}<td class="num">${freqCell}</td><td class="num">${fmtAmt(lineTotal)}</td></tr>`
         })
         .join(''),
     )
@@ -720,7 +723,7 @@ export function ReceptionReports() {
     setLoadingPackagePreview(true)
     try {
       const preview = await apiRequest<PackageChargePreview>(
-        `/api/method/healthcare.api.package_charge_to_today.preview_package_charge_to_today?admission=${encodeURIComponent(resolvedAdmission)}`,
+        `/api/method/healthcare.api.package_charge_to_today.preview_package_charge_with_final_price?admission=${encodeURIComponent(resolvedAdmission)}`,
       )
       if (!preview?.can_charge) {
         const msPending = Number(preview?.medical_supervision_days_to_charge || 0)

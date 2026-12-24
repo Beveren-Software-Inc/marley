@@ -708,9 +708,12 @@ def get_package_details(admission_no):
 			'transaction_amount',
 			'currency',
 			'vch_status',
+			'sales_order',
 			'remarks'
 		]
 	)
+	from healthcare.api.package_ledger import mark_cancelled_rows
+	mark_cancelled_rows(packages)
 
 	# Return packages with default currency info
 	return {
@@ -803,9 +806,11 @@ def get_package_detail_dashboard(patient=None):
 	pd_records = frappe.get_all(
 		'Package Detail',
 		filters={'admission_no': admission.name},
-		fields=['name', 'admission_no', 'from_date', 'to_date', 'total_days', 'transaction_amount', 'currency', 'vch_status', 'remarks'],
+		fields=['name', 'admission_no', 'from_date', 'to_date', 'total_days', 'transaction_amount', 'currency', 'vch_status', 'sales_order', 'remarks'],
 		order_by='from_date desc',
 	)
+	from healthcare.api.package_ledger import mark_cancelled_rows
+	mark_cancelled_rows(pd_records)
 	result['package_detail_records'] = pd_records
 
 	return result
@@ -910,12 +915,16 @@ def _resolve_admission_package(admission):
 			return quoted_package, "quotation"
 
 	if frappe.db.has_column("Package Detail", "inpatient_package"):
-		ledger_package = frappe.db.get_value(
+		from healthcare.api.package_ledger import active_rows, mark_cancelled_rows
+
+		ledger_rows = frappe.get_all(
 			"Package Detail",
-			{"admission_no": admission.name, "inpatient_package": ["is", "set"]},
-			"inpatient_package",
+			filters={"admission_no": admission.name, "inpatient_package": ["is", "set"]},
+			fields=["inpatient_package", "sales_order", "vch_status"],
 			order_by="from_date desc, modified desc",
 		)
+		mark_cancelled_rows(ledger_rows)
+		ledger_package = next((row.inpatient_package for row in active_rows(ledger_rows)), None)
 		if ledger_package and frappe.db.exists("Inpatient Package", ledger_package):
 			return ledger_package, "package_detail"
 
@@ -1123,6 +1132,8 @@ def get_admission_package_details(admission_name):
 		fields=detail_fields,
 		order_by="from_date desc, name desc",
 	)
+	from healthcare.api.package_ledger import active_rows, mark_cancelled_rows
+	mark_cancelled_rows(package_details)
 
 	quotations = []
 	if frappe.db.has_column("Quotation", "custom_package") and frappe.db.has_column(
@@ -1148,8 +1159,8 @@ def get_admission_package_details(admission_name):
 			limit_page_length=20,
 		)
 
-	billed_days = sum(cint(row.get("total_days") or 0) for row in package_details)
-	billed_amount = sum(flt(row.get("transaction_amount") or 0) for row in package_details)
+	billed_days = sum(cint(row.get("total_days") or 0) for row in active_rows(package_details))
+	billed_amount = sum(flt(row.get("transaction_amount") or 0) for row in active_rows(package_details))
 
 	return {
 		"admission": {
@@ -1179,7 +1190,7 @@ def get_admission_package_details(admission_name):
 			"billed_days": billed_days,
 			"billed_amount": billed_amount,
 			"stay_days": _admission_stay_days(admission),
-			"package_days_billed": cint(admission.get("package_days_billed") or 0),
+			"package_days_billed": billed_days if package_details else cint(admission.get("package_days_billed") or 0),
 		},
 		"can_change_package": bool(
 			_can_change_admission_package()
