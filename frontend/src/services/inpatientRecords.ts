@@ -1410,6 +1410,57 @@ export async function fetchAdmissionPackageDetails(
   )
 }
 
+export interface PackageReplacementRow {
+  package: string
+  sales_order?: string
+  from_date: string
+  to_date: string
+  days: number
+  amount: number
+}
+
+export interface PackageReplacementPreview {
+  /** False when no charged day is affected and the normal change can be used */
+  required: boolean
+  cancelled?: PackageReplacementRow[]
+  charges?: PackageReplacementRow[]
+  days?: number
+  old_total?: number
+  new_total?: number
+  warnings?: string[]
+  token?: string
+}
+
+type PackageChangeArgs = {
+  admissionName: string
+  packageName: string
+  ratePerDay?: number
+  pricingMode?: RoomPricingMode
+  effectiveFrom: string
+}
+
+const packageChangeBody = (args: PackageChangeArgs): Record<string, string> => ({
+  admission_name: args.admissionName,
+  package_name: args.packageName,
+  effective_from: args.effectiveFrom,
+  ...(args.pricingMode ? { pricing_mode: args.pricingMode } : {}),
+  ...(args.ratePerDay != null && Number.isFinite(args.ratePerDay) ? { rate_per_day: String(args.ratePerDay) } : {}),
+})
+
+/** What a backdated change would cancel and charge again. Nothing is saved. */
+export async function previewPackageReplacement(args: PackageChangeArgs): Promise<PackageReplacementPreview> {
+  return await apiRequest<PackageReplacementPreview>(
+    `/api/method/healthcare.api.package_replacement.preview_replacement?${new URLSearchParams(packageChangeBody(args))}`
+  )
+}
+
+export async function replacePackage(args: PackageChangeArgs, token: string): Promise<AdmissionPackageDetailsResponse> {
+  return await apiRequest<AdmissionPackageDetailsResponse>(
+    '/api/method/healthcare.api.package_replacement.replace_package',
+    { method: 'POST', body: JSON.stringify({ ...packageChangeBody(args), token }) }
+  )
+}
+
 /** Change (or assign) the active package on an admission. Use `__custom__` for a bespoke daily rate. */
 export async function changeAdmissionPackage(
   admissionName: string,

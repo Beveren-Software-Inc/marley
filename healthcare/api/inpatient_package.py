@@ -398,11 +398,11 @@ def calculate_package_price(
 
 	if pricing_mode:
 		from healthcare.api.room_package_pricing import resolve_room_package_price
-		if admission_name and pricing_mode == "Daily":
-			from healthcare.api.room_package_pricing import daily_room_package_price
+		if admission_name:
 			admission = frappe.get_doc("Inpatient Admission", admission_name)
 			admission.check_permission("read")
-			return daily_room_package_price(admission.get("admission_service_unit_type"), days, admission.company)
+			company = admission.company
+			service_unit_type = service_unit_type or admission.get("admission_service_unit_type")
 		return resolve_room_package_price(pricing_mode, package_name, days, company, service_unit_type)
 
 	package = frappe.get_doc("Inpatient Package", package_name)
