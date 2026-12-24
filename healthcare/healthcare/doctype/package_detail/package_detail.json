@@ -146,7 +146,7 @@
    "fieldname": "vch_status",
    "fieldtype": "Select",
    "label": "VCH Status",
-   "options": "\nOpen\nClosed"
+   "options": "\nOpen\nClosed\nCancelled"
   },
   {
    "fieldname": "column_break_gurl",
@@ -168,7 +168,7 @@
  "grid_page_length": 50,
  "index_web_pages_for_search": 1,
  "links": [],
- "modified": "2025-12-23 15:15:05.548550",
+ "modified": "2026-12-24 12:00:00",
  "modified_by": "Administrator",
  "module": "Healthcare",
  "name": "Package Detail",

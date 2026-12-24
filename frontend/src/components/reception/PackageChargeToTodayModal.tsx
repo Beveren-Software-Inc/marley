@@ -22,6 +22,10 @@ export interface PackageChargePreview {
   remaining_days_after?: number | null
   amount_per_day?: number
   amount?: number
+  /** Room price after the site's pricing rules; false when it can only be known on saving */
+  final_price_known?: boolean
+  final_amount?: number
+  final_amount_per_day?: number
   from_date?: string | null
   to_date?: string | null
   service_unit?: string | null
@@ -104,6 +108,12 @@ export function PackageChargeToTodayModal({
   const formatMoney = useFormatMoney()
   const days = Math.max(0, Number(preview?.days_to_charge || 0))
   const msDays = Math.max(0, Number(preview?.medical_supervision_days_to_charge || 0))
+  const standardAmount = Number(preview?.amount || 0)
+  const roomAmount = preview?.final_price_known ? Number(preview.final_amount || 0) : standardAmount
+  const roomPerDay = preview?.final_price_known
+    ? Number(preview.final_amount_per_day || 0)
+    : Number(preview?.amount_per_day || 0)
+  const priceChanged = Math.abs(roomAmount - standardAmount) > 0.005
   const packageTitle = preview?.package_name || preview?.package || DASH
   const showPackageCode = Boolean(
     preview?.package_name && preview?.package && preview.package_name !== preview.package,
@@ -196,7 +206,7 @@ export function PackageChargeToTodayModal({
               <div className="flex items-center justify-between gap-3 px-4 py-2.5 text-sm">
                 <span className="text-emerald-900/80">Package / room per day</span>
                 <span className="font-semibold text-emerald-950 tabular-nums">
-                  {formatMoney(Number(preview.amount_per_day || 0))}
+                  {formatMoney(roomPerDay)}
                 </span>
               </div>
               <div className="flex items-center justify-between gap-3 border-t border-emerald-200/80 bg-white/60 px-4 py-3">
@@ -204,9 +214,19 @@ export function PackageChargeToTodayModal({
                   Package now · {days} day{days === 1 ? '' : 's'}
                 </span>
                 <span className="text-lg font-semibold text-emerald-700 tabular-nums">
-                  {formatMoney(Number(preview.amount || 0))}
+                  {formatMoney(roomAmount)}
                 </span>
               </div>
+              {priceChanged ? (
+                <p className="border-t border-amber-200 bg-amber-50 px-4 py-2 text-xs text-amber-900">
+                  A pricing rule changes this charge. Before the rule: {formatMoney(standardAmount)} (
+                  {formatMoney(Number(preview.amount_per_day || 0))} per day).
+                </p>
+              ) : preview.final_price_known === false ? (
+                <p className="border-t border-amber-200 bg-amber-50 px-4 py-2 text-xs text-amber-900">
+                  The final amount may differ, because pricing rules apply when the orders are saved.
+                </p>
+              ) : null}
             </div>
           ) : null}
 
