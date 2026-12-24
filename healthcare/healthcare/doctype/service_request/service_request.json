@@ -379,7 +379,8 @@
    "fieldname": "inpatient_record",
    "fieldtype": "Link",
    "label": "Inpatient Admission",
-   "options": "Inpatient Admission"
+   "options": "Inpatient Admission",
+   "search_index": 1
   },
   {
    "fetch_from": "patient.inpatient_status",
@@ -766,7 +767,7 @@
    "link_fieldname": "service_request"
   }
  ],
- "modified": "2026-12-03 12:55:00.000000",
+ "modified": "2026-12-24 14:45:00.000000",
  "modified_by": "Administrator",
  "module": "Healthcare",
  "name": "Service Request",

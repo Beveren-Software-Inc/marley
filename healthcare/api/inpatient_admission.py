@@ -1204,7 +1204,7 @@ def get_admission_package_details(admission_name):
 def change_admission_package(admission_name, package_name, rate_per_day=None, pricing_mode=None, effective_from=None):
 	"""Change package pricing, optionally from a dated unbilled stay day."""
 	from healthcare.api.package_change_history import record_package_change
-	from healthcare.api.room_package_pricing import resolve_room_package_price, daily_room_package_price
+	from healthcare.api.room_package_pricing import resolve_room_package_price
 
 	_assert_can_change_admission_package()
 	assert_editing_allowed()
@@ -1245,8 +1245,6 @@ def change_admission_package(admission_name, package_name, rate_per_day=None, pr
 			frappe.throw(_("Rate per day is required for a custom package"))
 	else:
 		pricing = resolve_room_package_price(mode, package_name, 1, admission.company)
-		if mode == "Daily" and (pricing_mode or admission.get("admission_service_unit_type")):
-			pricing = daily_room_package_price(admission.get("admission_service_unit_type"), 1, admission.company)
 		new_key = package_name
 		new_label = _package_display_name(new_key)
 		standard_package, rate = 1, pricing["daily_rate"]
