@@ -110,8 +110,12 @@ class Discharge(Document):
 		if self.admission:
 			admission = frappe.get_doc("Inpatient Admission", self.admission)
 			legacy_import = getattr(self.flags, "from_legacy_import", False)
+			# Admission is already Discharged when the forced "Discharge Without Finance"
+			# action freed the bed earlier: its pending orders / unbilled services /
+			# nursing tasks were bypassed there, so do not block finance again here.
+			already_discharged = (admission.status or "").strip() == "Discharged"
 
-			if not legacy_import:
+			if not legacy_import and not already_discharged:
 				# Validate before discharge
 				validate_nursing_tasks(admission)
 				validate_inpatient_invoicing(admission)
