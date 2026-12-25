@@ -1096,7 +1096,8 @@ def check_and_generate_file_number(patient):
 		return {"file_number": patient_doc.name}
 
 
-def validate_incompleted_service_requests(inpatient_record):
+def get_incomplete_service_requests(inpatient_record):
+	"""Names of this admission's submitted Service Requests that are not completed yet."""
 	filters = {
 		"patient": inpatient_record.patient,
 		"inpatient_record": inpatient_record.name,
@@ -1104,7 +1105,11 @@ def validate_incompleted_service_requests(inpatient_record):
 		"status": ["not in", ["completed-Request Status"]],
 	}
 
-	service_requests = frappe.db.get_list("Service Request", filters=filters, pluck="name")
+	return frappe.db.get_list("Service Request", filters=filters, pluck="name")
+
+
+def validate_incompleted_service_requests(inpatient_record):
+	service_requests = get_incomplete_service_requests(inpatient_record)
 	if service_requests and len(service_requests) > 0:
 		service_requests = [
 			get_link_to_form("Service Request", service_request) for service_request in service_requests

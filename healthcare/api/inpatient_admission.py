@@ -3491,21 +3491,25 @@ def _assert_discharge_checklist_finance_pending_only(discharge_doc) -> None:
 def _mark_admission_discharged_keeping_draft(admission_name: str, discharge_doc) -> None:
 	"""Set admission (and patient) to Discharged without submitting the Discharge draft.
 
-	Skips unbilled-services validation so finance can finish billing later.
+	This is the forced "Discharge Without Finance" path: every pre-discharge check is
+	bypassed on purpose (unbilled services, pending Service Requests / orders and
+	mandatory Nursing Tasks) so the patient can leave and the bed is freed even when
+	billing or clinical work is still outstanding. Pending items are left untouched
+	(never cancelled) and listed on the admission timeline for later follow-up.
 	"""
 	from frappe.utils import now_datetime
 	from healthcare.healthcare.doctype.inpatient_admission.inpatient_admission import (
 		check_out_inpatient,
-		validate_incompleted_service_requests,
+		get_incomplete_service_requests,
 	)
-	from healthcare.healthcare.utils import validate_nursing_tasks
+	from healthcare.healthcare.utils import get_pending_mandatory_nursing_tasks
 
 	admission = frappe.get_doc("Inpatient Admission", admission_name)
 	if (admission.status or "").strip() == "Discharged":
 		return
 
-	validate_nursing_tasks(admission)
-	validate_incompleted_service_requests(admission)
+	pending_orders = get_incomplete_service_requests(admission)
+	pending_nursing_tasks = get_pending_mandatory_nursing_tasks(admission)
 
 	check_out_inpatient(admission)
 	admission.discharge_datetime = discharge_doc.get("discharge_date") or now_datetime()
@@ -3523,11 +3527,34 @@ def _mark_admission_discharged_keeping_draft(admission_name: str, discharge_doc)
 			"Discharged",
 		)
 
+	_add_discharged_without_finance_note(admission, pending_orders, pending_nursing_tasks)
+
 	from healthcare.healthcare.doctype.patient_follow_up.patient_follow_up import (
 		create_patient_follow_up_from_discharge,
 	)
 
 	create_patient_follow_up_from_discharge(admission_name, discharge_doc=discharge_doc)
+
+
+def _add_discharged_without_finance_note(admission, pending_orders, pending_nursing_tasks) -> None:
+	"""Keep an audit trail of what the forced discharge bypassed."""
+	if not pending_orders and not pending_nursing_tasks:
+		return
+
+	skipped = []
+	if pending_orders:
+		skipped.append(_("Orders still pending: {0}").format(", ".join(pending_orders)))
+	if pending_nursing_tasks:
+		skipped.append(
+			_("Nursing Tasks still pending: {0}").format(", ".join(pending_nursing_tasks))
+		)
+
+	admission.add_comment(
+		"Comment",
+		_("Discharged without finance - pre-discharge validations bypassed. {0}").format(
+			"; ".join(skipped)
+		),
+	)
 
 
 def _prepare_discharge_doc_for_action(admission_name, discharge_data):

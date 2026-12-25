@@ -1291,22 +1291,27 @@ def create_healthcare_service_unit_tree_root(doc, method=None):
 	insert_record(record)
 
 
-def validate_nursing_tasks(document):
-	if not frappe.db.get_single_value("Healthcare Settings", "validate_nursing_checklists"):
-		return True
-
+def get_pending_mandatory_nursing_tasks(document):
+	"""List mandatory Nursing Tasks still open for this document (no settings gate)."""
 	filters = {
 		"reference_name": document.name,
 		"mandatory": 1,
 		"status": ["not in", ["Completed", "Cancelled"]],
 	}
-	tasks = frappe.get_all("Nursing Task", filters=filters)
+	return frappe.get_all("Nursing Task", filters=filters, pluck="name")
+
+
+def validate_nursing_tasks(document):
+	if not frappe.db.get_single_value("Healthcare Settings", "validate_nursing_checklists"):
+		return True
+
+	tasks = get_pending_mandatory_nursing_tasks(document)
 	if not tasks:
 		return True
 
 	frappe.throw(
 		_("Please complete linked Nursing Tasks before submission: {}").format(
-			", ".join(get_link_to_form("Nursing Task", task.name) for task in tasks)
+			", ".join(get_link_to_form("Nursing Task", task) for task in tasks)
 		)
 	)
 
