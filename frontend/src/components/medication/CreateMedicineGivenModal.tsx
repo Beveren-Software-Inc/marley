@@ -274,6 +274,12 @@ export const CreateMedicineGivenModal = ({
   const selectedBlockedReason = selectedOrderLine
     ? medicineGiveBlockedReason(selectedOrderLine, givenDay, parentEndDateFor(selectedOrderLine))
     : null
+  // Nurses only choose from medicines that can be given on `givenDay`: discontinued,
+  // stopped, on-hold, ended and long-acting lines are hidden instead of listed disabled.
+  const giveableOrders = prescriptionOrders.filter(
+    (o) => !medicineGiveBlockedReason(o, givenDay, parentEndDateFor(o)),
+  )
+  const hiddenMedicineCount = prescriptionOrders.length - giveableOrders.length
   const medicineFromDate = (selectedOrderLine?.date || selectedRx?.start_date || '').trim()
   const medicineToDate = (selectedOrderLine?.end_date || selectedRx?.end_date || '').trim()
   const medicineFieldLabel =
@@ -1044,29 +1050,36 @@ export const CreateMedicineGivenModal = ({
                   setSelectedOrder(next)
                 }}
                 className="w-full rounded-lg border border-slate-300 px-3 py-2.5 text-sm focus:border-emerald-500 focus:ring-1 focus:ring-emerald-500"
-                disabled={loading || !orders.length}
+                disabled={loading || !giveableOrders.length}
               >
                 <option value="">
-                  {isPrn && prescriptionOrders.length === 0
-                    ? 'No PRN medicines on current prescriptions'
-                    : 'Select medicine...'}
+                  {giveableOrders.length
+                    ? 'Select medicine...'
+                    : isPrn && prescriptionOrders.length === 0
+                      ? 'No PRN medicines on current prescriptions'
+                      : 'No medicine available to give'}
                 </option>
-                {prescriptionOrders.map((o) => {
-                  const blocked = medicineGiveBlockedReason(o, givenDay, parentEndDateFor(o))
+                {giveableOrders.map((o) => {
                   const pmo = prescriptionNameFromOrder(o, '')
                   return (
-                    <option key={o.name} value={o.name} disabled={Boolean(blocked)}>
+                    <option key={o.name} value={o.name}>
                       {o.drug_name || o.drug} – {o.dosage}
                       {o.patient_frequency || o.written_frequency || o.frequency
                         ? ` · ${o.patient_frequency || o.written_frequency || o.frequency}`
                         : ''}
                       {pmo ? ` · ${pmo}` : ''}
                       {o.is_prn === 1 ? ' (PRN)' : ''}
-                      {blocked ? ` — ${blocked}` : ''}
                     </option>
                   )
                 })}
               </select>
+              {hiddenMedicineCount > 0 ? (
+                <p className="text-xs text-slate-500">
+                  {hiddenMedicineCount} unavailable medicine
+                  {hiddenMedicineCount === 1 ? '' : 's'} hidden (discontinued, stopped, on hold,
+                  ended or long acting).
+                </p>
+              ) : null}
               {selectedBlockedReason ? (
                 <p className="text-xs text-amber-700">{selectedBlockedReason}</p>
               ) : null}
