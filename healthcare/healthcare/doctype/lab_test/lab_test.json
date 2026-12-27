@@ -89,6 +89,7 @@
   "sb_customresult",
   "custom_result",
   "result_flag",
+  "manual_result_override",
   "payment_section",
   "amount",
   "discount_margin",
@@ -1280,6 +1281,17 @@
    "read_only": 1
   },
   {
+   "allow_on_submit": 1,
+   "default": "0",
+   "description": "The user typed this result by hand instead of accepting the formula value. Panel formulas leave it alone until the override is cleared from the Lab Request screen.",
+   "fieldname": "manual_result_override",
+   "fieldtype": "Check",
+   "label": "Manual Result Override",
+   "no_copy": 1,
+   "print_hide": 1,
+   "read_only": 1
+  },
+  {
    "default": "0",
    "fieldname": "sample_collected",
    "fieldtype": "Check",
@@ -1314,7 +1326,7 @@
    "link_fieldname": "reference_name"
   }
  ],
- "modified": "2026-10-15 16:40:21.365646",
+ "modified": "2026-12-27 12:00:00.000000",
  "modified_by": "Administrator",
  "module": "Healthcare",
  "name": "Lab Test",

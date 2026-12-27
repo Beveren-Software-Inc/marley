@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useState, type MouseEvent, type ReactNode } from 'react'
 import { createPortal } from 'react-dom'
-import { ArrowDown, ArrowUp, ChevronDown, ChevronUp, Droplet, FlaskConical, Paperclip, X } from 'lucide-react'
+import { ArrowDown, ArrowUp, ChevronDown, ChevronUp, Droplet, FlaskConical, Paperclip, Pencil, RotateCcw, X } from 'lucide-react'
 import { fetchLabRequestReview,
   type LabRequestReview,
   type LabRequestReviewGroup,
@@ -295,6 +295,12 @@ export function LabRequestReviewModal({
   /** Draft inline results keyed by Lab Test name. */
   const [pendingResults, setPendingResults] = useState<Record<string, string>>({})
   const [pendingSpecimen, setPendingSpecimen] = useState<Record<string, string>>({})
+  /**
+   * Formula-calculated results unlocked with the pencil for this session, keyed by
+   * Lab Test name. Unlocking alone allows typing; the override is persisted on
+   * Lab Test.manual_result_override when the value is saved.
+   */
+  const [manualUnlocked, setManualUnlocked] = useState<Record<string, boolean>>({})
   const [savingResultFor, setSavingResultFor] = useState<string | null>(null)
 
   const [sampleModalLabTest, setSampleModalLabTest] = useState<LabTest | null>(null)
@@ -372,6 +378,7 @@ export function LabRequestReviewModal({
       customResult: string,
       status?: string,
       resultFlag?: string | null,
+      manualOverride?: number,
     ) => {
     setReview((prev) => {
       if (!prev) return prev
@@ -386,6 +393,9 @@ export function LabRequestReviewModal({
                   custom_result: customResult,
                   ...(status ? { lab_test_status: status } : {}),
                   ...(resultFlag !== undefined ? { result_flag: resultFlag || '' } : {}),
+                  ...(manualOverride !== undefined
+                    ? { manual_result_override: manualOverride }
+                    : {}),
                 }
               : t
           ),
@@ -446,12 +456,14 @@ export function LabRequestReviewModal({
   )
 
   const saveInlineResult = useCallback(
-    async (test: LabRequestReviewTest) => {
+    async (test: LabRequestReviewTest, opts?: { manualOverride?: number; value?: string }) => {
       const name = test.lab_test
       if (!name) return
-      const value = rawResultValue(test).trim()
+      const value = (opts?.value ?? rawResultValue(test)).trim()
       const original = stripHtml(String(test.custom_result || ''))
-      if (value === original) {
+      const manualFlag = opts?.manualOverride
+      const storedFlag = Number(test.manual_result_override) === 1 ? 1 : 0
+      if (value === original && (manualFlag === undefined || manualFlag === storedFlag)) {
         setPendingResults((prev) => {
           const next = { ...prev }
           delete next[name]
@@ -486,11 +498,33 @@ export function LabRequestReviewModal({
           custom_result: value,
           submit: false,
           sibling_results: siblingResults,
+          ...(manualFlag !== undefined ? { manual_override: manualFlag } : {}),
         })
-        patchTestResult(name, value, saved.status, saved.result_flag)
+        // Prefer what the server actually stored (a formula may have rewritten it).
+        const savedValue = saved.custom_result != null ? String(saved.custom_result) : value
+        const savedOverride =
+          saved.manual_result_override != null ? Number(saved.manual_result_override) : manualFlag
+        patchTestResult(name, savedValue, saved.status, saved.result_flag, savedOverride)
         applyCalculatedUpdates(saved.calculated_updates)
         showLabTestRuleFeedback(saved)
-        toast.success(`Result saved for ${test.test_name || test.test_code}`)
+        if (manualFlag === 0) {
+          // Handed back to the formula: drop the session unlock so the pencil shows again.
+          setManualUnlocked((prev) => {
+            const next = { ...prev }
+            delete next[name]
+            return next
+          })
+          setPendingResults((prev) => {
+            const next = { ...prev }
+            delete next[name]
+            return next
+          })
+        }
+        toast.success(
+          manualFlag === 0
+            ? `Calculated value restored for ${test.test_name || test.test_code}`
+            : `Result saved for ${test.test_name || test.test_code}`
+        )
       } catch (e) {
         toast.error(e instanceof Error ? e.message : 'Failed to save result')
       } finally {
@@ -589,6 +623,7 @@ export function LabRequestReviewModal({
         setReview({ ...data, groups: sortLabRequestReviewGroups(data.groups || []) })
         setPendingResults({})
         setPendingSpecimen({})
+        setManualUnlocked({})
         setSelectedTemplate((prev) => prev || data.groups[0]?.template || null)
       })
       .catch((err) => {
@@ -703,21 +738,41 @@ export function LabRequestReviewModal({
     [formulaLines]
   )
 
+  /** Value the panel formula produces for this test right now ('' when not computable). */
+  const formulaValueForTest = useCallback(
+    (test: LabRequestReviewTest) =>
+      formulaComputed.get(labResultNameKey(test.test_name)) ||
+      formulaComputed.get(labResultNameKey(test.template)) ||
+      formulaComputed.get(labResultNameKey(test.test_code)) ||
+      '',
+    [formulaComputed]
+  )
+
+  /** Formula target the user pinned by hand (pencil) — its value beats the formula. */
+  const isManualOverride = useCallback(
+    (test: LabRequestReviewTest) =>
+      Number(test.manual_result_override) === 1 ||
+      Boolean(test.lab_test && manualUnlocked[test.lab_test]),
+    [manualUnlocked]
+  )
+
   const getResultValue = useCallback(
     (test: LabRequestReviewTest) => {
       const name = test.lab_test
       const line = formulaTargetForTest(test)
-      const computed =
-        formulaComputed.get(labResultNameKey(test.test_name)) ||
-        formulaComputed.get(labResultNameKey(test.template)) ||
-        formulaComputed.get(labResultNameKey(test.test_code))
+      const computed = formulaValueForTest(test)
       if (line) {
+        if (isManualOverride(test)) {
+          // Hand-typed value: pending draft first, else the saved result.
+          if (name && name in pendingResults) return pendingResults[name]
+          return stripHtml(String(test.custom_result || '')) || computed || ''
+        }
         if (name && name in pendingResults && !line.readonly) return pendingResults[name]
         return computed || stripHtml(String(test.custom_result || ''))
       }
       return rawResultValue(test)
     },
-    [pendingResults, formulaTargetForTest, formulaComputed, rawResultValue]
+    [pendingResults, formulaTargetForTest, formulaValueForTest, isManualOverride, rawResultValue]
   )
 
   const hideChildCollectSample = Boolean(review?.remove_collect_sample_button_from_child_test)
@@ -1204,8 +1259,13 @@ export function LabRequestReviewModal({
                             canEditLabTestResultForRow(resultStub, userRole)
                           const resultValue = getResultValue(test)
                           const formulaLine = formulaTargetForTest(test)
-                          const isFormulaReadonly = Boolean(formulaLine?.readonly)
+                          const formulaReadonlyLine = Boolean(formulaLine?.readonly)
                           const isSaving = savingResultFor === test.lab_test
+                          // Pencil: a calculated result can be unlocked and typed by hand.
+                          const manualOverride = formulaReadonlyLine && isManualOverride(test)
+                          const isFormulaReadonly = formulaReadonlyLine && !manualOverride
+                          const calculatedValue = formulaValueForTest(test)
+                          const canUsePencil = formulaReadonlyLine && canEditResult && !isSaving
                           // Attach / upload is allowed before and after sample collection —
                           // unlike result entry, which waits for the collected sample.
                           const canAttachDoc =
@@ -1307,6 +1367,7 @@ export function LabRequestReviewModal({
                                   </ActionBtn>
                                   )
                                 ) : singleLine ? (
+                                  <div className="relative">
                                   <input
                                     type="text"
                                     data-lab-result-nav={test.lab_test || test.template}
@@ -1315,10 +1376,12 @@ export function LabRequestReviewModal({
                                     placeholder={isFormulaReadonly ? 'Calculated…' : 'Enter result…'}
                                     title={
                                       isFormulaReadonly
-                                        ? `Calculated: ${formulaLine?.formula || 'formula'}`
-                                        : canEditResult
-                                          ? 'Enter result. ↑/↓ move between fields; Enter or leave field to save'
-                                          : 'Result locked for this test'
+                                        ? `Calculated: ${formulaLine?.formula || 'formula'}. Click the pencil to type your own value.`
+                                        : manualOverride
+                                          ? `Manual value (formula: ${formulaLine?.formula || 'formula'}). Leave field to save.`
+                                          : canEditResult
+                                            ? 'Enter result. ↑/↓ move between fields; Enter or leave field to save'
+                                            : 'Result locked for this test'
                                     }
                                     onChange={(e) => {
                                       if (isFormulaReadonly) return
@@ -1329,7 +1392,14 @@ export function LabRequestReviewModal({
                                     }}
                                     onBlur={() => {
                                       if (isFormulaReadonly) return
-                                      void saveInlineResult(test)
+                                      // Unlocking alone changes nothing: only a typed draft
+                                      // pins the value against the formula.
+                                      const typed =
+                                        !!test.lab_test && test.lab_test in pendingResults
+                                      void saveInlineResult(
+                                        test,
+                                        manualOverride && typed ? { manualOverride: 1 } : undefined
+                                      )
                                     }}
                                     onKeyDown={(e) => {
                                       if (e.key === 'Enter') {
@@ -1356,8 +1426,63 @@ export function LabRequestReviewModal({
                                       next.focus()
                                       next.select()
                                     }}
-                                    className="w-full rounded-md border border-dashed border-slate-300 bg-white px-2 py-1 text-xs text-slate-800 placeholder:text-slate-400 focus:border-teal-400 focus:outline-none focus:ring-2 focus:ring-teal-500/20 disabled:cursor-not-allowed disabled:bg-slate-50 disabled:text-slate-500"
+                                    className={`w-full rounded-md border px-2 py-1 text-xs text-slate-800 placeholder:text-slate-400 focus:border-teal-400 focus:outline-none focus:ring-2 focus:ring-teal-500/20 disabled:cursor-not-allowed disabled:bg-slate-50 disabled:text-slate-500 ${
+                                      canUsePencil ? 'pr-6' : ''
+                                    } ${
+                                      manualOverride
+                                        ? 'border-amber-400 bg-amber-50/60'
+                                        : 'border-dashed border-slate-300 bg-white'
+                                    }`}
                                   />
+                                  {canUsePencil ? (
+                                    <button
+                                      type="button"
+                                      title={
+                                        manualOverride
+                                          ? `Back to the calculated value${calculatedValue ? ` (${calculatedValue})` : ''}`
+                                          : 'Edit manually — type your own value instead of the formula'
+                                      }
+                                      aria-label={
+                                        manualOverride
+                                          ? 'Back to the calculated value'
+                                          : 'Edit this calculated result manually'
+                                      }
+                                      disabled={manualOverride && !calculatedValue}
+                                      onClick={(e) => {
+                                        e.stopPropagation()
+                                        const name = test.lab_test
+                                        if (!name) return
+                                        if (manualOverride) {
+                                          // Hand the field back to the formula.
+                                          void saveInlineResult(test, {
+                                            manualOverride: 0,
+                                            value: calculatedValue,
+                                          })
+                                          return
+                                        }
+                                        setManualUnlocked((prev) => ({ ...prev, [name]: true }))
+                                        window.setTimeout(() => {
+                                          const el = document.querySelector<HTMLInputElement>(
+                                            `input[data-lab-result-nav="${name}"]`
+                                          )
+                                          el?.focus()
+                                          el?.select()
+                                        }, 0)
+                                      }}
+                                      className={`absolute right-1 top-1/2 inline-flex h-4 w-4 -translate-y-1/2 items-center justify-center rounded disabled:cursor-not-allowed disabled:opacity-40 ${
+                                        manualOverride
+                                          ? 'text-amber-700 hover:bg-amber-100'
+                                          : 'text-slate-400 hover:bg-slate-100 hover:text-teal-700'
+                                      }`}
+                                    >
+                                      {manualOverride ? (
+                                        <RotateCcw className="h-3 w-3" aria-hidden />
+                                      ) : (
+                                        <Pencil className="h-3 w-3" aria-hidden />
+                                      )}
+                                    </button>
+                                  ) : null}
+                                  </div>
                                 ) : (
                                   <span className="text-[10px] italic text-violet-600">— multiple —</span>
                                 )}

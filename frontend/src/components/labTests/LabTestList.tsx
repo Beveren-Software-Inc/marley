@@ -5487,10 +5487,11 @@ export const LabTestList = ({
         </div>
         {deleteLabTestTarget?.service_request ? (
           <p className="text-sm leading-relaxed text-slate-600">
-            If this is the only test on lab request{' '}
-            <span className="font-semibold text-slate-800">{deleteLabTestTarget.service_request}</span>, the lab
-            request and linked billing will also be removed. Patient credit is recorded only when payment was
-            actually received for the order.
+            The test is removed from lab request{' '}
+            <span className="font-semibold text-slate-800">{deleteLabTestTarget.service_request}</span> and the
+            request total and billing are updated to the remaining tests. If this is the only test on the request,
+            the lab request and linked billing will also be removed. Patient credit is recorded only when payment
+            was actually received for the order.
           </p>
         ) : null}
       </ConfirmActionModal>

@@ -12,6 +12,7 @@ from typing import Any
 
 import frappe
 from frappe import _
+from frappe.utils import cint
 
 _DECIMALS = 2
 
@@ -430,6 +431,23 @@ def _template_for_event_label(label: str, panel_template: str) -> str | None:
 	return None
 
 
+def manual_result_override_active(lab_test_name: str | None, doc=None) -> bool:
+	"""True when the user pinned this Lab Test's result by hand.
+
+	On the Lab page every formula target shows a pencil: clicking it unlocks the
+	field so a technologist can type the value themselves. `save_and_submit_lab_test`
+	then ticks Lab Test.manual_result_override, and panel formulas / ratios must
+	leave that value alone until the override is cleared again.
+	"""
+	if doc is not None and (not lab_test_name or lab_test_name == getattr(doc, "name", None)):
+		return bool(cint(getattr(doc, "manual_result_override", 0)))
+	if not lab_test_name:
+		return False
+	if not frappe.db.has_column("Lab Test", "manual_result_override"):
+		return False
+	return bool(cint(frappe.db.get_value("Lab Test", lab_test_name, "manual_result_override")))
+
+
 def _find_lab_test_for_panel_child(
 	template: str,
 	*,
@@ -662,6 +680,9 @@ def _sync_calculated_targets_to_lab_tests(
 		if not tpl:
 			continue
 		if _norm_key(tpl) == _norm_key(doc.template or ""):
+			# Manually typed value (pencil on the Lab page) wins over the formula.
+			if manual_result_override_active(doc.name, doc):
+				continue
 			doc.custom_result = formatted
 			status = None
 			if persist and doc.name:
@@ -685,6 +706,9 @@ def _sync_calculated_targets_to_lab_tests(
 			panel_template=panel_template,
 		)
 		if lt_name and lt_name != doc.name:
+			# Manually overridden sibling: keep the typed value.
+			if manual_result_override_active(lt_name):
+				continue
 			status = None
 			if persist:
 				status = _persist_calculated_lab_test_result(lt_name, formatted)
@@ -1552,10 +1576,15 @@ def apply_rules_to_doc(
 	by_event = {
 		_norm_key(r.get("lab_test_event") or r.get("lab_test_name")): r for r in result["items"]
 	}
+	calculated_keys = {_norm_key(label) for label in calculated_targets}
+	manual_override = manual_result_override_active(doc.name, doc)
 	for row in doc.normal_test_items or []:
 		key = _norm_key(row.lab_test_event or row.lab_test_name)
 		updated = by_event.get(key)
 		if updated and updated.get("result_value") is not None:
+			# Hand-typed value on an overridden row wins over the formula result.
+			if manual_override and key in calculated_keys:
+				continue
 			row.result_value = updated["result_value"]
 
 	# Append new calculated rows that belong on THIS compound lab test only.
@@ -1563,13 +1592,15 @@ def apply_rules_to_doc(
 	# sync via custom_result — never copy them onto this doc's normal_test_items
 	# or doctor review shows "BASOPHILS · Neutrophils Absolute Count (ANC)".
 	existing = {_norm_key(r.lab_test_event or r.lab_test_name) for r in doc.normal_test_items or []}
-	calculated_keys = {_norm_key(label) for label in calculated_targets}
 	for item in result["items"]:
 		key = _norm_key(item.get("lab_test_event") or item.get("lab_test_name"))
 		if not key or key in existing:
 			continue
 		target_label = (item.get("lab_test_event") or item.get("lab_test_name") or "").strip()
 		if key in calculated_keys:
+			if manual_override:
+				# Keep the hand-typed result; do not spawn a formula row.
+				continue
 			sibling_tpl = _template_for_event_label(target_label, panel_template)
 			# Resolves to a Lab Test Template → owned by that sibling (or self via custom_result)
 			if sibling_tpl:

@@ -1022,11 +1022,17 @@ export const CreateAdmissionModal = ({ onClose, onSuccess, patientName, encounte
       return next
     })
   }
+
+  /** Link uploads to the admission being edited; create mode links them on save. */
+  const documentUploadTarget = editAdmissionName
+    ? { doctype: 'Inpatient Admission', docname: editAdmissionName, fieldname: 'e_signatures' }
+    : {}
+
   const handleDocumentFile = async (idx: number, file: File | null) => {
     if (!file) return
     setDocumentUploading(idx)
     try {
-      const file_url = await uploadPatientFile(file)
+      const file_url = await uploadPatientFile(file, documentUploadTarget)
       if (!file_url) throw new Error('No URL returned from upload')
       setDocuments((prev) => {
         const next = [...prev]
@@ -1049,7 +1055,7 @@ export const CreateAdmissionModal = ({ onClose, onSuccess, patientName, encounte
   const handleDocumentSignatureFile = async (idx: number, file: File) => {
     setDocumentSignatureUploading(idx)
     try {
-      const file_url = await uploadPatientFile(file)
+      const file_url = await uploadPatientFile(file, documentUploadTarget)
       if (!file_url) throw new Error('No URL returned from signature upload')
       setDocuments((prev) => {
         const next = [...prev]

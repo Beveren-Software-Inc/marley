@@ -3589,13 +3589,44 @@ def ensure_file_url_public(file_url):
 	return (file_url or "").strip()
 
 
+def _upload_attachment_target(doctype=None, docname=None, fieldname=None) -> dict:
+	"""``attached_to_*`` values for an upload that already knows its document.
+
+	The SPA sends the record it is editing (e.g. ``Inpatient Admission`` +
+	``HP-…`` + ``e_signatures``) so the private File is readable by everyone who
+	can read that record straight away. Uploads made while the record is still
+	being created stay unlinked and are linked on save by
+	``healthcare.api.uploaded_document_links``.
+	"""
+	doctype = cstr(doctype).strip()
+	docname = cstr(docname).strip()
+	if not doctype or not docname:
+		return {}
+	try:
+		if not frappe.db.exists("DocType", doctype) or not frappe.db.exists(doctype, docname):
+			return {}
+		if not frappe.has_permission(doctype, "write", docname):
+			return {}
+	except Exception:  # noqa: BLE001 - unknown doctype/permission error: leave the File unlinked
+		return {}
+	return {
+		"attached_to_doctype": doctype,
+		"attached_to_name": docname,
+		"attached_to_field": cstr(fieldname).strip() or None,
+	}
+
+
 @frappe.whitelist()
-def upload_patient_file():
+def upload_patient_file(doctype=None, docname=None, fieldname=None):
 	"""Upload a patient / clinical attachment as a private File (/private/files/...).
 
 	Requires a logged-in user. Returns ``file_url`` under ``/private/files/...``
 	so the file is not world-readable. Item pictures and website images should
 	use the normal public upload path, not this method.
+
+	Optional ``doctype`` / ``docname`` / ``fieldname`` link the File to the record
+	being edited (see :func:`_upload_attachment_target`); without them the File is
+	linked when the record that references it is saved.
 	"""
 	if frappe.session.user == "Guest":
 		frappe.throw(_("Not permitted"))
@@ -3616,6 +3647,7 @@ def upload_patient_file():
 			"folder": "Home/Attachments",
 			"is_private": 1,
 			"content": content,
+			**_upload_attachment_target(doctype, docname, fieldname),
 		}
 	)
 	file_doc.insert(ignore_permissions=True)

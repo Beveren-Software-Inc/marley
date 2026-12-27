@@ -541,18 +541,120 @@ def get_lab_request_actions(service_request_name: str) -> dict:
 	}
 
 
-def _sync_lab_request_items_after_test_removal(sr, template_name: str | None) -> None:
-	"""Keep `lab_request_items` JSON in sync when a lab test/template is removed."""
-	template = (template_name or "").strip()
-	if not template or not getattr(sr, "lab_request_items", None):
+def _recompute_lab_request_totals(sr, request_items, general_discount_amount: float) -> None:
+	"""Re-price the remaining basket lines and refresh the request totals.
+
+	Mirrors the edit path (`update_service_request`) so a request whose test was
+	removed carries the same cost / discount / grand total as if the test had been
+	removed in the Edit modal.
+	"""
+	if not request_items or not getattr(sr, "patient", None):
+		if not request_items:
+			# Basket emptied: nothing billable is left on the request.
+			sr.cost = 0
+			sr.grand_total = 0
+			sr.discount_amount = 0
 		return
 
+	from healthcare.api.service_request import _resolve_patient_care_type
+	from healthcare.healthcare.lab_request_items import (
+		apply_discounts_to_specs,
+		expand_lab_test_specs,
+		totals_from_specs,
+	)
+
+	patient_care_type = _resolve_patient_care_type(
+		getattr(sr, "patient_care_type", None),
+		getattr(sr, "patient_visit", None),
+		getattr(sr, "inpatient_record", None),
+	)
+	specs = expand_lab_test_specs(
+		request_items,
+		sr.patient,
+		patient_care_type=patient_care_type,
+		cost_center=getattr(sr, "cost_center", None),
+	)
+	specs = apply_discounts_to_specs(specs, request_items)
+	totals = totals_from_specs(specs)
+	line_grand_total = flt(totals["grand_total"])
+	general_discount_amount = max(0.0, min(flt(general_discount_amount), line_grand_total))
+	sr.cost = totals["cost"]
+	sr.grand_total = line_grand_total - general_discount_amount
+	sr.discount_amount = flt(totals["discount_amount"]) + general_discount_amount
+	sr.discount = 0
+	sr.discount_margin = "Amount"
+
+
+def _lab_request_linked_template_names(service_request_name: str) -> set[str]:
+	"""Templates of the Lab Tests still active (not cancelled) on a lab request."""
+	rows = frappe.get_all(
+		"Lab Test",
+		filters={"service_request": service_request_name, "docstatus": ["!=", 2]},
+		fields=["template"],
+		limit=0,
+		ignore_permissions=True,
+	)
+	return {(row.get("template") or "").strip() for row in rows if (row.get("template") or "").strip()}
+
+
+def _sync_lab_request_items_after_test_removal(sr, template_name: str | None = None) -> dict:
+	"""Drop removed lab test(s) from the request basket, re-total and re-bill.
+
+	Keeps `lab_request_items` JSON in sync when a lab test/template is removed, on
+	draft *and* submitted lab requests (this helper owns the write, so the
+	update-after-submit guard is bypassed instead of aborting the delete). The
+	deleted test therefore disappears from the Lab page request row — no more
+	"Collect Sample" on a test that no longer exists — and from the request total.
+
+	With no `template_name` the basket is reconciled against the Lab Tests that
+	still exist (repairs requests left stale by older deletes).
+	"""
+	info = {"items_changed": False, "cost": None, "grand_total": None, "billing": {}}
+	if getattr(sr, "template_dt", None) != LAB_TEMPLATE_DT:
+		return info
+	if not getattr(sr, "lab_request_items", None):
+		return info
+
+	from healthcare.api.service_request import _get_general_lab_discount
 	from healthcare.healthcare.lab_request_items import (
 		parse_lab_request_items,
 		remove_template_from_lab_request_items,
+		templates_in_lab_request_items,
 	)
 
-	items = remove_template_from_lab_request_items(parse_lab_request_items(sr), template)
+	items_before = parse_lab_request_items(sr)
+	if not items_before:
+		return info
+
+	template = (template_name or "").strip()
+	if template:
+		templates = [template]
+	else:
+		# Reconcile against linked tests only once the request reached the lab;
+		# a not-yet-booked request has no Lab Tests by design.
+		active = _lab_request_linked_template_names(sr.name) if cint(sr.get("booked")) else set()
+		templates = sorted(templates_in_lab_request_items(items_before) - active) if active else []
+	if not templates:
+		return info
+
+	items = items_before
+	for tpl in templates:
+		items = remove_template_from_lab_request_items(items, tpl)
+	if frappe.as_json(items) == frappe.as_json(items_before):
+		return info
+
+	# Request-level (general) discount is whatever is left after the per-test lines.
+	general_discount_amount = flt(_get_general_lab_discount(sr))
+
+	billing_before = {
+		"cost": flt(sr.cost),
+		"grand_total": flt(sr.grand_total),
+		"discount_amount": flt(sr.discount_amount),
+		"patient_accepted_cost": cint(sr.get("patient_accepted_cost")),
+		"reference_document_type": sr.get("reference_document_type"),
+		"reference_document_name": (sr.get("reference_document_name") or "").strip(),
+	}
+
 	sr.lab_request_items = frappe.as_json(items) if items else None
 	# Keep legacy selected_group_templates aligned for single-group requests.
 	if hasattr(sr, "selected_group_templates"):
@@ -560,7 +662,59 @@ def _sync_lab_request_items_after_test_removal(sr, template_name: str | None) ->
 			sr.selected_group_templates = frappe.as_json(items[0].get("children") or [])
 		elif not items:
 			sr.selected_group_templates = None
+
+	_recompute_lab_request_totals(sr, items, general_discount_amount)
+
+	# Submitted lab requests: lab_request_items / cost / totals are not allow_on_submit,
+	# and this delete action is the intentional edit path.
+	if cint(sr.docstatus) == 1:
+		sr.flags.ignore_validate_update_after_submit = True
 	sr.save(ignore_permissions=True)
+
+	info["items_changed"] = True
+	info["cost"] = flt(sr.cost)
+	info["grand_total"] = flt(sr.grand_total)
+
+	# Billed requests: keep the Sales Order in step with the remaining tests
+	# (same rule as editing the basket in the Edit modal).
+	has_billing = bool(
+		billing_before["patient_accepted_cost"]
+		or billing_before["reference_document_name"]
+		or cint(sr.get("patient_accepted_cost"))
+		or (
+			(billing_before["reference_document_type"] or "") == "Sales Order"
+			and billing_before["reference_document_name"]
+		)
+	)
+	amounts_changed = (
+		flt(sr.cost) != billing_before["cost"]
+		or flt(sr.grand_total) != billing_before["grand_total"]
+		or flt(sr.discount_amount) != billing_before["discount_amount"]
+	)
+	if has_billing and amounts_changed and items:
+		from healthcare.api.service_request import _recreate_lab_request_sales_order
+
+		info["billing"] = _recreate_lab_request_sales_order(sr.name)
+
+	return info
+
+
+@frappe.whitelist()
+def resync_lab_request_items(service_request_name: str) -> dict:
+	"""Repair a lab request: drop basket tests whose Lab Test was deleted/cancelled.
+
+	Deletes made before this sync existed left the removed test in
+	`lab_request_items`, so the Lab page kept listing it (with "Collect Sample")
+	and the request total still counted its price. Re-prices and re-bills the
+	request the same way a fresh delete does.
+	"""
+	_require_lab_roles()
+	if not service_request_name:
+		frappe.throw(_("Service Request name is required."))
+	sr = _get_lab_service_request(service_request_name)
+	info = _sync_lab_request_items_after_test_removal(sr)
+	frappe.db.commit()
+	return {"service_request": sr.name, **info}
 
 
 @frappe.whitelist()
@@ -592,7 +746,6 @@ def delete_requested_lab_test(lab_test_name: str) -> dict:
 	visit_name = getattr(sr, "order_group", None) or getattr(sr, "patient_visit", None)
 
 	template = (frappe.db.get_value("Lab Test", lab_test_name, "template") or "").strip()
-	_sync_lab_request_items_after_test_removal(sr, template)
 
 	_delete_or_cancel_lab_test(lab_test_name)
 	_remove_lab_tests_from_visit(visit_name, [lab_test_name])
@@ -600,6 +753,10 @@ def delete_requested_lab_test(lab_test_name: str) -> dict:
 	sr_cleanup = {"deleted_service_request": False, "service_request": sr_name}
 	if len(linked_before) <= 1:
 		sr_cleanup = _cleanup_service_request_if_empty(sr_name)
+	else:
+		# Drop the deleted test from the request basket, re-total and re-bill it.
+		sr = _get_lab_service_request(sr_name)
+		sr_cleanup.update(_sync_lab_request_items_after_test_removal(sr, template))
 
 	frappe.db.commit()
 	return {
@@ -885,9 +1042,6 @@ def force_delete_lab_test(lab_test_name: str, reason: str | None = None) -> dict
 	visit_name = None
 	if sr is not None:
 		visit_name = getattr(sr, "order_group", None) or getattr(sr, "patient_visit", None)
-		# Only draft lab requests can be re-saved; submitted ones keep their JSON as-is.
-		if sr.docstatus == 0:
-			_sync_lab_request_items_after_test_removal(sr, lab_test.template)
 
 	_log_force_override(lab_test.patient, _("delete lab test"), detail=lab_test_name, reason=reason)
 
@@ -897,6 +1051,11 @@ def force_delete_lab_test(lab_test_name: str, reason: str | None = None) -> dict
 	sr_cleanup = {"deleted_service_request": False, "service_request": sr_name}
 	if sr is not None and len(linked_before) <= 1:
 		sr_cleanup = _cleanup_service_request_if_empty(sr_name)
+	elif sr is not None:
+		# Drop the deleted test from the request basket, re-total and re-bill it
+		# (submitted lab requests included).
+		sr = _get_lab_service_request(sr_name)
+		sr_cleanup.update(_sync_lab_request_items_after_test_removal(sr, lab_test.template))
 
 	frappe.db.commit()
 	return {
