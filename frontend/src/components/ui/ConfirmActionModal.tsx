@@ -63,10 +63,10 @@ export function ConfirmActionModal({
   return (
     <div className={CREATE_MODAL_OVERLAY_STACK} role="dialog" aria-modal="true" onClick={onClose}>
       <div
-        className={createModalShellClass(`max-w-md overflow-hidden ${toneClasses.ring}`)}
+        className={createModalShellClass(`max-h-full max-w-md overflow-hidden ${toneClasses.ring}`)}
         onClick={(e) => e.stopPropagation()}
       >
-        <div className={`relative border-b bg-gradient-to-r px-5 py-4 sm:px-6 ${toneClasses.header}`}>
+        <div className={`relative shrink-0 border-b bg-gradient-to-r px-5 py-4 sm:px-6 ${toneClasses.header}`}>
           <div className="flex items-start justify-between gap-3">
             <div className="flex min-w-0 items-start gap-3">
               {icon ? (
@@ -93,9 +93,9 @@ export function ConfirmActionModal({
           </div>
         </div>
 
-        <div className="space-y-4 px-5 py-5 sm:px-6">{children}</div>
+        <div className="min-h-0 flex-1 space-y-4 overflow-y-auto px-5 py-5 sm:px-6">{children}</div>
 
-        <div className="flex flex-wrap items-center justify-end gap-2 border-t border-slate-100 bg-slate-50/80 px-5 py-4 sm:px-6">
+        <div className="flex shrink-0 flex-wrap items-center justify-end gap-2 border-t border-slate-100 bg-slate-50/80 px-5 py-4 sm:px-6">
           <button type="button" onClick={onClose} disabled={loading} className={CM_BTN_CANCEL}>
             {cancelLabel}
           </button>

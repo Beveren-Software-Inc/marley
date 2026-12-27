@@ -82,6 +82,9 @@ def _skip_notification_runtime() -> bool:
 	# Avoid running during schema sync/migrate/install where doctypes may not exist yet.
 	if getattr(frappe.flags, "in_migrate", False) or getattr(frappe.flags, "in_install", False):
 		return True
+	# A package change preview is rolled back, so nobody may be messaged about it.
+	if frappe.flags.healthcare_trial_run:
+		return True
 
 	# Guard against early hook execution before DocType/table creation.
 	if not frappe.db.table_exists("tabDocType"):

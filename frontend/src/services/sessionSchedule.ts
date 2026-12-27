@@ -23,6 +23,16 @@ export interface SessionSchedule {
   doc_remarks?: string
   feedback_remarks?: string
   sr_num?: string
+  attachment_count?: number
+}
+
+export interface SessionScheduleAttachment {
+  name: string
+  file_name: string
+  file_url: string
+  file_size?: number
+  creation: string
+  uploaded_by?: string
 }
 
 export interface CreateSessionScheduleData {
@@ -82,6 +92,60 @@ export async function fetchSessionSchedule(name: string): Promise<SessionSchedul
   const { fetchDoc } = await import('./common')
   const data = await fetchDoc('Session Schedule', name)
   return { ...(data as unknown as SessionSchedule), name: String(data.name || name) }
+}
+
+export async function fetchSessionScheduleAttachments(
+  name: string,
+): Promise<{ attachments: SessionScheduleAttachment[]; can_write: boolean }> {
+  const { apiRequest } = await import('./apiClient')
+  const params = new URLSearchParams({ session_schedule_name: name })
+  return apiRequest(
+    `/api/method/healthcare.api.session_schedule.get_session_schedule_attachments?${params}`,
+  )
+}
+
+/** Upload files one by one as private attachments. Returns the ones that failed. */
+export async function uploadSessionScheduleAttachments(
+  name: string,
+  files: File[],
+): Promise<Array<{ fileName: string; message: string }>> {
+  const { ensureCSRF, parseFrappeErrorPayload } = await import('./apiClient')
+  const csrf = await ensureCSRF()
+  const failed: Array<{ fileName: string; message: string }> = []
+  for (const file of files) {
+    try {
+      const form = new FormData()
+      form.append('session_schedule_name', name)
+      form.append('file', file)
+      const res = await fetch(
+        '/api/method/healthcare.api.session_schedule.upload_session_schedule_attachment',
+        {
+          method: 'POST',
+          credentials: 'include',
+          headers: { Accept: 'application/json', ...(csrf ? { 'X-Frappe-CSRF-Token': csrf } : {}) },
+          body: form,
+        },
+      )
+      if (!res.ok) {
+        const payload = await res.json().catch(() => null)
+        throw new Error(parseFrappeErrorPayload(payload) || `Upload failed (HTTP ${res.status})`)
+      }
+    } catch (err) {
+      failed.push({
+        fileName: file.name,
+        message: err instanceof Error ? err.message : 'Upload failed',
+      })
+    }
+  }
+  return failed
+}
+
+export async function deleteSessionScheduleAttachment(fileName: string): Promise<void> {
+  const { apiRequest } = await import('./apiClient')
+  await apiRequest(
+    '/api/method/healthcare.api.session_schedule.delete_session_schedule_attachment',
+    { method: 'POST', body: JSON.stringify({ file_name: fileName }) },
+  )
 }
 
 /** Display name for Session Schedule.practitioner (Username on the detail panel). */

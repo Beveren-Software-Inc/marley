@@ -600,6 +600,10 @@ _append_event(
 	"healthcare.controllers.sales_order.set_skip_delivery_note_for_services",
 )
 
+# Cancelling a room order also cancels its Package Detail and recounts billed days.
+_append_event("Sales Order", "on_cancel", "healthcare.api.package_ledger.on_sales_order_cancel")
+_append_event("Sales Order", "on_submit", "healthcare.api.package_ledger.on_sales_order_submit")
+
 # DOC-110: organisational risk register scoring.
 _append_event("Organisational Risk", "validate",
               "healthcare.api.organisational_risk.set_risk_score")

@@ -134,16 +134,18 @@ class MedicalCoverageTest(unittest.TestCase):
             self.assertFalse(write.call_args.args[2]["enabled"])
 
     def test_existing_order_and_direct_invoice_dates_are_protected(self):
-        order = frappe._dict(name="SO", docstatus=1, transaction_date="2026-12-03",
-            items=[frappe._dict(item_code="ITEM", qty=3, description="Medical Supervision (2026-12-01 to 2026-12-03)")])
-        invoice = frappe._dict(name="SI", docstatus=1, posting_date="2026-12-04",
-            items=[frappe._dict(item_code="ITEM", qty=3, sales_order="SO"),
-                frappe._dict(item_code="ITEM", qty=1)])
-        reports = SimpleNamespace(_admission_sales_orders=lambda adm: [frappe._dict(name="SO")],
-            _admission_sales_invoices=lambda adm, orders: [frappe._dict(name="SI")])
+        lines = {
+            "Sales Order Item": [frappe._dict(parent="SO", item_code="ITEM", qty=3,
+                description="Medical Supervision (2026-12-01 to 2026-12-03)")],
+            "Sales Invoice Item": [frappe._dict(parent="SI", item_code="ITEM", qty=3, sales_order="SO"),
+                frappe._dict(parent="SI", item_code="ITEM", qty=1)],
+        }
+        reports = SimpleNamespace(
+            _admission_sales_orders=lambda adm: [frappe._dict(name="SO", transaction_date="2026-12-03")],
+            _admission_sales_invoices=lambda adm, orders: [frappe._dict(name="SI", posting_date="2026-12-04")])
         self.db.get_value.return_value = "ITEM"
         with patch.dict(sys.modules, {"healthcare.api.reception_reports": reports}), patch.object(
-            frappe, "get_doc", side_effect=lambda dt, name: order if dt == "Sales Order" else invoice):
+            frappe, "get_all", side_effect=lambda dt, **kwargs: lines[dt]):
             dates = REAL_BILLED_DATES("ADM", "T", "2026-12-01", "2026-12-05")
         self.assertEqual(dates, {date(2026, 12, d) for d in (1, 2, 3, 4)})
 

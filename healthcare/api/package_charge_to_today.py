@@ -16,6 +16,7 @@ from frappe.utils import cint, flt, getdate, today
 
 from healthcare.api.inpatient_package import calculate_package_price
 from healthcare.api.package_change_history import has_package_change
+from healthcare.api.package_ledger import active_rows, get_ledger_rows, room_orders
 
 
 def _require_billing_user() -> None:
@@ -134,12 +135,8 @@ def _package_line_ordered_qty(quotation) -> int:
 
 
 def _days_already_billed(admission_name: str, package_name: str | None = None) -> int:
-	details = frappe.get_all(
-		"Package Detail",
-		filters={"admission_no": admission_name},
-		fields=["total_days"],
-	)
-	detail_sum = sum(cint(d.total_days or 0) for d in details)
+	ledger = get_ledger_rows(admission_name)
+	detail_sum = sum(cint(d.total_days or 0) for d in active_rows(ledger))
 	unledgered = _days_from_unledgered_quotations(admission_name, package_name)
 
 	ordered = 0
@@ -148,7 +145,8 @@ def _days_already_billed(admission_name: str, package_name: str | None = None) -
 		ordered = _package_line_ordered_qty(q)
 
 	total = max(detail_sum, unledgered, ordered)
-	if frappe.db.has_column("Inpatient Admission", "package_days_billed"):
+	# The stored counter is only a copy of the ledger; trust it only without one.
+	if not ledger and frappe.db.has_column("Inpatient Admission", "package_days_billed"):
 		billed = cint(
 			frappe.db.get_value("Inpatient Admission", admission_name, "package_days_billed") or 0
 		)
@@ -258,22 +256,15 @@ def _last_package_billed_to_date(admission_name: str):
 	"""Latest date already covered by a package/room stay charge.
 
 	Prefers Package Detail.to_date (actual stay coverage). Only if the ledger is
-	missing do we fall back to Sales Order transaction dates — those are billing
+	missing do we fall back to room Sales Order transaction dates — those are billing
 	dates, not coverage end dates, and must not skip an unbilled calendar day.
 	"""
 	if frappe.db.has_column("Package Detail", "to_date"):
-		rows = frappe.get_all(
-			"Package Detail",
-			filters={"admission_no": admission_name},
-			fields=["to_date"],
-			order_by="to_date desc",
-			limit_page_length=1,
-		)
-		if rows and rows[0].get("to_date"):
-			return getdate(rows[0].to_date)
+		covered = [getdate(row.to_date) for row in active_rows(get_ledger_rows(admission_name)) if row.to_date]
+		if covered:
+			return max(covered)
 
-	so_dates = []
-	seen: set[str] = set()
+	order_dates = {}
 	for filters in (
 		{
 			"custom_base_reference": "Inpatient Admission",
@@ -285,12 +276,10 @@ def _last_package_billed_to_date(admission_name: str):
 			"Sales Order",
 			filters=filters,
 			fields=["name", "transaction_date"],
-			limit_page_length=50,
+			limit_page_length=0,
 		):
-			if row.name in seen or not row.get("transaction_date"):
-				continue
-			seen.add(row.name)
-			so_dates.append(getdate(row.transaction_date))
+			if row.get("transaction_date"):
+				order_dates[row.name] = getdate(row.transaction_date)
 
 	quote_names = frappe.get_all(
 		"Quotation",
@@ -307,14 +296,14 @@ def _last_package_billed_to_date(admission_name: str):
 			filters={"prevdoc_docname": ["in", quote_names], "docstatus": 1},
 			pluck="parent",
 		):
-			if so_name in seen:
+			if so_name in order_dates:
 				continue
-			seen.add(so_name)
 			td = frappe.db.get_value("Sales Order", so_name, "transaction_date")
 			if td:
-				so_dates.append(getdate(td))
+				order_dates[so_name] = getdate(td)
 
-	return max(so_dates) if so_dates else None
+	# Supervision and other services do not cover room days.
+	return max((order_dates[name] for name in room_orders(order_dates)), default=None)
 
 
 def _charge_window(admission, package, as_of=None, *, through_discharge=False) -> dict:
@@ -498,7 +487,7 @@ def _package_charge_item(admission, quotation=None, service_unit: str | None = N
 	}
 
 
-def _make_standalone_package_sales_order(
+def _build_standalone_package_sales_order(
 	admission,
 	*,
 	days_to_charge: int,
@@ -509,8 +498,8 @@ def _make_standalone_package_sales_order(
 	note: str | None = None,
 	quotation=None,
 	as_of=None,
-) -> str:
-	"""Create a Sales Order for stay days without mapping from the Quotation.
+):
+	"""Prepare, without saving, a Sales Order for stay days without mapping from the Quotation.
 
 	Used when the admission quotation qty is already exhausted (e.g. daily qty 1
 	but the patient stayed many more days). Rate still comes from the package item.
@@ -586,12 +575,18 @@ def _make_standalone_package_sales_order(
 
 	so.flags.ignore_permissions = True
 	so.flags.ignore_pricing_rule = True
+	from healthcare.api.room_package_pricing import preserve_room_rate_precision
+	preserve_room_rate_precision(so)
+	so.run_method("set_missing_values")
+	so.run_method("calculate_taxes_and_totals")
+	return so
+
+
+def _make_standalone_package_sales_order(admission, **kwargs) -> str:
+	"""Create and submit a standalone room Sales Order."""
 	frappe.flags.mute_messages = True
 	try:
-		from healthcare.api.room_package_pricing import preserve_room_rate_precision
-		preserve_room_rate_precision(so)
-		so.run_method("set_missing_values")
-		so.run_method("calculate_taxes_and_totals")
+		so = _build_standalone_package_sales_order(admission, **kwargs)
 		so.insert(ignore_permissions=True)
 		so.submit()
 	finally:
@@ -599,6 +594,81 @@ def _make_standalone_package_sales_order(
 		frappe.clear_messages()
 
 	return so.name
+
+
+def _ordered_amount(sales_order: str) -> float | None:
+	"""Room amount really on the order; site pricing rules may change it on save."""
+	amounts = frappe.get_all(
+		"Sales Order Item", filters={"parent": sales_order}, pluck="amount", limit_page_length=0
+	)
+	return flt(sum(flt(amount) for amount in amounts), 2) if amounts else None
+
+
+def _final_room_price(admission, preview: dict) -> dict:
+	"""Room price after the site's Sales Order pricing rules, from an unsaved trial order.
+
+	``final_price_known`` is False when the charge needs several orders, because each
+	order's price can depend on the ones saved before it.
+	"""
+	days = cint(preview.get("days_to_charge"))
+	if not preview.get("can_charge") or days <= 0:
+		return {}
+	segments = preview.get("rate_segments") or []
+	remaining = cint(preview.get("quotation_remaining_days"))
+	split = (
+		not segments
+		and preview.get("is_daily_package")
+		and preview.get("quotation")
+		and (not preview.get("package_changed") or preview.get("change_quotation"))
+		and 0 < remaining < days
+	)
+	if len(segments) > 1 or split:
+		return {"final_price_known": False}
+
+	segment = segments[0] if segments else {}
+	quotation_name = segment.get("quotation") if segment else preview.get("quotation")
+	quotation = frappe.get_doc("Quotation", quotation_name) if quotation_name else None
+	item = segment.get("item") or _package_charge_item(
+		admission, quotation, service_unit=preview.get("service_unit")
+	)
+	frappe.db.savepoint("package_price_preview")
+	frappe.flags.mute_messages = True
+	try:
+		so = _build_standalone_package_sales_order(
+			admission,
+			days_to_charge=days,
+			amount_per_day=flt(segment.get("rate") or preview.get("amount_per_day")),
+			item_code=item["item_code"],
+			item_name=item.get("item_name"),
+			description=item.get("description"),
+			quotation=quotation,
+			as_of=preview.get("to_date"),
+		)
+		so.run_method("before_validate")
+		so.run_method("calculate_taxes_and_totals")
+		amount = flt(sum(flt(row.amount) for row in so.items), 2)
+	except Exception:
+		frappe.db.rollback(save_point="package_price_preview")
+		frappe.log_error(title=f"Package price preview failed: {admission.name}")
+		return {"final_price_known": False}
+	else:
+		frappe.db.rollback(save_point="package_price_preview")
+	finally:
+		frappe.flags.mute_messages = False
+		frappe.clear_messages()
+	return {"final_price_known": True, "final_amount": amount, "final_amount_per_day": amount / days}
+
+
+@frappe.whitelist()
+def preview_package_charge_with_final_price(admission: str, as_of: str | None = None) -> dict:
+	"""Charge preview for the confirmation window.
+
+	Kept apart from ``preview_package_charge_to_today`` because site pricing scripts
+	call that one while an order is being priced.
+	"""
+	preview = preview_package_charge_to_today(admission, as_of=as_of)
+	preview.update(_final_room_price(frappe.get_doc("Inpatient Admission", admission), preview))
+	return preview
 
 
 def _charge_package_days(
@@ -717,15 +787,23 @@ def _charge_package_days(
 			as_of=to_date,
 		)
 
+	charged_amount = 0.0
+
 	def _ledger(sales_order: str, days: int, from_date, to_date, segment=None) -> None:
+		nonlocal charged_amount
 		selected_rate = per_day if segment is None else flt(segment["rate"])
 		selected_quote = quotation if segment is None else (frappe.get_doc("Quotation", segment["quotation"]) if segment.get("quotation") else None)
+		amount = flt(flt(selected_rate) * cint(days), 2) if adm.get("package_pricing_mode") else flt(selected_rate) * cint(days)
+		ordered = _ordered_amount(sales_order)
+		if ordered is not None and abs(ordered - amount) > 0.005:
+			amount, selected_rate = ordered, ordered / days
+		charged_amount += amount
 		try:
 			record_partial_package_charge(
 				quotation=selected_quote,
 				sales_order=sales_order,
 				days=days,
-				amount=flt(flt(selected_rate) * cint(days), 2) if adm.get("package_pricing_mode") else flt(selected_rate) * cint(days),
+				amount=amount,
 				amount_per_day=selected_rate,
 				from_date=from_date,
 				to_date=to_date,
@@ -892,7 +970,7 @@ def _charge_package_days(
 		msg_parts.append(
 			_("Charged {0} package day(s) for {1} via Sales Order {2}.").format(
 				days_to_charge,
-				preview["amount"],
+				flt(charged_amount, 2),
 				", ".join(sales_orders),
 			)
 		)
@@ -907,7 +985,7 @@ def _charge_package_days(
 		"sales_order": primary_so,
 		"sales_orders": sales_orders,
 		"days_charged": days_to_charge,
-		"amount": preview["amount"],
+		"amount": flt(charged_amount, 2),
 		"amount_per_day": per_day,
 		"days_already_billed": billed_after,
 		"remaining_days": (
@@ -1248,17 +1326,7 @@ def record_package_charge_from_quotation(quotation, sales_order=None) -> None:
 def _sync_admission_days_billed(admission_name: str) -> None:
 	if not frappe.db.has_column("Inpatient Admission", "package_days_billed"):
 		return
-	total = (
-		frappe.db.sql(
-			"""
-			SELECT COALESCE(SUM(total_days), 0)
-			FROM `tabPackage Detail`
-			WHERE admission_no = %s
-			""",
-			admission_name,
-		)[0][0]
-		or 0
-	)
+	total = sum(cint(row.total_days) for row in active_rows(get_ledger_rows(admission_name)))
 	frappe.db.set_value(
 		"Inpatient Admission",
 		admission_name,

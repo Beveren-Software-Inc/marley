@@ -188,7 +188,7 @@ class PackageChangesTest(unittest.TestCase):
         row.insert = lambda **kwargs: self.ledger.append(row)
         return row
 
-    def _charge(self, date, discharge=False):
+    def _charge(self, date, discharge=False, ordered=None):
         quote = Record(
             name="HISTORICAL-Q", docstatus=1, company="Serene", currency="BHD"
         )
@@ -240,6 +240,7 @@ class PackageChangesTest(unittest.TestCase):
                 charges, "_make_standalone_package_sales_order", side_effect=order
             ),
             patch.object(charges, "_sync_admission_days_billed"),
+            patch.object(charges, "_ordered_amount", side_effect=ordered or (lambda name: None)),
         ):
             if discharge:
                 return charges.charge_pending_package_days_for_admission(
@@ -309,13 +310,30 @@ class PackageChangesTest(unittest.TestCase):
         self.assertIsNone(self._charge("2026-11-10", discharge=True))
         self.assertEqual((self.ledger[0], self.orders[0], self.invoice), self.original)
 
-    def test_daily_uses_room_category_weekly_uses_selected_package(self):
+    def test_ledger_and_result_use_the_amount_on_the_saved_order(self):
+        self.change(self.admission.name, "Triple", pricing_mode="Weekly")
+        result = self._charge("2026-11-05", ordered=lambda name: 1351.8)
+        self.assertEqual(result["days_charged"], 3)
+        self.assertEqual(result["amount"], 1351.8)
+        self.assertEqual(self.ledger[-1].transaction_amount, 1351.8)
+        self.assertAlmostEqual(self.ledger[-1].amount_per_day, 450.6)
+
+    def test_daily_and_weekly_use_selected_package_not_room_type(self):
         self.admission.admission_service_unit_type = "Double Sharing"
         self.change(self.admission.name, "Triple", pricing_mode="Weekly")
         self.assertAlmostEqual(self.admission.rate_per_day, 970 / 7)
         self.change(self.admission.name, "Triple", pricing_mode="Daily")
         self.assertEqual(self.admission.inpatient_package, "Triple")
-        self.assertEqual(self.admission.rate_per_day, 110)
+        self.assertEqual(self.admission.rate_per_day, 80)
+
+    def test_daily_works_when_packages_share_the_room_type(self):
+        for room_type in ("Private Room", "Royal Suite", None):
+            with self.subTest(room_type):
+                self.admission.inpatient_package = "Triple"
+                self.admission.rate_per_day = 80
+                self.admission.admission_service_unit_type = room_type
+                self.change(self.admission.name, "Double", pricing_mode="Daily")
+                self.assertEqual(self.admission.rate_per_day, 110)
 
     def test_history_captures_previous_effective_quotation_rate(self):
         quote = Record(name="OLD-Q")

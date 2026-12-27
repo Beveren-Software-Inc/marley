@@ -454,6 +454,7 @@ class ActivePackageQuotationTest(unittest.TestCase):
                 side_effect=AssertionError("Must map the active quotation"),
             ),
             patch.object(charges, "record_partial_package_charge") as ledger,
+            patch.object(charges, "_ordered_amount", return_value=None),
             patch.object(charges, "_days_already_billed", return_value=5),
             patch.object(charges, "_", side_effect=lambda text: text),
         ):

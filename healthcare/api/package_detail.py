@@ -32,6 +32,7 @@ def get_package_details(limit=50, offset=0, patient=None, admission_no=None):
 			'transaction_amount',
 			'currency',
 			'vch_status',
+			'sales_order',
 			'remarks',
 			'company'
 		],
@@ -40,6 +41,9 @@ def get_package_details(limit=50, offset=0, patient=None, admission_no=None):
 		order_by='from_date desc'
 	)
 	
+	from healthcare.api.package_ledger import mark_cancelled_rows
+	mark_cancelled_rows(packages)
+
 	# Get patient names if not already set
 	for pkg in packages:
 		if pkg.file_number and not pkg.patient_full_name:

@@ -119,33 +119,6 @@ def package_service_unit_type(package_name):
     return matches[0]
 
 
-def daily_room_package_price(service_unit_type, days, company):
-    """Daily charging uses the admitted room category; duration pricing never does."""
-    category = room_category_aliases(service_unit_type)
-    if not category:
-        frappe.throw(
-            _("Set a supported admission Room Type before selecting Daily charging.")
-        )
-    candidates = frappe.get_all(
-        "Inpatient Package",
-        filters={"active": 1, "company": company},
-        fields=["name", "package_category"],
-    )
-    matches = [
-        row
-        for row in candidates
-        if room_category_aliases(row.name) == category
-        or room_category_aliases(row.package_category) == category
-    ]
-    if len(matches) != 1:
-        frappe.throw(
-            _("Configure exactly one active daily package for the admission Room Type.")
-        )
-    return resolve_room_package_price(
-        "Daily", matches[0].name, days, company, service_unit_type
-    )
-
-
 def preserve_room_rate_precision(doc, method=None):
     """Keep prorated rates precise; amounts retain normal currency precision.
 

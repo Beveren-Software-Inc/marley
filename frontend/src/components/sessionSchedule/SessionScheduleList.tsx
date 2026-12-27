@@ -1,4 +1,5 @@
 import { useState, useEffect, useRef } from 'react'
+import { Paperclip } from 'lucide-react'
 import {
   createSessionScheduleSalesOrder,
   fetchSessionSchedules,
@@ -215,6 +216,9 @@ export const SessionScheduleList = ({ refreshKey, patient, admissionNumber, embe
     setOpenActionRow(null)
   }
 
+  const setAttachmentCount = (name: string, count: number) =>
+    setSchedules((prev) => prev.map((s) => (s.name === name ? { ...s, attachment_count: count } : s)))
+
   const canEditSchedule = (schedule: SessionSchedule) => {
     const status = schedule.transaction_status || ''
     return status !== 'Cancelled' && status !== 'Submitted'
@@ -424,6 +428,7 @@ export const SessionScheduleList = ({ refreshKey, patient, admissionNumber, embe
                 <th className="px-4 py-3 text-left text-xs font-semibold text-slate-600 uppercase">Branch</th>
                 <th className="px-4 py-3 text-left text-xs font-semibold text-slate-600 uppercase">Doctor</th>
                 <th className="px-4 py-3 text-left text-xs font-semibold text-slate-600 uppercase">Practitioner</th>
+                <th className="px-4 py-3 text-left text-xs font-semibold text-slate-600 uppercase">Attachments</th>
                 <th className="px-4 py-3 text-left text-xs font-semibold text-slate-600 uppercase">Status</th>
                 <th className="px-4 py-3 text-left text-xs font-semibold text-slate-600 uppercase w-[160px]">Actions</th>
               </tr>
@@ -457,6 +462,19 @@ export const SessionScheduleList = ({ refreshKey, patient, admissionNumber, embe
                   <td className="px-4 py-3 text-sm text-slate-700">{schedule.doctor_name || schedule.doctor || '—'}</td>
                   <td className="px-4 py-3 text-sm text-slate-700">
                     {schedule.practitioner_name || schedule.practitioner || '—'}
+                  </td>
+                  <td className="px-4 py-3 text-sm text-slate-700">
+                    {schedule.attachment_count ? (
+                      <span
+                        className="inline-flex items-center gap-1 font-medium text-primary"
+                        title={`${schedule.attachment_count} attachment${schedule.attachment_count === 1 ? '' : 's'}`}
+                      >
+                        <Paperclip className="h-4 w-4" />
+                        {schedule.attachment_count}
+                      </span>
+                    ) : (
+                      '—'
+                    )}
                   </td>
                   <td className="px-4 py-3">
                     {schedule.transaction_status ? (
@@ -593,6 +611,7 @@ export const SessionScheduleList = ({ refreshKey, patient, admissionNumber, embe
           name={detailSchedule.name}
           preview={detailSchedule}
           onClose={() => setDetailSchedule(null)}
+          onAttachmentCountChange={(count) => setAttachmentCount(detailSchedule.name, count)}
           onEdit={canEditSchedule(detailSchedule) ? () => handleEdit(detailSchedule) : undefined}
         />
       ) : null}
@@ -601,6 +620,7 @@ export const SessionScheduleList = ({ refreshKey, patient, admissionNumber, embe
         <CreateSessionScheduleModal
           editName={editSchedule.name}
           initialRecord={editSchedule}
+          onAttachmentCountChange={(count) => setAttachmentCount(editSchedule.name, count)}
           onClose={() => setEditSchedule(null)}
           onSuccess={() => {
             setEditSchedule(null)

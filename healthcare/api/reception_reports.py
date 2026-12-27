@@ -159,6 +159,28 @@ def _letter_head_for_cost_center(cost_center=None, **seed):
 	return get_doc_letter_head(payload)
 
 
+def _receipt_branch(references, episode, cache):
+    """Infer a missing branch only from unambiguous document links."""
+    candidates = set()
+    links = [(ref.reference_doctype, ref.reference_name) for ref in references
+             if ref.reference_doctype in ("Sales Invoice", "Sales Order")]
+    if episode:
+        links.append((episode[0], episode[1]))
+    for doctype, name in links:
+        key = (doctype, name)
+        if key not in cache:
+            values = set()
+            if frappe.get_meta(doctype).has_field("cost_center"):
+                value = frappe.db.get_value(doctype, name, "cost_center")
+                if value:
+                    values.add(value)
+            if doctype in ("Sales Invoice", "Sales Order") and frappe.get_meta(doctype + " Item").has_field("cost_center"):
+                values.update(frappe.get_all(doctype + " Item", filters={"parent": name, "cost_center": ["is", "set"]}, pluck="cost_center", limit_page_length=0))
+            cache[key] = values
+        candidates.update(cache[key])
+    return next(iter(candidates)) if len(candidates) == 1 else None
+
+
 @frappe.whitelist()
 def get_patient_receipts_summary(from_date, to_date, cost_center=None, receptionist=None):
 	"""Patient Receipts Summary: OP / Payment Only / IP receipt rows + mode totals."""
@@ -203,6 +225,8 @@ def get_patient_receipts_summary(from_date, to_date, cost_center=None, reception
 	so_cache, base_cache, cust_cache, pat_cache, name_cache = {}, {}, {}, {}, {}
 	booked_cache = {}
 	episode_cache = {}
+	branch_cache = {}
+	unassigned_count, unassigned_amount = 0, 0.0
 	allowed_cc = None
 	if isinstance(resolved_cc, list):
 		allowed_cc = set(resolved_cc)
@@ -240,9 +264,14 @@ def get_patient_receipts_summary(from_date, to_date, cost_center=None, reception
 		# Navbar branch is the payment's branch. Fall back to the sales order
 		# when an older receipt has no cost center of its own.
 		payment_cc = (e.cost_center or "").strip() or (so_cc or "").strip()
+		if not payment_cc and allowed_cc is not None:
+			payment_cc = _receipt_branch(refs_by_pe.get(e.name, []), episode, branch_cache) or ""
 		if allowed_cc is not None:
 			if requested_cc:
 				if payment_cc not in allowed_cc:
+					if not payment_cc and (not receptionist or e.owner == receptionist):
+						unassigned_count += 1
+						unassigned_amount += flt(e.paid_amount)
 					continue
 			elif payment_cc and payment_cc not in allowed_cc:
 				continue
@@ -296,6 +325,8 @@ def get_patient_receipts_summary(from_date, to_date, cost_center=None, reception
 
 	return {
 		**sections,
+		"branch": requested_cc or "All accessible branches",
+		"unassigned_receipts": {"count": unassigned_count, "amount": round(unassigned_amount, 3)},
 		"receptionists": [
 			{"name": user, "label": label or user}
 			for user, label in sorted(receptionists.items(), key=lambda entry: ((entry[1] or entry[0]).lower(), entry[0]))
@@ -557,6 +588,36 @@ def _admission_payments(admission, from_date=None, to_date=None):
 	return _merge_payment_entries(allocated, tagged)
 
 
+def _admission_discount_documents(admission):
+    orders = _admission_sales_orders(admission)
+    order_names = [s.name for s in orders]
+    invoice_names = [s.name for s in _admission_sales_invoices(admission, order_names)]
+    fields = ["name", "owner", "creation", "discount_amount"]
+    invoices = frappe.get_all("Sales Invoice", filters={"name": ["in", invoice_names], "docstatus": 1, "is_return": 0}, fields=fields + ["posting_date"], limit_page_length=0) if invoice_names else []
+    orders = frappe.get_all("Sales Order", filters={"name": ["in", order_names], "docstatus": 1}, fields=fields + ["transaction_date"], limit_page_length=0) if order_names else []
+    invoiced_details = set()
+    result = []
+    for doctype, documents, date_field in (("Sales Invoice", invoices, "posting_date"), ("Sales Order", orders, "transaction_date")):
+        names = [doc.name for doc in documents]
+        if not names:
+            continue
+        rows = frappe.get_all(doctype + " Item", filters={"parent": ["in", names]}, fields=["name", "parent", "qty", "discount_amount", "distributed_discount_amount"] + (["so_detail"] if doctype == "Sales Invoice" else []), limit_page_length=0)
+        for doc in documents:
+            original = [row for row in rows if row.parent == doc.name]
+            selected = [row for row in original if doctype == "Sales Invoice" or row.name not in invoiced_details]
+            distributed = sum(flt(row.distributed_discount_amount) for row in selected)
+            item_discount = sum(flt(row.discount_amount) * flt(row.qty) for row in selected)
+            # ERPNext normally distributes header discounts to items. Use the
+            # header only when there is no distribution and the full doc remains.
+            header = flt(doc.discount_amount) if len(selected) == len(original) else 0
+            amount = item_discount + (distributed or header)
+            if amount:
+                result.append(dict(name=doc.name, transaction_date=doc.get(date_field), owner=doc.owner, creation=doc.creation, discount_amount=amount))
+        if doctype == "Sales Invoice":
+            invoiced_details.update(row.so_detail for row in rows if row.get("so_detail"))
+    return [frappe._dict(row) for row in result]
+
+
 @frappe.whitelist()
 def get_ip_payment_discounts(admission, from_date=None, to_date=None):
 	"""IP Payments & Discounts for one admission (case)."""
@@ -565,7 +626,7 @@ def get_ip_payment_discounts(admission, from_date=None, to_date=None):
 
 	name_cache = {}
 	discounts = []
-	for so in _admission_sales_orders(admission):
+	for so in _admission_discount_documents(admission):
 		if not flt(so.discount_amount):
 			continue
 		if from_date and to_date and not (getdate(from_date) <= getdate(so.transaction_date) <= getdate(to_date)):
@@ -1166,16 +1227,15 @@ def get_ip_statement_of_account(admission, from_date=None, to_date=None):
 		"Inpatient Admission",
 		admission,
 		[
-			"name", "patient", "patient_name", "scheduled_date", "discharge_datetime",
+			"name", "patient", "patient_name", "scheduled_date", "admission_date", "admitted_datetime", "discharge_datetime",
 			"cost_center", "admission_doctor_name", "case_no",
 		],
 		as_dict=True,
 	)
 	file_no = frappe.db.get_value("Patient", adm.patient, "file_no") if adm.patient else None
 
-	start = getdate(adm.scheduled_date) if adm.scheduled_date else None
-	end = getdate(adm.discharge_datetime) if adm.discharge_datetime else getdate(frappe.utils.today())
-	days_charged = max((end - start).days + 1, 1) if start else None
+	actual_admission = adm.get("admitted_datetime") or adm.get("admission_date") or adm.get("scheduled_date")
+	days_charged = 0
 
 	sos = _admission_sales_orders(admission)
 	so_names = [s.name for s in sos]
@@ -1292,6 +1352,11 @@ def get_ip_statement_of_account(admission, from_date=None, to_date=None):
 			rows.sort(key=lambda r: -r["amount"])
 	by_category = _soa_ordered_ip_categories(by_category)
 
+	# Days Charged describes the room quantities actually shown on this SOA,
+	# not the elapsed days since the scheduling date.
+	days_charged = sum(flt(row["qty"]) for row in lines.values() if row.get("category") == "Room Charge")
+	days_charged = int(days_charged) if days_charged == int(days_charged) else days_charged
+
 	# Gross bill = net line amounts + all discounts shown on lines
 	from healthcare.api.package_service_coverage import completed_covered_value
 	covered = completed_covered_value(admission, from_date, to_date, include_details=True)
@@ -1322,7 +1387,7 @@ def get_ip_statement_of_account(admission, from_date=None, to_date=None):
 		"patient_name": adm.patient_name,
 		"file_no": file_no,
 		"doctor_name": adm.admission_doctor_name,
-		"admission_date": str(adm.scheduled_date) if adm.scheduled_date else None,
+		"admission_date": str(getdate(actual_admission)) if actual_admission else None,
 		"discharge_date": str(adm.discharge_datetime)[:10] if adm.discharge_datetime else None,
 		"days_charged": days_charged,
 		"cost_center": adm.cost_center,
@@ -1482,7 +1547,7 @@ def _payments_by_mode(entries):
 	return modes, details
 
 
-def _soa_patient_advances(patient, case_no=None):
+def _soa_patient_advances(patient, case_no=None, care_type=None):
 	"""Unallocated Receive payments = patient advance credit still held on account.
 	Shown on SOA as Paid (not yet applied to invoices).
 	"""
@@ -1501,6 +1566,8 @@ def _soa_patient_advances(patient, case_no=None):
 		"unallocated_amount",
 	]
 	has_case = pe_meta.has_field("custom_case_no")
+	if pe_meta.has_field("custom_op_or_ip"):
+		fields.append("custom_op_or_ip")
 	if has_case:
 		fields.append("custom_case_no")
 
@@ -1518,10 +1585,22 @@ def _soa_patient_advances(patient, case_no=None):
 		limit_page_length=0,
 	)
 
+	refs_by_pe, episode_cache = {}, {}
+	if care_type == "OP" and rows:
+		for ref in frappe.get_all("Payment Entry Reference", filters={"parent": ["in", [row.name for row in rows]]}, fields=["parent", "reference_doctype", "reference_name"], limit_page_length=0):
+			refs_by_pe.setdefault(ref.parent, []).append(ref)
 	advances = []
 	total = 0.0
 	case_no = (case_no or "").strip() or None
 	for r in rows:
+		if care_type == "OP":
+			if r.get("custom_op_or_ip") == "Inpatient Admission":
+				continue
+			if r.get("custom_op_or_ip") != "Patient Visit" and any(
+				(episode := _receipt_case_reference(ref.reference_doctype, ref.reference_name, episode_cache)) and episode[0] == "Inpatient Admission"
+				for ref in refs_by_pe.get(r.name, [])
+			):
+				continue
 		pe_case = (r.get("custom_case_no") or "").strip() if has_case else ""
 		if case_no and pe_case != case_no:
 			continue
@@ -1543,14 +1622,14 @@ def _soa_patient_advances(patient, case_no=None):
 	return advances, round(total, 3)
 
 
-def _soa_payment_payload(payment_entries, patient, case_no=None):
+def _soa_payment_payload(payment_entries, patient, case_no=None, care_type=None):
 	"""Shared payment + advance block for IP/OP Statement of Account.
 
 	``paid_total`` includes allocated / case-tagged payments **and** unallocated
 	patient advances (money received even when invoices are still unpaid).
 	"""
 	modes, details = _payments_by_mode(payment_entries)
-	advances, _advance_raw = _soa_patient_advances(patient, case_no=case_no)
+	advances, _advance_raw = (_soa_patient_advances(patient, case_no=case_no, care_type=care_type) if care_type else _soa_patient_advances(patient, case_no=case_no))
 
 	pe_names = set()
 	allocated_total = 0.0
@@ -1654,6 +1733,8 @@ def _soa_aggregate_lines(sos, invoices, care_type="OP"):
 			)
 
 	if so_names:
+		from healthcare.api.pos_dispense_return import get_returned_amount_map_for_sales_orders
+		returns_remaining = get_returned_amount_map_for_sales_orders(so_names)
 		so_items = frappe.get_all(
 			"Sales Order Item",
 			filters={"parent": ["in", so_names]},
@@ -1678,6 +1759,14 @@ def _soa_aggregate_lines(sos, invoices, care_type="OP"):
 			if it.name in invoiced_so_details:
 				continue
 			net_amt, line_disc = _soa_order_line_amounts(it)
+			if _soa_is_medicine_item(it.item_code, item_group=it.item_group, item_name=it.item_name, base_reference=so_base_map.get(it.parent)):
+				returned = min(max(net_amt, 0), flt(returns_remaining.get(it.parent)))
+				returns_remaining[it.parent] = max(flt(returns_remaining.get(it.parent)) - returned, 0)
+				if net_amt > 0:
+					line_disc *= (net_amt - returned) / net_amt
+				net_amt -= returned
+				if net_amt <= 0 and line_disc <= 0:
+					continue
 			list_rate = flt(it.price_list_rate) or flt(it.rate) + flt(it.discount_amount)
 			raw_lines.append(
 				_soa_line_from_item(
@@ -1876,7 +1965,7 @@ def _soa_old_allocate_paid(dues, paid):
 def _soa_old_op_lines(sos, invoices, so_to_visit, visit_meta):
 	"""One printable row per Sales Order (lab/pharmacy collapsed; other items listed).
 
-	Invoice No. = Sales Order name, Invoice Date = Sales Order date.
+	Invoice No. uses linked invoice names; uninvoiced orders are labelled explicitly.
 	"""
 	sos = list(sos or [])
 	invoices = list(invoices or [])
@@ -2027,7 +2116,7 @@ def _soa_old_op_lines(sos, invoices, so_to_visit, visit_meta):
 		out.extend(
 			emit(
 				so,
-				so.name,
+				", ".join(dict.fromkeys(item.parent for item in items)) if is_invoice else f"Uninvoiced: {so.name}",
 				so.transaction_date,
 				items,
 				is_invoice,
@@ -2275,6 +2364,7 @@ def _build_op_soa(
 		paid_entries,
 		patient,
 		case_no=header_visit or None,
+		care_type="OP",
 	)
 	paid_total = flt(pay_block.get("paid_total"))
 	line_paid = round(sum(flt(r.get("paid_amount")) for r in old_lines), 3) if old_lines else 0.0

@@ -117,30 +117,33 @@ def billed_dates(admission, template, start, end):
     invoices = _admission_sales_invoices(admission, order_names)
     dates = set()
     for dt, docs in (("Sales Order", orders), ("Sales Invoice", invoices)):
-        for ref in docs:
-            bill = frappe.get_doc(dt, ref.name)
-            if cint(bill.docstatus) == 2:
+        # Read only the supervision lines; opening every order in full is slow on long stays.
+        parents = {ref.name: ref for ref in docs}
+        lines = frappe.get_all(f"{dt} Item", filters={
+            "parent": ["in", list(parents)], "parenttype": dt, "item_code": item,
+        }, fields=["parent", "item_code", "qty", "description"] + (["sales_order"] if dt == "Sales Invoice" else []),
+            order_by="parent, idx", limit_page_length=0) if parents else []
+        for row in lines:
+            bill = parents[row.parent]
+            if row.item_code != item or (dt == "Sales Invoice" and row.get("sales_order") in order_names):
                 continue
-            for row in bill.get("items") or []:
-                if row.item_code != item or (dt == "Sales Invoice" and row.get("sales_order") in order_names):
-                    continue
-                qty = max(cint(row.qty), 0)
-                if not qty:
-                    continue
-                period = re.search(r"\((\d{4}-\d{2}-\d{2}) to (\d{4}-\d{2}-\d{2})\)", row.get("description") or "")
-                if period:
-                    first, last = map(getdate, period.groups())
-                    if (last - first).days + 1 != qty:
-                        frappe.throw(_("Medical Supervision billed period does not match its quantity. Review {0}.").format(bill.name))
-                elif qty == 1:
-                    first = last = getdate(bill.get("transaction_date") or bill.get("posting_date"))
-                else:
-                    # Existing catch-up orders without a readable period: retain
-                    # the established admission-start/quantity allocation.
-                    from healthcare.api.package_charge_to_today import _admission_start_date
-                    admission_start = _admission_start_date(frappe.get_doc("Inpatient Admission", admission)) or getdate(start)
-                    first, last = admission_start, getdate(add_days(admission_start, qty - 1))
-                dates.update(getdate(add_days(first, i)) for i in range((last - first).days + 1))
+            qty = max(cint(row.qty), 0)
+            if not qty:
+                continue
+            period = re.search(r"\((\d{4}-\d{2}-\d{2}) to (\d{4}-\d{2}-\d{2})\)", row.get("description") or "")
+            if period:
+                first, last = map(getdate, period.groups())
+                if (last - first).days + 1 != qty:
+                    frappe.throw(_("Medical Supervision billed period does not match its quantity. Review {0}.").format(bill.name))
+            elif qty == 1:
+                first = last = getdate(bill.get("transaction_date") or bill.get("posting_date"))
+            else:
+                # Existing catch-up orders without a readable period: retain
+                # the established admission-start/quantity allocation.
+                from healthcare.api.package_charge_to_today import _admission_start_date
+                admission_start = _admission_start_date(frappe.get_doc("Inpatient Admission", admission)) or getdate(start)
+                first, last = admission_start, getdate(add_days(admission_start, qty - 1))
+            dates.update(getdate(add_days(first, i)) for i in range((last - first).days + 1))
     return {d for d in dates if getdate(start) <= d <= getdate(end)}
 
 
