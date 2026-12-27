@@ -1421,6 +1421,8 @@ def get_lab_request_review(name):
 	]
 	if frappe.db.has_column("Lab Test", "custom_speciment_type"):
 		lab_test_fields.append("custom_speciment_type")
+	if frappe.db.has_column("Lab Test", "manual_result_override"):
+		lab_test_fields.append("manual_result_override")
 	lab_test_rows = frappe.get_all(
 		"Lab Test",
 		filters={"service_request": doc.name, "docstatus": ["!=", 2]},
@@ -1465,6 +1467,9 @@ def get_lab_request_review(name):
 			test["sample_collection"] = None
 			test["custom_result"] = (lt.get("custom_result") or "") if lt else ""
 			test["custom_speciment_type"] = (lt.get("custom_speciment_type") or "") if lt else ""
+			# 1 when the user pinned a hand-typed value against the panel formula
+			# (pencil on the Lab page) — the field stays editable with that value.
+			test["manual_result_override"] = cint(lt.get("manual_result_override")) if lt else 0
 			flag = ((lt.get("result_flag") or "") if lt else "").strip()
 			# Backfill Use Status marks when result exists but flag was never set (older saves / unit mismatch).
 			if not flag and lt and (test.get("custom_result") or "").strip():

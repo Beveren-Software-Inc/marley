@@ -192,6 +192,8 @@ export interface LabRequestReviewTest {
   enable_external_lab_print?: number
   /** Saved on Lab Test.custom_speciment_type. */
   custom_speciment_type?: string | null
+  /** 1 when a formula-calculated result was manually overridden (pencil on the Lab page). */
+  manual_result_override?: number | null
   /** High/Low/Normal or Use Status marks (Deficiency, Toxicity, …). */
   result_flag?: string | null
   /** Uploaded reports / scans attached to the linked Lab Test. */

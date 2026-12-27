@@ -2945,11 +2945,15 @@ def save_and_submit_lab_test(
     submit: bool = False,
     sibling_results=None,
     custom_speciment_type=None,
+    manual_override=None,
 ):
     """Save lab results on a draft Lab Test. Submit happens only on doctor review (submit arg is ignored).
 
 	``sibling_results``: optional on-screen sibling values (list of
 	``{name, template, custom_result}``) so panel sum checks match the UI.
+	``manual_override``: 1 when the user unlocked a formula-calculated result with the
+	pencil on the Lab page and typed the value by hand (formulas then leave it alone),
+	0 to hand the field back to the formula.
 	"""
     if not name:
         frappe.throw(_("Lab Test name is required"))
@@ -2983,6 +2987,11 @@ def save_and_submit_lab_test(
         doc.lab_test_comment = lab_test_comment
     if custom_speciment_type is not None and doc.meta.has_field("custom_speciment_type"):
         doc.custom_speciment_type = (custom_speciment_type or "").strip() or None
+    if manual_override is not None and doc.meta.has_field("manual_result_override"):
+        # Pencil on the Lab page: 1 pins the hand-typed value against panel formulas,
+        # 0 hands the field back to the formula. Set before rules run so the formula
+        # does not overwrite the value in this same save.
+        doc.manual_result_override = 1 if cint(manual_override) else 0
     if worksheet_instructions is not None:
         doc.worksheet_instructions = worksheet_instructions
 
@@ -3364,6 +3373,7 @@ def save_and_submit_lab_test(
         "status": doc.status,
         "custom_result": getattr(doc, "custom_result", None),
         "result_flag": getattr(doc, "result_flag", None),  # ADD THIS LINE
+        "manual_result_override": cint(getattr(doc, "manual_result_override", 0)),
         "lab_test_comment": getattr(doc, "lab_test_comment", None),
         "worksheet_instructions": getattr(doc, "worksheet_instructions", None),
         "amount": getattr(doc, "amount", None),

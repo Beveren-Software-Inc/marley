@@ -126,6 +126,8 @@ export interface LabTest {
   custom_result?: string
   lab_test_comment?: string
   custom_speciment_type?: string
+  /** 1 when the user pinned a hand-typed result against the panel formula. */
+  manual_result_override?: number | boolean
   result_flag?: string
   /** Remarks table (Remark child): list of { rrmark } */
   remarks?: Array<{ rrmark?: string }>
@@ -484,6 +486,8 @@ export interface SaveAndSubmitLabTestInput {
   custom_result?: string
   lab_test_comment?: string
   custom_speciment_type?: string
+  /** 1 = pin the typed value against panel formulas, 0 = hand the field back to the formula. */
+  manual_override?: boolean | number
   worksheet_instructions?: string
   documents?: Array<{ file_name?: string; document_type?: string; transaction_no?: string; upload_remarks?: string; document?: string }>
   normal_test_items?: NormalTestResultRow[]
