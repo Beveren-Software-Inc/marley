@@ -535,11 +535,18 @@ export const EditPatientModal = ({ patientName, onClose, onSuccess }: EditPatien
     })
   }
 
+  /** Link uploads to the patient being edited so other users can open them. */
+  const patientUploadTarget = (fieldname: string) => ({
+    doctype: 'Patient',
+    docname: patientName,
+    fieldname,
+  })
+
   const handleDocumentFile = async (idx: number, file: File | null) => {
     if (!file) return
     setDocumentUploading(idx)
     try {
-      const file_url = await uploadPatientFile(file)
+      const file_url = await uploadPatientFile(file, patientUploadTarget('patient_document'))
       if (!file_url) throw new Error('No URL returned from upload')
       setDocuments((prev) => {
         const next = [...prev]
@@ -561,7 +568,7 @@ export const EditPatientModal = ({ patientName, onClose, onSuccess }: EditPatien
   const handleSignatureFile = async (idx: number, file: File) => {
     setSignatureUploading(idx)
     try {
-      const file_url = await uploadPatientFile(file)
+      const file_url = await uploadPatientFile(file, patientUploadTarget('patient_document'))
       if (!file_url) throw new Error('No URL returned from signature upload')
       setDocuments((prev) => {
         const next = [...prev]
@@ -588,7 +595,10 @@ export const EditPatientModal = ({ patientName, onClose, onSuccess }: EditPatien
     }
     setCprUploading(side)
     try {
-      const file_url = await uploadPatientFile(file)
+      const file_url = await uploadPatientFile(
+        file,
+        patientUploadTarget(side === 'front' ? 'cprigama_front_photo' : 'cprigama_back_photo')
+      )
       if (!file_url) throw new Error('No URL returned from upload')
       if (side === 'front') setCprPhoto(file_url)
       else setCprPhotoBack(file_url)

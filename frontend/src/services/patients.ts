@@ -280,11 +280,24 @@ async function ensureUploadCSRFToken(): Promise<string | null> {
   }
 }
 
-/** Upload a patient / clinical attachment as a private File. Returns file_url under /private/files/.... */
-export async function uploadPatientFile(file: File): Promise<string> {
+/** Upload a patient / clinical attachment as a private File. Returns file_url under /private/files/....
+ *
+ * Pass the record being edited (`doctype` / `docname` / `fieldname`) so the File is
+ * linked to it immediately — a private File nobody links is readable only by the
+ * uploader. Without a target the File is linked when the record is saved.
+ */
+export async function uploadPatientFile(
+  file: File,
+  target: { doctype?: string; docname?: string; fieldname?: string } = {}
+): Promise<string> {
   const csrf = await ensureUploadCSRFToken()
   const form = new FormData()
   form.append('file', file)
+  if (target.doctype && target.docname) {
+    form.append('doctype', target.doctype)
+    form.append('docname', target.docname)
+    if (target.fieldname) form.append('fieldname', target.fieldname)
+  }
   if (csrf) form.append('csrf_token', csrf)
 
   // Use current origin so upload works on 127.0.0.1 and live (not only localhost)

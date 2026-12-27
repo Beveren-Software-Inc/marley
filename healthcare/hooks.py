@@ -581,6 +581,16 @@ for _dt in (
 		"healthcare.api.assessment_care_context.fill_assessment_cost_center_on_save",
 	)
 
+# Uploads made through the SPA are private Files with no attached_to_* link, so
+# other users got 403 on every document (Edit Admission > Documents, Patient
+# Documents, signatures …). Saving the record links them so File permissions
+# follow the parent (see healthcare.api.uploaded_document_links).
+_append_event(
+	"*",
+	"on_update",
+	"healthcare.api.uploaded_document_links.link_uploaded_files_on_update",
+)
+
 # LAB-013 / LAB-021: measure laboratory turnaround time.
 _append_event("Lab Test", "validate", "healthcare.api.lab_tat.set_turnaround_time")
 
