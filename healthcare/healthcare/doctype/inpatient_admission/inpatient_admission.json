@@ -170,9 +170,9 @@
    "fieldname": "package_pricing_mode",
    "fieldtype": "Select",
    "label": "Package Pricing Mode",
+   "no_copy": 1,
    "options": "\nDaily\nWeekly\nMonthly",
-   "read_only": 1,
-   "no_copy": 1
+   "read_only": 1
   },
   {
    "fieldname": "section_break_1",
@@ -281,8 +281,7 @@
    "fieldname": "scheduled_date",
    "fieldtype": "Date",
    "in_list_view": 1,
-   "label": "Admission Schedule Date",
-   "read_only": 1
+   "label": "Admission Schedule Date"
   },
   {
    "fieldname": "admission_ordered_for",
@@ -1065,6 +1064,7 @@
   }
  ],
  "index_web_pages_for_search": 1,
+ "link_display_mode": "Search",
  "links": [
   {
    "link_doctype": "Nursing Task",
@@ -1075,7 +1075,7 @@
    "link_fieldname": "admission"
   }
  ],
- "modified": "2026-07-13 23:42:09.000181",
+ "modified": "2026-12-27 17:01:49.000658",
  "modified_by": "Administrator",
  "module": "Healthcare",
  "name": "Inpatient Admission",
