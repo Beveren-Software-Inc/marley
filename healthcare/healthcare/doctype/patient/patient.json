@@ -24,6 +24,8 @@
   "age_html",
   "image",
   "category",
+  "email",
+  "email_2",
   "column_break_14",
   "status",
   "uid",
@@ -32,8 +34,7 @@
   "report_preference",
   "mobile",
   "phone",
-  "email",
-  "email_2",
+  "phone_no_owner",
   "invite_user",
   "is_black_list",
   "blacklist_reason",
@@ -1104,11 +1105,19 @@
    "fieldname": "mobile_no_owner",
    "fieldtype": "Data",
    "label": "Mobile No Owner"
+  },
+  {
+   "description": "Whose phone number this is. Options match the e-signature Patient Relation list.",
+   "fieldname": "phone_no_owner",
+   "fieldtype": "Select",
+   "label": "Phone No Owner",
+   "options": "\nSelf\nFather\nMother\nSpouse\nSiblings\nFamily\nGuardian\nOther"
   }
  ],
  "grid_page_length": 50,
  "icon": "fa fa-user",
  "image_field": "image",
+ "link_display_mode": "Search",
  "links": [
   {
    "group": "Appointments and Encounters",
@@ -1207,7 +1216,7 @@
   }
  ],
  "max_attachments": 50,
- "modified": "2026-11-19 12:25:57.480881",
+ "modified": "2026-12-27 16:46:29.649217",
  "modified_by": "Administrator",
  "module": "Healthcare",
  "name": "Patient",
