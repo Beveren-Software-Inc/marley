@@ -131,6 +131,15 @@ export const PatientSummaryCard = ({ patient, refreshKey = 0 }: PatientSummaryCa
               <div className="text-slate-900">{summary.mobile || '-'}</div>
             </div>
             <div>
+              <div className="text-xs font-medium text-slate-500">Phone</div>
+              <div className="text-slate-900">
+                {summary.phone || '-'}
+                {summary.phone_no_owner ? (
+                  <span className="ml-1 text-xs text-slate-500">({summary.phone_no_owner})</span>
+                ) : null}
+              </div>
+            </div>
+            <div>
               <div className="text-xs font-medium text-slate-500">Category</div>
               <div className="text-slate-900">{summary.category || '-'}</div>
             </div>

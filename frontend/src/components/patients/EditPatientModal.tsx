@@ -243,6 +243,18 @@ type Tab = 'details' | 'relations' | 'insurance' | 'documents' | 'cpr'
 
 const PATIENT_RELATION_OPTIONS = ['Father', 'Mother', 'Spouse', 'Siblings', 'Family', 'Other'] as const
 
+// Whose phone number this is — same options as the e-signature Patient Relation list.
+const PHONE_NO_OWNER_OPTIONS = [
+  'Self',
+  'Father',
+  'Mother',
+  'Spouse',
+  'Siblings',
+  'Family',
+  'Guardian',
+  'Other',
+] as const
+
 // Native selects keep their browser look unless appearance is reset — match them to text inputs
 // and draw our own chevron so both field types render identically.
 const SELECT_CHEVRON_STYLE: React.CSSProperties = {
@@ -283,6 +295,7 @@ export const EditPatientModal = ({ patientName, onClose, onSuccess }: EditPatien
     alternative_mobile_no_1: '',
     alternative_mobile_no_2: '',
     phone: '',
+    phone_no_owner: '',
     email: '',
     id_number: '',
     nationality: '',
@@ -404,6 +417,7 @@ export const EditPatientModal = ({ patientName, onClose, onSuccess }: EditPatien
           alternative_mobile_no_1: digitsOnlyPhone(patient.alternative_mobile_no_1 ?? ''),
           alternative_mobile_no_2: digitsOnlyPhone(patient.alternative_mobile_no_2 ?? ''),
           phone: digitsOnlyPhone(patient.phone ?? ''),
+          phone_no_owner: patient.phone_no_owner ?? '',
           email: patient.email ?? '',
           id_number: patient.id_number ?? '',
           nationality: patient.nationality ?? '',
@@ -698,6 +712,7 @@ export const EditPatientModal = ({ patientName, onClose, onSuccess }: EditPatien
         alternative_mobile_no_1: formData.alternative_mobile_no_1 || undefined,
         alternative_mobile_no_2: formData.alternative_mobile_no_2 || undefined,
         phone: formData.phone || undefined,
+        phone_no_owner: formData.phone_no_owner || undefined,
         email: formData.email || undefined,
         id_number: formData.id_number || undefined,
         nationality: formData.nationality || undefined,
@@ -1037,6 +1052,15 @@ export const EditPatientModal = ({ patientName, onClose, onSuccess }: EditPatien
                     <div>
                       <label className="block text-sm font-medium text-slate-700 mb-1">Phone</label>
                       <input type="tel" inputMode="numeric" pattern="[0-9]*" value={formData.phone} onChange={(e) => handleChange('phone', e.target.value)} placeholder="Numbers only" className="w-full rounded-md border border-slate-300 px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-primary" />
+                    </div>
+                    <div>
+                      <label className="block text-sm font-medium text-slate-700 mb-1">Phone Number Owner</label>
+                      <select value={formData.phone_no_owner} onChange={(e) => handleChange('phone_no_owner', e.target.value)} className="w-full appearance-none rounded-md border border-slate-300 px-3 py-2 pr-8 text-sm focus:outline-none focus:ring-2 focus:ring-primary bg-white" style={SELECT_CHEVRON_STYLE}>
+                        <option value="">Select owner</option>
+                        {PHONE_NO_OWNER_OPTIONS.map((opt) => (
+                          <option key={opt} value={opt}>{opt}</option>
+                        ))}
+                      </select>
                     </div>
                     <div>
                       <label className="block text-sm font-medium text-slate-700 mb-1">Email</label>

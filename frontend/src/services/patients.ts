@@ -78,6 +78,8 @@ export interface PatientSummary {
   sex?: string
   marital_status?: string
   mobile?: string
+  phone?: string
+  phone_no_owner?: string
   category?: string
   is_blacklist?: number
   is_black_list?: number
@@ -230,6 +232,8 @@ export interface CreatePatientData {
   mobile?: string
   mobile_no_owner?: string
   phone?: string
+  /** Whose phone number this is (Self / Father / Mother / Spouse / Siblings / Family / Guardian / Other). */
+  phone_no_owner?: string
   email?: string
   id_number?: string
   nationality?: string
@@ -759,6 +763,7 @@ export interface PatientDoc {
   mobile?: string
   mobile_no_owner?: string
   phone?: string
+  phone_no_owner?: string
   email?: string
   id_number?: string
   nationality?: string
@@ -886,6 +891,7 @@ export interface UpdatePatientData {
   mobile?: string
   mobile_no_owner?: string
   phone?: string
+  phone_no_owner?: string
   email?: string
   id_number?: string
   nationality?: string

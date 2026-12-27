@@ -266,6 +266,7 @@ export const CreatePatientModal = ({ onClose, onSuccess, initialName, initialMob
     alternative_mobile_no_1: '',
     alternative_mobile_no_2: '',
     phone: '',
+    phone_no_owner: '',
     email: '',
     id_number: initialNationalId || '',
     nationality: '',
@@ -352,6 +353,18 @@ export const CreatePatientModal = ({ onClose, onSuccess, initialName, initialMob
   const [hasInsuranceChoice, setHasInsuranceChoice] = useState<'Yes' | 'No' | ''>(initialInsurance ? 'Yes' : '')
 
   const PATIENT_RELATION_OPTIONS = ['Father', 'Mother', 'Spouse', 'Siblings', 'Family', 'Other'] as const
+
+  // Whose phone number this is — same options as the e-signature Patient Relation list.
+  const PHONE_NO_OWNER_OPTIONS = [
+    'Self',
+    'Father',
+    'Mother',
+    'Spouse',
+    'Siblings',
+    'Family',
+    'Guardian',
+    'Other',
+  ] as const
 
   const [relations, setRelations] = useState<{
     full_name: string
@@ -1072,6 +1085,16 @@ export const CreatePatientModal = ({ onClose, onSuccess, initialName, initialMob
                       <input type="tel" inputMode="numeric" pattern="[0-9]*" value={formData.phone} onChange={(e) => handleChange('phone', e.target.value)}
                         placeholder="Numbers only"
                         className="w-full rounded-md border border-slate-300 bg-white text-slate-900 px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-primary" />
+                    </div>
+                    <div>
+                      <label className="block text-sm font-medium text-slate-700 mb-1">Phone Number Owner</label>
+                      <select value={formData.phone_no_owner} onChange={(e) => handleChange('phone_no_owner', e.target.value)}
+                        className="w-full rounded-md border border-slate-300 bg-white text-slate-900 px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-primary">
+                        <option value="">Select owner</option>
+                        {PHONE_NO_OWNER_OPTIONS.map((opt) => (
+                          <option key={opt} value={opt}>{opt}</option>
+                        ))}
+                      </select>
                     </div>
                     <div>
                       <label className="block text-sm font-medium text-slate-700 mb-1">Email</label>
