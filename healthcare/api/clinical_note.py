@@ -255,6 +255,28 @@ def _attach_visit_encounter_dates(notes: list[dict]) -> None:
 			note["visit_encounter_date"] = str(enc)
 
 
+def _clinical_note_display_date(note: dict) -> str:
+	"""The date a note shows on in list views.
+
+	Patient Visit notes belong to the visit: a doctor may file the note a day or
+	more after the visit, and the UI shows (and therefore orders by) the linked
+	Patient Visit encounter date. Inpatient Admission notes, and every note that
+	is not linked to a Patient Visit, keep posting_date untouched.
+	"""
+	posting = cstr(note.get("posting_date") or "")
+	visit_day = cstr(note.get("visit_encounter_date") or "")[:10]
+	if visit_day and visit_day != posting[:10]:
+		# Keep the filing time on the visit day so same-day notes stay in order.
+		return _posting_on_visit_date(visit_day, posting) or visit_day
+	return posting
+
+
+def _sort_notes_by_display_date(notes: list[dict]) -> list[dict]:
+	"""Newest first by the date the list shows (visit date wins over posting date)."""
+	notes.sort(key=_clinical_note_display_date, reverse=True)
+	return notes
+
+
 def _get_or_create_clinical_note_type(name: str | None) -> str | None:
 	if not name:
 		return None
@@ -824,7 +846,13 @@ def get_clinical_notes(**kwargs):
 
 	if prioritize_visit_date:
 		clinical_notes = _apply_prioritize_visit_date_on_history_notes(clinical_notes)
-		clinical_notes.sort(key=lambda n: str(n.get("posting_date") or ""), reverse=True)
+
+	# Patient Visit notes are listed on their linked visit date (see
+	# _clinical_note_display_date), so the visit date has to be resolved before
+	# ordering — a note written a day after the visit sorts with that visit, not
+	# with the day it was typed. Inpatient Admission notes keep posting_date order.
+	_attach_visit_encounter_dates(clinical_notes)
+	_sort_notes_by_display_date(clinical_notes)
 
 	if needs_collapse:
 		from healthcare.api.op_clinical_timeline import _dedupe_progress_notes
@@ -838,7 +866,6 @@ def get_clinical_notes(**kwargs):
 		clinical_notes = clinical_notes[start:end]
 
 	_enrich_clinical_note_rows(clinical_notes)
-	_attach_visit_encounter_dates(clinical_notes)
 
 	return {
 		"data": clinical_notes,

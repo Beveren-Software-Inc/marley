@@ -4,9 +4,11 @@
 from frappe.tests import UnitTestCase
 
 from healthcare.api.clinical_note import (
+	_clinical_note_display_date,
 	_history_row_is_unlinked_to_visit,
 	_posting_on_visit_date,
 	_prefer_visit_notes_over_linked_history,
+	_sort_notes_by_display_date,
 )
 
 
@@ -77,3 +79,58 @@ class TestPrioritizeVisitDateOnVisitHistory(UnitTestCase):
 		]
 		kept = _prefer_visit_notes_over_linked_history(notes)
 		self.assertEqual([n["name"] for n in kept], ["CN-NEW"])
+
+
+class TestProgressNoteListVisitDate(UnitTestCase):
+	"""Patient Progress Notes list shows — and orders by — the linked visit date."""
+
+	def test_note_filed_after_the_visit_shows_the_visit_date(self):
+		note = {
+			"posting_date": "2026-12-28 14:25:00",
+			"visit_encounter_date": "2026-12-21",
+		}
+		self.assertEqual(_clinical_note_display_date(note), "2026-12-21 14:25:00")
+
+	def test_note_filed_on_the_visit_day_keeps_posting_date(self):
+		note = {
+			"posting_date": "2026-12-21 09:10:00",
+			"visit_encounter_date": "2026-12-21",
+		}
+		self.assertEqual(_clinical_note_display_date(note), "2026-12-21 09:10:00")
+
+	def test_inpatient_admission_note_keeps_posting_date(self):
+		note = {
+			"posting_date": "2026-12-28 14:25:00",
+			"reference_doctype": "Inpatient Admission",
+			"reference_document": "1946",
+		}
+		self.assertEqual(_clinical_note_display_date(note), "2026-12-28 14:25:00")
+
+	def test_list_is_ordered_by_the_date_it_shows(self):
+		notes = [
+			{
+				"name": "late-for-old-visit",
+				"posting_date": "2026-12-28 11:00:00",
+				"visit_encounter_date": "2026-12-21",
+			},
+			{
+				"name": "same-visit-next-day",
+				"posting_date": "2026-12-22 19:17:00",
+				"visit_encounter_date": "2026-12-21",
+			},
+			{
+				"name": "newer-visit",
+				"posting_date": "2026-12-20 08:00:00",
+				"visit_encounter_date": "2026-12-27",
+			},
+			{
+				"name": "inpatient",
+				"posting_date": "2026-12-25 10:00:00",
+				"reference_doctype": "Inpatient Admission",
+			},
+		]
+		ordered = _sort_notes_by_display_date(notes)
+		self.assertEqual(
+			[n["name"] for n in ordered],
+			["newer-visit", "inpatient", "same-visit-next-day", "late-for-old-visit"],
+		)

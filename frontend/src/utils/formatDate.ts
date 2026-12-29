@@ -78,10 +78,19 @@ export function isoDateKey(value?: string | number | Date | null): string {
   return ''
 }
 
+/** HH:MM(:SS) part of a Frappe datetime string, or '' when it carries no time. */
+function datetimeTimePart(value?: string | number | Date | null): string {
+  if (typeof value !== 'string') return ''
+  const m = value.trim().match(/^\d{4}-\d{2}-\d{2}[ T](\d{2}:\d{2}(?::\d{2})?)/)
+  return m ? m[1] : ''
+}
+
 /**
  * Display date for a Clinical Note linked to a Patient Visit.
  * Migration often stored posting_date as the import day. When that calendar day
  * differs from (or is missing vs) the visit encounter date, show the visit date.
+ * The note's filing time is kept on that visit day, so a visit-date row reads the
+ * same "dd/mm/yyyy HH:MM" way as a plain posting-date row (and sorts like one).
  */
 export function formatLinkedVisitClinicalNoteDate(
   postingDate?: string | null,
@@ -90,7 +99,12 @@ export function formatLinkedVisitClinicalNoteDate(
   const visitDay = isoDateKey(visitEncounterDate)
   const noteDay = isoDateKey(postingDate)
   if (visitDay && (!noteDay || visitDay !== noteDay)) {
-    return formatDate(visitEncounterDate) || visitDay
+    const time = datetimeTimePart(postingDate)
+    return (
+      formatDateTime(time ? `${visitDay} ${time}` : visitDay) ||
+      formatDate(visitEncounterDate) ||
+      visitDay
+    )
   }
   return formatDateTime(postingDate) || formatDate(visitEncounterDate) || ''
 }

@@ -1,5 +1,6 @@
 import { apiRequest } from './apiClient'
 import { ensureCSRF } from './apiClient'
+import { getPortalBranch } from './costCenterPermission'
 
 export interface LinkFieldOption {
   name: string
@@ -145,10 +146,28 @@ export async function fetchAnaesthesiaTypes(search?: string): Promise<LinkFieldO
   return []
 }
 
+/**
+ * Send the branch the portal is showing (navbar branch picker) to practitioner pickers.
+ * The backend leaves out every practitioner whose "Hide From Branch" lists that branch.
+ * Empty ("All branches") sends nothing, so the full practitioner list is offered.
+ */
+function appendPractitionerBranch(params: URLSearchParams, costCenter?: string) {
+  const branch = (costCenter ?? getPortalBranch()).trim()
+  if (branch) params.append('cost_center', branch)
+}
+
 export async function fetchHealthcarePractitioners(
   search?: string,
   department?: string,
-  opts?: { appointmentOnly?: boolean; consultantsOnly?: boolean; anaesthetistsOnly?: boolean },
+  opts?: {
+    appointmentOnly?: boolean
+    consultantsOnly?: boolean
+    anaesthetistsOnly?: boolean
+    /** Branch override; defaults to the branch chosen at the top of the portal. */
+    costCenter?: string
+    /** Practitioner the form already holds — kept in the list even when hidden. */
+    include?: string
+  },
 ): Promise<LinkFieldOption[]> {
   const params = new URLSearchParams()
   if (search) params.append('search', search)
@@ -156,6 +175,8 @@ export async function fetchHealthcarePractitioners(
   if (opts?.appointmentOnly) params.append('appointment_only', '1')
   if (opts?.consultantsOnly) params.append('consultants_only', '1')
   if (opts?.anaesthetistsOnly) params.append('anaesthetists_only', '1')
+  if (opts?.include) params.append('include', opts.include)
+  appendPractitionerBranch(params, opts?.costCenter)
 
   const url = `/api/method/healthcare.api.common.get_healthcare_practitioners${params.toString() ? `?${params.toString()}` : ''}`
 
@@ -172,8 +193,9 @@ export async function fetchHealthcarePractitioners(
 export async function fetchAppointmentPractitioners(
   search?: string,
   department?: string,
+  costCenter?: string,
 ): Promise<LinkFieldOption[]> {
-  return fetchHealthcarePractitioners(search, department, { appointmentOnly: true })
+  return fetchHealthcarePractitioners(search, department, { appointmentOnly: true, costCenter })
 }
 
 export async function fetchPractitionerLabReviewFlags(practitioner: string): Promise<{
@@ -198,9 +220,13 @@ export async function fetchPractitionerLabReviewFlags(practitioner: string): Pro
 }
 
 /** Discharge form: practitioners with Medical Role Nurse or parent Medical Role Nurse. */
-export async function fetchDischargeNursePractitioners(search?: string): Promise<LinkFieldOption[]> {
+export async function fetchDischargeNursePractitioners(
+  search?: string,
+  costCenter?: string,
+): Promise<LinkFieldOption[]> {
   const params = new URLSearchParams()
   if (search) params.append('search', search)
+  appendPractitionerBranch(params, costCenter)
   const url = `/api/method/healthcare.api.common.get_discharge_nurse_practitioners${params.toString() ? `?${params.toString()}` : ''}`
   const response = await fetch(url)
   const resData = await response.json()
@@ -211,9 +237,13 @@ export async function fetchDischargeNursePractitioners(search?: string): Promise
 }
 
 /** Discharge form: practitioners who are not nurses. */
-export async function fetchDischargeDoctorPractitioners(search?: string): Promise<LinkFieldOption[]> {
+export async function fetchDischargeDoctorPractitioners(
+  search?: string,
+  costCenter?: string,
+): Promise<LinkFieldOption[]> {
   const params = new URLSearchParams()
   if (search) params.append('search', search)
+  appendPractitionerBranch(params, costCenter)
   const url = `/api/method/healthcare.api.common.get_discharge_doctor_practitioners${params.toString() ? `?${params.toString()}` : ''}`
   const response = await fetch(url)
   const resData = await response.json()
@@ -228,9 +258,13 @@ export async function fetchDischargeDoctorPractitioners(search?: string): Promis
  * "Doctor" parent group (Doctor / CEO / Consultant / Doctors GP, etc.).
  * Use for the "Doctor" filter dropdowns and doctor auto-fill on create forms.
  */
-export async function fetchDoctorPractitioners(search?: string): Promise<LinkFieldOption[]> {
+export async function fetchDoctorPractitioners(
+  search?: string,
+  costCenter?: string,
+): Promise<LinkFieldOption[]> {
   const params = new URLSearchParams()
   if (search) params.append('search', search)
+  appendPractitionerBranch(params, costCenter)
   const url = `/api/method/healthcare.api.common.get_doctor_practitioners${params.toString() ? `?${params.toString()}` : ''}`
   const response = await fetch(url, { credentials: 'include' })
   const resData = await response.json()
@@ -261,9 +295,13 @@ export async function getCurrentUserDoctor(): Promise<string | null> {
 }
 
 /** Practitioners with Medical Role Lab Technologist or Lab Technician (active only). */
-export async function fetchLabTechnicianPractitioners(search?: string): Promise<LinkFieldOption[]> {
+export async function fetchLabTechnicianPractitioners(
+  search?: string,
+  costCenter?: string,
+): Promise<LinkFieldOption[]> {
   const params = new URLSearchParams()
   if (search) params.append('search', search)
+  appendPractitionerBranch(params, costCenter)
   const url = `/api/method/healthcare.api.common.get_lab_technician_practitioners${params.toString() ? `?${params.toString()}` : ''}`
   const response = await fetch(url, { credentials: 'include' })
   const resData = await response.json()
