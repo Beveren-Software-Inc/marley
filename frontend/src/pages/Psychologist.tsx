@@ -228,6 +228,7 @@ export const PsychologistPage = () => {
             <ClinicalNotesList
               patient={selectedPatient}
               clinicalNoteType="Psychologist Order"
+              allowEditWithin24h
               key={clinicalNotesRefreshKey}
               onPatientClick={handlePatientSelect}
             />
@@ -480,6 +481,7 @@ export const PsychologistPage = () => {
           <ClinicalNotesList
             patient={selectedPatient}
             clinicalNoteType="Psychologist Order"
+            allowEditWithin24h
             key={`order-${clinicalNotesRefreshKey}`}
             onPatientClick={handlePatientSelect}
           />
