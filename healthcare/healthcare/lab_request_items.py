@@ -323,6 +323,23 @@ def templates_in_lab_request_items(items: list[dict[str, Any]] | None) -> set[st
 	return out
 
 
+def stale_lab_request_template_names(
+	items: list[dict[str, Any]] | None,
+	active_templates: set[str] | list[str] | None,
+) -> list[str]:
+	"""Basket templates with no live Lab Test left (its Lab Test was deleted/cancelled).
+
+	An empty ``active_templates`` means "nothing to compare": a request that never
+	reached the lab has no Lab Tests at all, so every basket line would look stale.
+	Group parent codes are never returned — they are billed only and never get a Lab
+	Test of their own (see ``expand_lab_test_specs``).
+	"""
+	active = {str(t).strip() for t in (active_templates or []) if str(t).strip()}
+	if not active:
+		return []
+	return sorted(templates_in_lab_request_items(items) - active)
+
+
 def remove_template_from_lab_request_items(
 	items: list[dict[str, Any]] | None,
 	template: str,
