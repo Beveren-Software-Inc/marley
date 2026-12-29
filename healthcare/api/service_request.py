@@ -1235,13 +1235,17 @@ def _template_review_fields(template_names, patient_sex=None, patient_care_type=
 
 @frappe.whitelist(allow_guest=False)
 def get_lab_request_review(name):
-	"""Read-only Lab Request review payload for the Lab page modal.
+	"""Lab Request review payload for the Lab page modal.
 
 	Returns request header + test groups with child rows (code, name, price, result type, unit, min/max).
 	Booked Lab Test Template Service Requests are always reviewable. Not-yet-booked ones
 	(no Lab Tests yet) are also returned *tests only* — the portal hides every lab action
 	for them — but only when Healthcare Settings → *Display Unconfirmed Request on Lab
 	Page* is on, the same setting that lists them on the Lab page.
+
+	Reading a booked request also drops basket lines whose Lab Test was deleted/cancelled
+	(``resync_lab_request_items_for_review``), so the rows shown are always backed by real
+	Lab Tests.
 	"""
 	from healthcare.healthcare.lab_request_items import (
 		expand_lab_test_specs,
@@ -1263,6 +1267,15 @@ def get_lab_request_review(name):
 	unconfirmed = not cint(doc.booked)
 	if unconfirmed and not _display_unconfirmed_request_on_lab_page():
 		frappe.throw(_("Only booked Lab Requests can be reviewed here"))
+
+	# The modal lists the request's own lab_request_items snapshot, so a line whose Lab
+	# Test was deleted/cancelled stayed visible. Opening the modal reconciles it away.
+	from healthcare.api.lab_request_actions import resync_lab_request_items_for_review
+
+	if resync_lab_request_items_for_review(doc).get("attempted"):
+		# Re-read: a repair saves a new basket/total, a failed one is rolled back — in
+		# both cases the in-memory doc is not what the modal must show.
+		doc = frappe.get_doc("Service Request", name)
 
 	items = sort_lab_request_display_items(parse_lab_request_items(doc))
 	patient_care_type = _resolve_patient_care_type(

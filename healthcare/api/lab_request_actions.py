@@ -619,7 +619,7 @@ def _sync_lab_request_items_after_test_removal(sr, template_name: str | None = N
 	from healthcare.healthcare.lab_request_items import (
 		parse_lab_request_items,
 		remove_template_from_lab_request_items,
-		templates_in_lab_request_items,
+		stale_lab_request_template_names,
 	)
 
 	items_before = parse_lab_request_items(sr)
@@ -633,7 +633,7 @@ def _sync_lab_request_items_after_test_removal(sr, template_name: str | None = N
 		# Reconcile against linked tests only once the request reached the lab;
 		# a not-yet-booked request has no Lab Tests by design.
 		active = _lab_request_linked_template_names(sr.name) if cint(sr.get("booked")) else set()
-		templates = sorted(templates_in_lab_request_items(items_before) - active) if active else []
+		templates = stale_lab_request_template_names(items_before, active)
 	if not templates:
 		return info
 
@@ -715,6 +715,56 @@ def resync_lab_request_items(service_request_name: str) -> dict:
 	info = _sync_lab_request_items_after_test_removal(sr)
 	frappe.db.commit()
 	return {"service_request": sr.name, **info}
+
+
+def resync_lab_request_items_for_review(sr) -> dict:
+	"""Drop basket lines whose Lab Test was deleted/cancelled when the review modal opens.
+
+	The Lab page review lists the request's own ``lab_request_items`` snapshot, so a test
+	whose Lab Test was deleted kept showing there (with "Collect Sample" on a test the lab
+	no longer has). Opening the modal heals that the same way a fresh delete does — the
+	stale lines are dropped, the request is re-priced and re-billed — instead of waiting
+	for someone to run ``resync_lab_request_items``.
+
+	A request whose *every* line is stale is left alone: retiring the request and its
+	billing belongs to ``resync_lab_request_items`` / the cancel flow, not to a modal
+	open. Failures roll back and are logged — the modal still opens on what is stored.
+	"""
+	info = {"attempted": False, "items_changed": False, "service_request": getattr(sr, "name", None)}
+	if (getattr(sr, "template_dt", None) or "") != LAB_TEMPLATE_DT:
+		return info
+	if not cint(sr.get("booked")) or not getattr(sr, "lab_request_items", None):
+		return info
+
+	from healthcare.healthcare.lab_request_items import (
+		parse_lab_request_items,
+		stale_lab_request_template_names,
+		templates_in_lab_request_items,
+	)
+
+	items = parse_lab_request_items(sr)
+	if not items:
+		return info
+	stale = stale_lab_request_template_names(items, _lab_request_linked_template_names(sr.name))
+	if not stale or not (templates_in_lab_request_items(items) - set(stale)):
+		return info
+
+	try:
+		info["attempted"] = True
+		info.update(_sync_lab_request_items_after_test_removal(sr))
+	except Exception:  # noqa: BLE001 - a failed repair must never block the review modal
+		frappe.db.rollback()
+		frappe.log_error(
+			title=f"Failed to resync lab request items for {sr.name}",
+			message=frappe.get_traceback(),
+		)
+		# ``sr`` may carry the un-persisted basket in memory — the caller reloads it.
+		return {"attempted": True, "items_changed": False, "service_request": sr.name}
+	if info.get("items_changed"):
+		# The review is a GET: Frappe rolls those back (frappe.app.sync_database), so the
+		# repair has to be committed here to stick — same as resync_lab_request_items.
+		frappe.db.commit()
+	return info
 
 
 @frappe.whitelist()
