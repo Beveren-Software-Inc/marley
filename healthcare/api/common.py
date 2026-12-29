@@ -431,13 +431,86 @@ def require_op_lab_assigned_consultant(data):
 	return
 
 
+PRACTITIONER_HIDE_FROM_BRANCH_FIELD = "hide_from_branch"
+PRACTITIONER_HIDDEN_BRANCH_DOCTYPE = "Healthcare Practitioner Hidden Branch"
+PRACTITIONER_HIDDEN_BRANCH_FIELD = "branch"
+
+
+def practitioners_hidden_in_branch(cost_center=None, include=None):
+	"""Practitioner names that must not be offered while ``cost_center`` is the branch in use.
+
+	A Healthcare Practitioner lists in ``hide_from_branch`` (Table MultiSelect,
+	one child row per branch) every branch it must be left out of. While the
+	portal branch (the branch chosen at the top of the portal) is one of those
+	branches the practitioner is left out of the practitioner dropdowns. No rows
+	means the practitioner keeps being offered in every branch.
+
+	``include`` names are kept even when hidden: the form already holds that
+	practitioner, so it must still resolve a display label.
+	"""
+	branch = cstr(cost_center).strip()
+	if not branch:
+		return []
+
+	df = frappe.get_meta("Healthcare Practitioner").get_field(PRACTITIONER_HIDE_FROM_BRANCH_FIELD)
+	if not df:
+		return []
+
+	hidden = []
+	if df.fieldtype == "Table MultiSelect":
+		if frappe.db.table_exists(PRACTITIONER_HIDDEN_BRANCH_DOCTYPE):
+			hidden = frappe.get_all(
+				PRACTITIONER_HIDDEN_BRANCH_DOCTYPE,
+				filters={
+					"parenttype": "Healthcare Practitioner",
+					PRACTITIONER_HIDDEN_BRANCH_FIELD: branch,
+				},
+				pluck="parent",
+				ignore_permissions=True,
+			)
+	elif df.fieldtype == "Link" and frappe.db.has_column(
+		"Healthcare Practitioner", PRACTITIONER_HIDE_FROM_BRANCH_FIELD
+	):
+		# Sites that still carry the single Link column (pre Table MultiSelect).
+		hidden = frappe.get_all(
+			"Healthcare Practitioner",
+			filters={PRACTITIONER_HIDE_FROM_BRANCH_FIELD: branch},
+			pluck="name",
+			ignore_permissions=True,
+		)
+
+	kept = include if isinstance(include, (list, tuple, set)) else [include]
+	kept = {cstr(name).strip() for name in kept} - {""}
+	return [name for name in dict.fromkeys(hidden) if name not in kept]
+
+
+def apply_hide_from_branch_filter(filters, cost_center=None, include=None):
+	"""Exclude practitioners hidden in ``cost_center`` from a ``filters`` dict.
+
+	Callers must not have set ``filters["name"]`` themselves.
+	"""
+	hidden = practitioners_hidden_in_branch(cost_center, include)
+	if hidden:
+		filters["name"] = ["not in", hidden]
+	return filters
+
+
 @frappe.whitelist()
-def get_healthcare_practitioners(search=None, department=None, appointment_only=None, consultants_only=None, anaesthetists_only=None):
+def get_healthcare_practitioners(
+	search=None,
+	department=None,
+	appointment_only=None,
+	consultants_only=None,
+	anaesthetists_only=None,
+	cost_center=None,
+	include=None,
+):
 	"""Get list of active Healthcare Practitioners. Search by ID, doctors_id, or name.
 
 	When appointment_only is truthy, only practitioners with the Appointment checkbox set.
 	When consultants_only is truthy, only practitioners whose Medical Role has Consultants checked.
 	When anaesthetists_only is truthy, only practitioners with the Is anaesthetist checkbox set.
+	Practitioners whose ``hide_from_branch`` lists ``cost_center`` are left out.
 	"""
 	filters = {'status': 'Active'}
 	if department:
@@ -463,6 +536,8 @@ def get_healthcare_practitioners(search=None, department=None, appointment_only=
 			'name': ['like', like],
 			'doctors_id': ['like', like],
 		}
+
+	apply_hide_from_branch_filter(filters, cost_center, include)
 
 	practitioners = frappe.get_all(
 		'Healthcare Practitioner',
@@ -606,10 +681,11 @@ def _get_doctor_medical_roles():
 
 
 @frappe.whitelist()
-def get_doctor_practitioners(search=None):
+def get_doctor_practitioners(search=None, cost_center=None, include=None):
 	"""Active Healthcare Practitioners who are doctors (Medical Role under the 'Doctor' group).
 
 	Powers the 'Doctor' filter/dropdowns and doctor auto-fill on create forms.
+	Practitioners whose ``hide_from_branch`` lists ``cost_center`` are left out.
 	"""
 	doctor_roles = list(_get_doctor_medical_roles())
 	if not doctor_roles:
@@ -622,6 +698,8 @@ def get_doctor_practitioners(search=None):
 			'practitioner_name': ['like', f'%{search}%'],
 			'name': ['like', f'%{search}%'],
 		}
+
+	apply_hide_from_branch_filter(filters, cost_center, include)
 
 	practitioners = frappe.get_all(
 		'Healthcare Practitioner',
@@ -678,7 +756,7 @@ def _practitioner_row_is_nurse(medical_role, parent_medical_role) -> bool:
 	return role == DISCHARGE_NURSE_MEDICAL_ROLE or parent == DISCHARGE_NURSE_MEDICAL_ROLE
 
 
-def _get_practitioners_for_discharge_role(search=None, *, nurses: bool):
+def _get_practitioners_for_discharge_role(search=None, *, nurses: bool, cost_center=None, include=None):
 	"""Active practitioners filtered for discharge nurse vs doctor dropdowns."""
 	filters = {"status": "Active"}
 	or_filters = None
@@ -687,6 +765,8 @@ def _get_practitioners_for_discharge_role(search=None, *, nurses: bool):
 			"practitioner_name": ["like", f"%{search}%"],
 			"name": ["like", f"%{search}%"],
 		}
+
+	apply_hide_from_branch_filter(filters, cost_center, include)
 
 	practitioners = frappe.get_all(
 		"Healthcare Practitioner",
@@ -717,22 +797,26 @@ def _get_practitioners_for_discharge_role(search=None, *, nurses: bool):
 
 
 @frappe.whitelist()
-def get_discharge_nurse_practitioners(search=None):
+def get_discharge_nurse_practitioners(search=None, cost_center=None, include=None):
 	"""Healthcare Practitioners with Medical Role Nurse or parent Medical Role Nurse."""
-	return _get_practitioners_for_discharge_role(search, nurses=True)
+	return _get_practitioners_for_discharge_role(
+		search, nurses=True, cost_center=cost_center, include=include
+	)
 
 
 @frappe.whitelist()
-def get_discharge_doctor_practitioners(search=None):
+def get_discharge_doctor_practitioners(search=None, cost_center=None, include=None):
 	"""Healthcare Practitioners who are not nurses (for Discharge Doctor)."""
-	return _get_practitioners_for_discharge_role(search, nurses=False)
+	return _get_practitioners_for_discharge_role(
+		search, nurses=False, cost_center=cost_center, include=include
+	)
 
 
 LAB_TECHNICIAN_MEDICAL_ROLES = ("Lab Technologist", "Lab Technician")
 
 
 @frappe.whitelist()
-def get_lab_technician_practitioners(search=None):
+def get_lab_technician_practitioners(search=None, cost_center=None, include=None):
 	"""Healthcare Practitioners whose Medical Role is Lab Technologist or Lab Technician (active only)."""
 	filters = {
 		"status": "Active",
@@ -740,6 +824,8 @@ def get_lab_technician_practitioners(search=None):
 	}
 	if search:
 		filters["practitioner_name"] = ["like", f"%{search}%"]
+
+	apply_hide_from_branch_filter(filters, cost_center, include)
 
 	practitioners = frappe.get_all(
 		"Healthcare Practitioner",

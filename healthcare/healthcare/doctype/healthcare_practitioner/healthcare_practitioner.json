@@ -4,7 +4,7 @@
  "allow_import": 1,
  "allow_rename": 1,
  "autoname": "field:doctors_id",
- "creation": "2016-02-23 11:20:53.565119",
+ "creation": "2026-12-29 13:25:48.427110",
  "doctype": "DocType",
  "document_type": "Setup",
  "engine": "InnoDB",
@@ -40,6 +40,7 @@
   "hospital",
   "medical_role",
   "parent_medical_role",
+  "hide_from_branch",
   "stamp_role",
   "appointments",
   "practitioner_schedules",
@@ -391,6 +392,13 @@
    "options": "Medical Role"
   },
   {
+   "description": "Practitioner is left out of every practitioner dropdown while any of these branches is chosen at the top of the portal. Leave blank to keep the practitioner available in every branch.",
+   "fieldname": "hide_from_branch",
+   "fieldtype": "Table MultiSelect",
+   "label": "Hide From Branch",
+   "options": "Healthcare Practitioner Hidden Branch"
+  },
+  {
    "default": "0",
    "fieldname": "appointment",
    "fieldtype": "Check",
@@ -439,6 +447,7 @@
   }
  ],
  "image_field": "image",
+ "link_display_mode": "Search",
  "links": [
   {
    "group": "Consultations",
@@ -466,7 +475,7 @@
    "link_fieldname": "practitioner"
   }
  ],
- "modified": "2026-10-13 12:14:03.761699",
+ "modified": "2026-12-29 13:32:12.755835",
  "modified_by": "Administrator",
  "module": "Healthcare",
  "name": "Healthcare Practitioner",
@@ -515,8 +524,8 @@
  "restrict_to_domain": "Healthcare",
  "row_format": "Dynamic",
  "search_fields": "practitioner_name, mobile_phone, office_phone",
- "show_title_field_in_link": 1,
  "show_name_in_global_search": 1,
+ "show_title_field_in_link": 1,
  "sort_field": "modified",
  "sort_order": "DESC",
  "states": [],
