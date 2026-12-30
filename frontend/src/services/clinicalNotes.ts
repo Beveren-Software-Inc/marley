@@ -1,5 +1,7 @@
 // clinicalNotes.ts
 
+import { getPortalBranch } from './costCenterPermission'
+
 export interface ClinicalNote {
   name: string
   patient: string
@@ -92,6 +94,8 @@ export async function fetchClinicalNotes(
   postingDateTo?: string,
   /** Skip Healthcare Settings → Hide Note with No Visit (typed listings that must show all). */
   includeNotesWithoutVisit?: boolean,
+  /** Navbar branch. Defaults to portal branch; pass '' to skip UI branch filter. */
+  costCenter?: string,
 ): Promise<ClinicalNoteListResponse> {
   const params = new URLSearchParams()
   params.append('limit', limit.toString())
@@ -108,6 +112,8 @@ export async function fetchClinicalNotes(
   if (postingDateFrom) params.append('posting_date_from', postingDateFrom)
   if (postingDateTo) params.append('posting_date_to', postingDateTo)
   if (includeNotesWithoutVisit) params.append('include_notes_without_visit', '1')
+  const branch = (costCenter !== undefined ? costCenter : getPortalBranch()).trim()
+  if (branch) params.append('cost_center', branch)
   const url = `/api/method/healthcare.api.clinical_note.get_clinical_notes?${params.toString()}`
   
   try {

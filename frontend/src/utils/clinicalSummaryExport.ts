@@ -351,11 +351,13 @@ export type OpClinicalExportData = {
 }
 
 export async function loadOpClinicalExportData(patient: string): Promise<OpClinicalExportData> {
+  const { getPortalBranch } = await import('../services/costCenterPermission')
+  const branch = getPortalBranch() || undefined
   const [visitsRes, notesRes, prescriptions, apptsRes, labsRes] = await Promise.all([
-    fetchPatientVisitsFull(patient, undefined, undefined, undefined, undefined, undefined, undefined, 100, 0),
-    fetchClinicalNotes(100, 0, patient, undefined, 'Doctor Progress Note'),
-    fetchPrescriptions(100, 0, { patient }),
-    fetchAllAppointments(100, 0, undefined, patient),
+    fetchPatientVisitsFull(patient, undefined, undefined, undefined, undefined, undefined, undefined, 100, 0, branch),
+    fetchClinicalNotes(100, 0, patient, undefined, 'Doctor Progress Note', undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, branch),
+    fetchPrescriptions(100, 0, { patient, costCenter: branch }),
+    fetchAllAppointments(100, 0, undefined, patient, undefined, undefined, undefined, undefined, undefined, undefined, branch),
     fetchLabTests(100, 0, patient),
   ])
 

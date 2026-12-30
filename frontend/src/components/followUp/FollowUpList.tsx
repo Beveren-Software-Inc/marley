@@ -21,6 +21,7 @@ import { PaginationControls, DEFAULT_PAGE_SIZE, type PageSize } from '../ui/Pagi
 import { useCardFilters } from '../../contexts/CardFilterContext'
 import { ClearFiltersButton } from '../ui/ClearFiltersButton'
 import { DateFilterInput } from '../ui/DateFilterInput'
+import { useCareContext } from '../../providers/CareContextProvider'
 import { AddFollowUpRemarkModal, type FollowUpRemarkTarget } from './AddFollowUpRemarkModal'
 import { SendWhatsAppFollowUpModal } from './SendWhatsAppFollowUpModal'
 
@@ -75,6 +76,7 @@ function statusBadgeClass(status?: string): string {
 }
 
 export const FollowUpList = ({ refreshKey, patient, onPatientClick }: FollowUpListProps) => {
+  const { userCostCenter } = useCareContext()
   const [normalList, setNormalList] = useState<PatientFollowUpRow[]>([])
   const [candidateList, setCandidateList] = useState<FollowUpCandidateRow[]>([])
   const [loading, setLoading] = useState(true)
@@ -87,6 +89,11 @@ export const FollowUpList = ({ refreshKey, patient, onPatientClick }: FollowUpLi
   const [searchInput, setSearchInput] = useState<string>('')
   const [costCenterOptions, setCostCenterOptions] = useState<{ name: string }[]>([])
   const [sendingId, setSendingId] = useState<string | null>(null)
+
+  // Keep list branch in sync with the navbar branch picker.
+  useEffect(() => {
+    setCostCenter(userCostCenter || '')
+  }, [userCostCenter])
   const [sendingBulk, setSendingBulk] = useState(false)
   const [bulkMenuMode, setBulkMenuMode] = useState<'selected' | 'all' | null>(null)
   const [openActionRow, setOpenActionRow] = useState<string | null>(null)

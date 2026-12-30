@@ -63,6 +63,8 @@ export interface PrescriptionFilters {
   patientEncounter?: string
   /** Filter by specific Inpatient Admission (inpatient_record field) */
   inpatientRecord?: string
+  /** Navbar branch (Cost Center) */
+  costCenter?: string
 }
 
 
@@ -256,6 +258,7 @@ export async function fetchPrescriptions(
   if (filters.careContext) params.append('care_context', filters.careContext)
   if (filters.patientEncounter) params.append('patient_encounter', filters.patientEncounter)
   if (filters.inpatientRecord) params.append('inpatient_record', filters.inpatientRecord)
+  if (filters.costCenter?.trim()) params.append('cost_center', filters.costCenter.trim())
 
   const response = await fetch(
     `/api/method/healthcare.api.patient_medication_order.get_medication_orders?${params.toString()}`

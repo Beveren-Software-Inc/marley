@@ -100,6 +100,7 @@ export const PatientSearch = ({
     setSelectedPatient: setGlobalPatient,
     costCenterCareScope,
     isIOPVisit,
+    userCostCenter,
   } = useCareContext()
   const { selectOp, selectIp } = useCareModeSelection()
   const isMobileHeader = Boolean(leadingSlot)
@@ -405,7 +406,7 @@ export const PatientSearch = ({
       setSecondaryLoading(true)
       try {
         if (mode === 'OP') {
-          // Header visit picker: no date/practitioner limits — search any visit for this patient (or globally).
+          // Header visit picker: scoped to navbar branch when one is selected.
           const visitsResponse = await fetchPatientVisitsFull(
             selectedPatient || undefined,
             secondaryQuery || undefined,
@@ -416,6 +417,7 @@ export const PatientSearch = ({
             undefined,
             50,
             0,
+            userCostCenter || undefined,
           )
           setSecondaryResults(
             visitsResponse.data.slice(0, 50).map((v) => ({
@@ -432,7 +434,14 @@ export const PatientSearch = ({
           const admissionsResponse = await fetchInpatientRecords(
             ACTIVE_ADMISSION_STATUS_FILTER,
             secondaryQuery || undefined,
-            selectedPatient || undefined
+            selectedPatient || undefined,
+            undefined,
+            undefined,
+            undefined,
+            undefined,
+            undefined,
+            undefined,
+            userCostCenter || undefined,
           )
           const admissions = admissionsResponse.data
           setSecondaryResults(
@@ -462,7 +471,7 @@ export const PatientSearch = ({
       clearTimeout(t)
       controller.abort()
     }
-  }, [secondaryQuery, secondaryOpen, hasPatient, mode, selectedPatient])
+  }, [secondaryQuery, secondaryOpen, hasPatient, mode, selectedPatient, userCostCenter])
 
   const handleClearSecondary = () => {
     setSecondaryQuery('')

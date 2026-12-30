@@ -20,6 +20,8 @@ export function useLabTests(
   isLegacyImport?: boolean,
   /** Doctor soft default: page Pending Review units first without filtering them alone. */
   prioritizePendingReview?: boolean,
+  /** Navbar branch (Cost Center). */
+  costCenter?: string,
 ) {
   const [labTests, setLabTests] = useState<LabTest[]>([])
   const [totalCount, setTotalCount] = useState(0)
@@ -46,6 +48,7 @@ export function useLabTests(
         pipelinePending,
         isLegacyImport,
         prioritizePendingReview,
+        costCenter,
       )
       const shouldAppend = Boolean(appendOnOffset && (offset ?? 0) > 0)
       setLabTests((prev) => (shouldAppend ? [...prev, ...response.data] : response.data))
@@ -55,7 +58,7 @@ export function useLabTests(
     } finally {
       setLoading(false)
     }
-  }, [enabled, patient, status, pendingReview, isOutsourced, fromDate, toDate, template, practitioner, byNurse, limit, offset, pipelinePending, appendOnOffset, isLegacyImport, prioritizePendingReview])
+  }, [enabled, patient, status, pendingReview, isOutsourced, fromDate, toDate, template, practitioner, byNurse, limit, offset, pipelinePending, appendOnOffset, isLegacyImport, prioritizePendingReview, costCenter])
 
   useEffect(() => {
     loadLabTests()

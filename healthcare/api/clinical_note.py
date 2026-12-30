@@ -735,6 +735,18 @@ def _clinical_note_list_filters(kwargs: dict) -> tuple[list, list | None]:
 	elif posting_date_to:
 		filter_list.append(['posting_date', '<=', posting_date_to])
 
+	# Portal navbar branch: only notes for that cost center (and User Permission scope).
+	from healthcare.api.common import resolve_cost_center_filter
+
+	resolved_cc = resolve_cost_center_filter(kwargs.get("cost_center"))
+	if resolved_cc is False:
+		# Caller must return empty — mark with a sentinel the list API checks.
+		filter_list.append(["name", "=", "__no_branch_access__"])
+	elif isinstance(resolved_cc, (list, tuple)):
+		filter_list.append(["cost_center", "in", list(resolved_cc)])
+	elif resolved_cc:
+		filter_list.append(["cost_center", "=", resolved_cc])
+
 	# Healthcare Settings → Hide Note with No Visit: drop orphan OP notes
 	# (e.g. OPDX-* reconcile rows that never resolved a Patient Visit link).
 	# Listings that must show every note of a given type (therapy notes) opt out with
@@ -776,6 +788,11 @@ def get_clinical_notes(**kwargs):
 			return {'data': [], 'total_count': 0}
 		kwargs = dict(kwargs)
 		kwargs['practitioner'] = practitioner
+
+	from healthcare.api.common import resolve_cost_center_filter
+
+	if resolve_cost_center_filter(kwargs.get("cost_center")) is False:
+		return {"data": [], "total_count": 0}
 
 	filter_list, or_filters = _clinical_note_list_filters(kwargs)
 	ignore_permissions = portal_reader and not has_read

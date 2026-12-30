@@ -21,11 +21,13 @@ def get_service_orders(
     to_date=None,
     search=None,
     limit=50,
-    offset=0
+    offset=0,
+    cost_center=None,
 ):
     """Get list of Sales Orders for services.
 
     ``limit=0`` returns every matching order. The default remains 50.
+    ``cost_center`` applies the portal navbar branch (plus User Permission scope).
     """
     from healthcare.api.billing_search import billing_search_or_filters
 
@@ -50,13 +52,14 @@ def get_service_orders(
     elif to_date:
         filters['transaction_date'] = ['<=', to_date]
 
-    # Get permitted cost centers
-    from healthcare.api.common import get_permitted_cost_centers
-    permitted_cc = get_permitted_cost_centers()
-    if permitted_cc is not None:
-        if not permitted_cc:
-            return []
-        filters['cost_center'] = ['in', permitted_cc]
+    from healthcare.api.common import resolve_cost_center_filter
+    resolved_cc = resolve_cost_center_filter(cost_center)
+    if resolved_cc is False:
+        return []
+    if isinstance(resolved_cc, (list, tuple)):
+        filters['cost_center'] = ['in', list(resolved_cc)]
+    elif resolved_cc:
+        filters['cost_center'] = resolved_cc
     
     list_kwargs = dict(
         doctype='Sales Order',
@@ -130,7 +133,15 @@ def get_service_orders(
 
 
 @frappe.whitelist()
-def get_service_order_summary(reference_type=None, reference_name=None, patient=None, from_date=None, to_date=None, search=None):
+def get_service_order_summary(
+    reference_type=None,
+    reference_name=None,
+    patient=None,
+    from_date=None,
+    to_date=None,
+    search=None,
+    cost_center=None,
+):
     """Get summary of orders for a reference"""
     from healthcare.api.billing_search import billing_search_or_filters
 
@@ -151,21 +162,24 @@ def get_service_order_summary(reference_type=None, reference_name=None, patient=
     elif to_date:
         filters['transaction_date'] = ['<=', to_date]
 
-    from healthcare.api.common import get_permitted_cost_centers
-    permitted_cc = get_permitted_cost_centers()
-    if permitted_cc is not None:
-        if not permitted_cc:
-            return {
-                'total_orders': 0,
-                'total_amount': 0,
-                'draft': {'count': 0, 'amount': 0},
-                'submitted': {'count': 0, 'amount': 0},
-                'cancelled': {'count': 0, 'amount': 0},
-                'invoiced': {'count': 0, 'amount': 0},
-                'partially_invoiced': {'count': 0, 'amount': 0},
-                'not_invoiced': {'count': 0, 'amount': 0},
-            }
-        filters['cost_center'] = ['in', permitted_cc]
+    from healthcare.api.common import resolve_cost_center_filter
+    resolved_cc = resolve_cost_center_filter(cost_center)
+    empty_summary = {
+        'total_orders': 0,
+        'total_amount': 0,
+        'draft': {'count': 0, 'amount': 0},
+        'submitted': {'count': 0, 'amount': 0},
+        'cancelled': {'count': 0, 'amount': 0},
+        'invoiced': {'count': 0, 'amount': 0},
+        'partially_invoiced': {'count': 0, 'amount': 0},
+        'not_invoiced': {'count': 0, 'amount': 0},
+    }
+    if resolved_cc is False:
+        return empty_summary
+    if isinstance(resolved_cc, (list, tuple)):
+        filters['cost_center'] = ['in', list(resolved_cc)]
+    elif resolved_cc:
+        filters['cost_center'] = resolved_cc
 
     summary_kwargs = dict(
         doctype='Sales Order',

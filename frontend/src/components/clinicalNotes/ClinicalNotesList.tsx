@@ -148,7 +148,15 @@ export const ClinicalNotesList = ({
   const noteTypeFilter =
     [clinicalNoteType ? clinicalNoteType.trim() : '', ...extraNoteTypes].filter(Boolean).join(',') ||
     undefined
-  const { mode, activeVisit, activeAdmission, isIOPVisit, guardClinicalEdit, therapyNoteUneditableIn24Hour } = useCareContext()
+  const {
+    mode,
+    activeVisit,
+    activeAdmission,
+    isIOPVisit,
+    guardClinicalEdit,
+    therapyNoteUneditableIn24Hour,
+    userCostCenter,
+  } = useCareContext()
   const [clinicalNotes, setClinicalNotes] = useState<ClinicalNote[]>([])
   const [pendingEncounters, setPendingEncounters] = useState<PendingDoctorProgressEncounter[]>([])
   const [pendingLoading, setPendingLoading] = useState(false)
@@ -310,6 +318,7 @@ export const ClinicalNotesList = ({
           postingDateFrom || undefined,
           postingDateTo || undefined,
           !scopeToCareContext,
+          userCostCenter || undefined,
         )
         
         if (cancelled) return
@@ -344,6 +353,7 @@ export const ClinicalNotesList = ({
     listRefreshKey,
     page,
     pageSize,
+    userCostCenter,
   ])
 
   const { hasPrev, hasNext, navLabel, goPrev, goNext } = useSlideOverListNav({
