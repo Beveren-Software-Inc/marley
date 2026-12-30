@@ -29,6 +29,7 @@
   "max_visits",
   "valid_days",
   "block_clinical_records_on_completed_visit",
+  "one_clinical_note_per_outpatient_visit",
   "mendatory_admission_assessment_fee",
   "create_pending_given_medicine_on_discharge",
   "create_pending_room_charges_on_discharge",
@@ -241,6 +242,13 @@
    "fieldname": "block_clinical_records_on_completed_visit",
    "fieldtype": "Check",
    "label": "Block Clinical Records on Completed OP Visits"
+  },
+  {
+   "default": "0",
+   "description": "When enabled, only one Clinical Note may be linked to each outpatient (non-IOP) Patient Visit. Creating or re-linking a second note on the same visit is blocked. IP admissions and IOP visits are not affected. Imports and migrations are not blocked.",
+   "fieldname": "one_clinical_note_per_outpatient_visit",
+   "fieldtype": "Check",
+   "label": "One Clinical Note Per Outpatient Visit"
   },
   {
    "description": "You can configure default Items for billing consultation charges, procedure consumption items and inpatient visits",

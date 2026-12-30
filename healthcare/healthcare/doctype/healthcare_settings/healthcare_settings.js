@@ -175,6 +175,38 @@ frappe.ui.form.on('Healthcare Settings', {
 			});
 		}, __('Last Clean'));
 
+		frm.add_custom_button(__('Create missing visit Clinical Notes'), () => {
+			const d = new frappe.ui.Dialog({
+				title: __('Create missing visit Clinical Notes'),
+				fields: [
+					{
+						fieldname: 'file_no',
+						fieldtype: 'Data',
+						label: __('Patient File No (pilot — leave blank for all)'),
+						description: __('Test one patient first, then run for all.'),
+					},
+				],
+				primary_action_label: __('Count in background'),
+				primary_action(values) {
+					const file_no = values.file_no || undefined;
+					d.hide();
+					frappe.call({
+						method: 'healthcare.api.last_clean_missing_visit_notes.start_preview_missing_visit_notes_backfill',
+						args: { file_no },
+						callback(r) {
+							const out = r.message || {};
+							frappe.show_alert({
+								message: out.message || __('Counting in the background…'),
+								indicator: 'blue',
+							});
+							poll_missing_visit_notes_preview(file_no);
+						},
+					});
+				},
+			});
+			d.show();
+		}, __('Last Clean'));
+
 		frm.add_custom_button(__('Daily Auto Visit → billing DocType (migrate)'), () => {
 			const d = new frappe.ui.Dialog({
 				title: __('Migrate Daily Auto Visits'),
@@ -9767,6 +9799,92 @@ function open_service_return_ip_service_upload() {
 	refreshStatus(dialog.fields_dict.bundle_status.$wrapper.find('.service-return-bundle-status'));
 }
 
+/**
+ * Background count for Last Clean → Create missing visit Clinical Notes.
+ * When ready, pops the confirm dialog with totals/samples.
+ */
+function poll_missing_visit_notes_preview(file_no) {
+	const jobKey = 'missing_visit_notes_preview';
+	const poll = () => {
+		frappe.call({
+			method: 'healthcare.api.data_migration_jobs.get_migration_job_status',
+			args: { job: jobKey },
+			callback(r) {
+				const s = r.message || {};
+				if (s.running && !s.done) {
+					frappe.show_alert({
+						message: s.message || __('Still counting Patient Visits without a note…'),
+						indicator: 'blue',
+					});
+					setTimeout(poll, 10000);
+					return;
+				}
+				if (s.error) {
+					frappe.msgprint({
+						title: __('Preview failed'),
+						indicator: 'red',
+						message: (s.message || __('Count failed')).toString().replace(/\n/g, '<br>'),
+					});
+					return;
+				}
+				if (!s.done) {
+					setTimeout(poll, 10000);
+					return;
+				}
+				const samples = (s.samples || [])
+					.slice(0, 8)
+					.map(
+						(row) =>
+							`• ${row.name} — ${row.patient_name || row.patient} @ ${row.encounter_date || ''}`
+							+ ` [${row.visit_type || ''}${row.old_visit_type_ ? ' / legacy ' + row.old_visit_type_ : ''}]`
+							+ ` → ${row.note_type}`
+							+ (row.has_comment ? ` (comment ${row.comment_len} chars)` : ' (blank comment)')
+					)
+					.join('\n');
+				frappe.confirm(
+					__(
+						'Last Clean: create a Clinical Note for every clinical Patient Visit '
+							+ 'that has none (legacy blank notes were skipped).\n\n'
+							+ 'Text comes from Visit Review Details (encounter_comment), blank allowed.\n'
+							+ 'Default type: Doctor Progress Note.\n'
+							+ 'Psychology visit / legacy type 7 / psychologist practitioner → Psychologist Note.\n'
+							+ 'Daily Auto, Pharmacy, Medical Report are skipped.\n'
+							+ 'Visits that already have any linked note are never duplicated.\n'
+							+ 'Create runs in the background.\n\n'
+							+ 'Scope: {0}\n'
+							+ 'Missing visits: {1}\n'
+							+ 'Sample Psychologist among first rows: {2}\n'
+							+ 'Sample blank comment among first rows: {3}\n\n'
+							+ 'Sample:\n{4}\n\nContinue?',
+						[
+							s.patient || __('ALL patients'),
+							s.missing || 0,
+							s.sample_psychologist || 0,
+							s.sample_blank_comment || 0,
+							samples || __('(none)'),
+						]
+					),
+					() => {
+						frappe.call({
+							method: 'healthcare.api.last_clean_missing_visit_notes.start_missing_visit_notes_backfill',
+							args: { file_no: file_no || undefined },
+							callback(startRes) {
+								const out = startRes.message || {};
+								frappe.show_alert({
+									message: out.message || __('Started'),
+									indicator: 'green',
+								});
+								poll_migration_status('missing_visit_notes_backfill');
+							},
+						});
+					}
+				);
+			},
+		});
+	};
+	setTimeout(poll, 3000);
+}
+
 function poll_migration_status(jobKey) {
 	const poll = () => {
 		frappe.call({
@@ -9785,6 +9903,11 @@ function poll_migration_status(jobKey) {
 								[jobKey, s.processed || 0]
 							),
 							indicator: 'orange',
+						});
+					} else if (jobKey === 'missing_visit_notes_backfill' && s.listing) {
+						frappe.show_alert({
+							message: s.message || __('Listing visits without a note…'),
+							indicator: 'blue',
 						});
 					} else if (s.processed) {
 						frappe.show_alert({
@@ -9838,6 +9961,19 @@ function poll_migration_status(jobKey) {
 								s.skip_unchanged || 0,
 								s.skip_no_patient || 0,
 								errN,
+							]
+						);
+					} else if (jobKey === 'missing_visit_notes_backfill') {
+						msg = __(
+							'{0} finished: {1} created ({2} Doctor Progress, {3} Psychologist), {4} skipped (already had note / excluded), {5} errors (of {6}).',
+							[
+								jobKey,
+								s.created || 0,
+								s.created_doctor || 0,
+								s.created_psychologist || 0,
+								s.skipped || 0,
+								errN,
+								s.total || s.processed || 0,
 							]
 						);
 					} else if (jobKey === 'daily_auto_visit_migrate') {

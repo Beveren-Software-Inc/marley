@@ -36,10 +36,11 @@ class ClinicalNotesAuditTest(unittest.TestCase):
     def test_submitted_with_content_is_written(self):
         self.assertEqual(self.rows(notes=[self.note(docstatus=1)])[0]["note_status"], "Written")
 
-    def test_empty_html_is_missing(self):
+    def test_empty_html_linked_note_is_written(self):
+        # Legacy blank visit stubs still count as Written once linked.
         for value in (None, "", "<p><br></p>", "<p>&nbsp; \u200b</p>", "<script>test</script>"):
             with self.subTest(value=value):
-                self.assertEqual(self.rows(notes=[self.note(note=value)])[0]["note_status"], "Missing")
+                self.assertEqual(self.rows(notes=[self.note(note=value)])[0]["note_status"], "Written")
 
     def test_no_note_or_cancelled_note_is_missing(self):
         self.assertEqual(self.rows()[0]["note_status"], "Missing")

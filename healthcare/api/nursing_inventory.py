@@ -2819,7 +2819,7 @@ def _create_medicine_sales_order_for_admission(admission, consumption_date):
     (mid-week discharge catch-up).
     """
     from healthcare.api.medicine_given import _get_or_create_admission_detail
-    from healthcare.api.patient_medication_order import get_item_rate_for_uom, get_item_tax, get_tax_account
+    from healthcare.api.patient_medication_order import get_item_rate_for_uom
     from healthcare.api.sales_order_cost_center import apply_cost_center_to_sales_order
     from erpnext.stock.get_item_details import get_conversion_factor
 
@@ -2951,7 +2951,6 @@ def _create_medicine_sales_order_for_admission(admission, consumption_date):
         so.set_warehouse = warehouse
 
     so_item_meta = frappe.get_meta("Sales Order Item")
-    tax_templates_added = set()
     for group in billing_groups:
         item_code = group["medicine_code"]
         stock_uom = frappe.db.get_value("Item", item_code, "stock_uom") or ""
@@ -2976,24 +2975,6 @@ def _create_medicine_sales_order_for_admission(admission, consumption_date):
         if group.get("batch_no") and so_item_meta.has_field("batch_no"):
             item_row["batch_no"] = group["batch_no"]
         so.append("items", item_row)
-
-        tax_info = get_item_tax(item_code, company)
-        tax_template = tax_info.get("tax_template")
-        if tax_template and tax_template not in tax_templates_added:
-            tax_account = get_tax_account(tax_template)
-            if tax_account:
-                so.append(
-                    "taxes",
-                    {
-                        "charge_type": "On Net Total",
-                        "account_head": tax_account,
-                        "description": f"Tax: {tax_template}",
-                        "rate": tax_info.get("tax_rate", 0),
-                        "included_in_print_rate": 0,
-                        "included_in_paid_amount": 0,
-                    },
-                )
-                tax_templates_added.add(tax_template)
 
     apply_cost_center_to_sales_order(so, cost_center)
     so.insert(ignore_permissions=True)

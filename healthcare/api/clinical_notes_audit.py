@@ -58,8 +58,9 @@ def _audit_rows(visits, notes):
             by_key.setdefault((visit.get("patient"), key), []).append(visit["name"])
     written = {}
     for note in notes:
-        if note.get("docstatus") == 2 or not _has_content(note.get("note")):
+        if note.get("docstatus") == 2:
             continue
+        # A linked note counts even when empty — legacy blank visits must show Written.
         for key in _note_visit_ids(note):
             matches = by_key.get((note.get("patient"), key), [])
             # An ambiguous legacy key must never mark several visits as written.

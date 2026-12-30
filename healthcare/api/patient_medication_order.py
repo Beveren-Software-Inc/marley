@@ -2029,9 +2029,6 @@ def create_sales_order_from_medication_order(name: str):
     so.custom_base_reference = "Patient Medication Order"
     so.custom_base_reference_name = pmo.name
 
-    # Track unique tax templates to avoid duplicates
-    tax_templates_added = set()
-    
     # Add one Sales Order Item per medication order row
     for row in pmo.get("medication_orders") or []:
         if not getattr(row, "drug", None):
@@ -2046,26 +2043,6 @@ def create_sales_order_from_medication_order(name: str):
                 "description": getattr(row, "drug_name", None) or row.drug,
             },
         )
-        
-        # Get tax information for this item
-        tax_info = get_item_tax(row.drug, pmo.company)
-        # frappe.throw(_("Tax info for item {0}: {1}").format(row.drug, tax_info))
-        # If tax template found and not already added, add to taxes table
-        if tax_info.get("tax_template") and tax_info["tax_template"] not in tax_templates_added:
-            # Get tax account and rate
-            tax_rate = tax_info.get("tax_rate", 0)
-            tax_account = get_tax_account(tax_info["tax_template"])
-            
-            if tax_account:
-                so.append("taxes", {
-                    "charge_type": "On Net Total",
-                    "account_head": tax_account,
-                    "description": f"Tax: {tax_info['tax_template']}",
-                    "rate": tax_rate,
-                    "included_in_print_rate": 0,
-                    "included_in_paid_amount": 0
-                })
-                tax_templates_added.add(tax_info["tax_template"])
 
     if not so.items:
         frappe.throw(_("No medication items found to create a Sales Order"))
@@ -2083,118 +2060,6 @@ def create_sales_order_from_medication_order(name: str):
     pmo.save(ignore_permissions=True)
 
     return {"sales_order": so.name, "status": so.status}
-
-
-def get_item_tax(item_code: str, company: str = None) -> dict:
-    """
-    Get tax information for an item based on its item tax template or item group.
-    
-    Args:
-        item_code: The item code to get tax information for
-        company: Optional company to check company-specific tax templates
-    
-    Returns:
-        dict: Dictionary containing tax_template, tax_rate, and tax_category information
-    """
-    if not item_code:
-        return {}
-    
-    item = frappe.get_cached_doc("Item", item_code)
-    tax_info = {
-        "tax_template": None,
-        "tax_rate": None,
-        "tax_category": None,
-        "source": None  # 'item' or 'item_group'
-    }
-    
-    # First check if item has a tax template directly
-    if item.get("taxes"):
-        # Get the first tax template from the item's taxes table
-        # frappe.throw(_("Item {0} has taxes: {1}").format(item_code, item.taxes))
-        for tax_row in item.taxes:
-            if tax_row.item_tax_template:
-                tax_info["tax_template"] = tax_row.item_tax_template
-                tax_info["source"] = "item"
-                break
-    
-    # If no tax template on item, check item group hierarchy
-    if not tax_info["tax_template"] and item.item_group:
-        tax_info = get_tax_from_item_group(item.item_group, tax_info)
-    
-    # If tax template found, get its rate and category
-    if tax_info["tax_template"]:
-        tax_template = frappe.get_cached_doc("Item Tax Template", tax_info["tax_template"])
-        
-        # Get the tax rate (assuming first tax in template)
-        if tax_template.taxes:
-            tax_info["tax_rate"] = tax_template.taxes[0].tax_rate
-            
-        # Get tax category if available
-        if tax_template.get("tax_category"):
-            tax_info["tax_category"] = tax_template.tax_category
-    
-    return tax_info
-
-
-def get_tax_from_item_group(item_group: str, tax_info: dict = None) -> dict:
-    """
-    Recursively search item group hierarchy for tax template.
-    
-    Args:
-        item_group: The item group name to check
-        tax_info: Existing tax_info dict to update
-    
-    Returns:
-        dict: Updated tax_info dictionary
-    """
-    if tax_info is None:
-        tax_info = {
-            "tax_template": None,
-            "tax_rate": None,
-            "tax_category": None,
-            "source": None
-        }
-    
-    # If we already found a tax template, return it
-    if tax_info.get("tax_template"):
-        return tax_info
-    
-    group = frappe.get_cached_doc("Item Group", item_group)
-    
-    # Check if current item group has tax template
-    if group.get("taxes"):
-        for tax_row in group.taxes:
-            if tax_row.item_tax_template:
-                tax_info["tax_template"] = tax_row.item_tax_template
-                tax_info["source"] = f"item_group:{item_group}"
-                break
-    
-    # If still no tax template and parent group exists, check parent
-    if not tax_info.get("tax_template") and group.parent_item_group:
-        return get_tax_from_item_group(group.parent_item_group, tax_info)
-    
-    return tax_info
-
-
-def get_tax_account(tax_template: str) -> str:
-    """
-    Get the tax account head from the item tax template.
-    
-    Args:
-        tax_template: The item tax template name
-    
-    Returns:
-        str: The account head for the tax
-    """
-    try:
-        tax_template_doc = frappe.get_cached_doc("Item Tax Template", tax_template)
-        if tax_template_doc.taxes:
-            # Return the account head from the first tax row
-            return tax_template_doc.taxes[0].account_head
-    except Exception as e:
-        frappe.log_error(f"Error getting tax account for {tax_template}: {str(e)}")
-    
-    return None
 
 
 def _is_current_signed_clinical_pmo(row) -> bool:
@@ -4127,12 +3992,11 @@ def _force_giveout_medicine_so_rates(so, pmo, charge_percent):
 
 
 def _append_sales_order_items_from_pmo(so, pmo, warehouse=None, charge_percent=None):
-	"""Append Sales Order items (with rates/taxes) from PMO medication rows.
+	"""Append Sales Order items (with rates) from PMO medication rows.
 
 	Pharmacy give-out may split one PMO medicine across several SO lines when the
 	qty is allocated across multiple dispensing lots.
 	"""
-	tax_templates_added = set()
 	stock_lines = getattr(getattr(pmo, "flags", None), "pharmacy_giveout_item_stock", None) or []
 	charge_percent = _pmo_giveout_charge_percent(pmo, charge_percent)
 
@@ -4180,30 +4044,9 @@ def _append_sales_order_items_from_pmo(so, pmo, warehouse=None, charge_percent=N
 			)
 			so.append("items", item_row)
 
-		tax_info = get_item_tax(row.drug, pmo.company)
-		tax_template = tax_info.get("tax_template")
-		if tax_template and tax_template not in tax_templates_added:
-			tax_account = get_tax_account(tax_template)
-			if tax_account:
-				so.append(
-					"taxes",
-					{
-						"charge_type": "On Net Total",
-						"account_head": tax_account,
-						"description": f"Tax: {tax_template}",
-						"rate": tax_info.get("tax_rate", 0),
-						"included_in_print_rate": 0,
-						"included_in_paid_amount": 0,
-					},
-				)
-				tax_templates_added.add(tax_template)
 
-	return tax_templates_added
-
-
-def _append_sales_order_service_items(so, services, company=None, tax_templates_added=None):
+def _append_sales_order_service_items(so, services):
 	"""Append non-stock pharmacy/other service lines to the give-out Sales Order (not on PMO)."""
-	tax_templates_added = tax_templates_added if tax_templates_added is not None else set()
 	for svc in services or []:
 		item_code = (svc.get("item_code") or svc.get("id") or "").strip()
 		if not item_code:
@@ -4229,26 +4072,6 @@ def _append_sales_order_service_items(so, services, company=None, tax_templates_
 		if uom:
 			item_row["uom"] = uom
 		so.append("items", item_row)
-
-		tax_info = get_item_tax(item_code, company)
-		tax_template = tax_info.get("tax_template")
-		if tax_template and tax_template not in tax_templates_added:
-			tax_account = get_tax_account(tax_template)
-			if tax_account:
-				so.append(
-					"taxes",
-					{
-						"charge_type": "On Net Total",
-						"account_head": tax_account,
-						"description": f"Tax: {tax_template}",
-						"rate": tax_info.get("tax_rate", 0),
-						"included_in_print_rate": 0,
-						"included_in_paid_amount": 0,
-					},
-				)
-				tax_templates_added.add(tax_template)
-
-	return tax_templates_added
 
 
 def _create_submitted_sales_order_for_pmo(pmo, cost_center=None, warehouse=None, services=None, charge_percent=None):
@@ -4315,12 +4138,10 @@ def _create_submitted_sales_order_for_pmo(pmo, cost_center=None, warehouse=None,
 	so.ignore_pricing_rule = 1
 	so.flags.ignore_pricing_rule = True
 
-	tax_templates_added = _append_sales_order_items_from_pmo(
+	_append_sales_order_items_from_pmo(
 		so, pmo, warehouse=warehouse, charge_percent=charge_percent
 	)
-	_append_sales_order_service_items(
-		so, services, company=pmo.company, tax_templates_added=tax_templates_added
-	)
+	_append_sales_order_service_items(so, services)
 
 	if not so.items:
 		frappe.throw(_("No medication items found to create a Sales Order"))
