@@ -127,7 +127,14 @@ export const PrescriptionList = ({
   doctorPrescriptionDefaults = false,
   defaultAllPatientPrescriptions = false,
 }: PrescriptionListProps) => {
-  const { mode, activeVisit, activeAdmission, selectedPatient: contextPatient, guardClinicalEdit } = useCareContext()
+  const {
+    mode,
+    activeVisit,
+    activeAdmission,
+    selectedPatient: contextPatient,
+    guardClinicalEdit,
+    userCostCenter,
+  } = useCareContext()
 
   // Derive care context from global mode when no explicit prop provided.
   const careContext = careContextProp ?? (mode === 'IP' ? 'Inpatient Admission' : 'Patient Visit')
@@ -227,6 +234,7 @@ export const PrescriptionList = ({
     careContext: effectiveCareContext,
     patientEncounter: effectiveVisitFilter,
     inpatientRecord: effectiveAdmissionFilter,
+    costCenter: userCostCenter || undefined,
   }
 
   const hasActiveFilters = Boolean(
@@ -268,6 +276,7 @@ export const PrescriptionList = ({
     effectiveVisitFilter,
     effectiveAdmissionFilter,
     showAllPatientPrescriptions,
+    userCostCenter,
   ])
 
   useEffect(() => {

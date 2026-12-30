@@ -1353,14 +1353,16 @@ def get_lab_tests(
 	patient_type=None,
 	practitioner=None,
 	by_nurse=None,
+	cost_center=None,
 ):
 	"""Get list of Lab Tests with optional filters (patient, status, date range, practitioner, template, outsourcing).
 
 	``prioritize_pending_review`` (doctor Reports soft default): do not filter to
 	Pending Review only — return every matching status, but page Pending Review
 	units first so they are not buried under newer reviewed reports.
+	``cost_center`` applies the portal navbar branch (plus User Permission scope).
 	"""
-	from healthcare.api.common import get_permitted_cost_centers
+	from healthcare.api.common import resolve_cost_center_filter
 	filters = {"docstatus": ["!=", 2]}  # Exclude cancelled
 	prioritize_pending = cint(prioritize_pending_review)
 
@@ -1420,12 +1422,14 @@ def get_lab_tests(
 		)
 		filters["creation"] = ["between", [start, end]]
 
-	# ── Cost-centre User Permission enforcement ──────────────────────────────
-	permitted_cc = get_permitted_cost_centers()
-	if permitted_cc is not None:
-		if not permitted_cc:
-			return {"data": [], "total_count": 0}
-		filters["cost_center"] = ["in", permitted_cc]
+	# ── Cost-centre (navbar branch + User Permission) ─────────────────────────
+	resolved_cc = resolve_cost_center_filter(cost_center)
+	if resolved_cc is False:
+		return {"data": [], "total_count": 0}
+	if isinstance(resolved_cc, (list, tuple)):
+		filters["cost_center"] = ["in", list(resolved_cc)]
+	elif resolved_cc:
+		filters["cost_center"] = resolved_cc
 
 	if cint(pipeline_pending):
 		pending_rows = frappe.get_all(

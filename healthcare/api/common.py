@@ -3763,12 +3763,17 @@ def upload_public_file():
 
 
 @frappe.whitelist()
-def get_patient_visits(search=None, patient=None, limit=20):
-	from healthcare.api.common import apply_cost_center_scope_to_filters
+def get_patient_visits(search=None, patient=None, limit=20, cost_center=None):
+	from healthcare.api.common import resolve_cost_center_filter
 
 	filters = {"docstatus": ["!=", 2]}
-	if apply_cost_center_scope_to_filters(filters):
+	resolved_cc = resolve_cost_center_filter(cost_center)
+	if resolved_cc is False:
 		return []
+	if isinstance(resolved_cc, (list, tuple)):
+		filters["cost_center"] = ["in", list(resolved_cc)]
+	elif resolved_cc:
+		filters["cost_center"] = resolved_cc
 
 	if patient:
 		filters["patient"] = patient
@@ -3826,13 +3831,18 @@ def get_ip_risk_analyses(search=None, patient=None, admission=None, limit=20):
 
 
 @frappe.whitelist()
-def get_inpatient_admissions(search=None, patient=None, limit=20):
+def get_inpatient_admissions(search=None, patient=None, limit=20, cost_center=None):
 	# filters = {"docstatus": ["!=", 2]}
-	from healthcare.api.common import apply_cost_center_scope_to_filters
+	from healthcare.api.common import resolve_cost_center_filter
 
 	filters = {}
-	if apply_cost_center_scope_to_filters(filters):
+	resolved_cc = resolve_cost_center_filter(cost_center)
+	if resolved_cc is False:
 		return []
+	if isinstance(resolved_cc, (list, tuple)):
+		filters["cost_center"] = ["in", list(resolved_cc)]
+	elif resolved_cc:
+		filters["cost_center"] = resolved_cc
 
 	if patient:
 		filters["patient"] = patient

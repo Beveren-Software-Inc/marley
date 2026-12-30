@@ -26,7 +26,7 @@ interface ServiceOrdersListProps {
 }
 
 export const ServiceOrdersList = ({ patient, admission, visit, fromDate, toDate, onViewOrder }: ServiceOrdersListProps) => {
-  const { mode, activeAdmission, activeVisit } = useCareContext()
+  const { mode, activeAdmission, activeVisit, userCostCenter } = useCareContext()
   const formatCurrency = useFormatMoney()
   const [orders, setOrders] = useState<ServiceOrder[]>([])
   const [summary, setSummary] = useState<OrderSummary | null>(null)
@@ -77,7 +77,8 @@ export const ServiceOrdersList = ({ patient, admission, visit, fromDate, toDate,
           fromDate,
           toDate,
           debouncedCaseSearch || undefined,
-          ALL_SERVICE_ORDERS_LIMIT
+          ALL_SERVICE_ORDERS_LIMIT,
+          userCostCenter || undefined,
         ),
         fetchServiceOrderSummary(
           hasCaseSearch ? undefined : scopedReferenceType,
@@ -85,7 +86,8 @@ export const ServiceOrdersList = ({ patient, admission, visit, fromDate, toDate,
           effectivePatient,
           fromDate,
           toDate,
-          debouncedCaseSearch || undefined
+          debouncedCaseSearch || undefined,
+          userCostCenter || undefined,
         ),
       ])
       if (isStale?.()) return
@@ -107,7 +109,7 @@ export const ServiceOrdersList = ({ patient, admission, visit, fromDate, toDate,
     return () => {
       cancelled = true
     }
-  }, [effectivePatient, scopedReferenceName, statusFilter, fromDate, toDate, debouncedCaseSearch, hasCaseSearch, scopedReferenceType])
+  }, [effectivePatient, scopedReferenceName, statusFilter, fromDate, toDate, debouncedCaseSearch, hasCaseSearch, scopedReferenceType, userCostCenter])
 
   const billableOrders = orders.filter(isBillableServiceOrder)
 

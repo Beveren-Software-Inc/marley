@@ -2723,6 +2723,7 @@ export const LabTestList = ({
     preferLoadMore,
     isLegacyImport || undefined,
     softPrioritizePendingReview,
+    userCostCenter || getPortalBranch() || undefined,
   )
 
   /** Legacy LAB 00-03 parents expand into LAB 00-04 singles for the list UI.

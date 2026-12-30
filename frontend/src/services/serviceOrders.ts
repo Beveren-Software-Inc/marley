@@ -196,7 +196,8 @@ export async function fetchServiceOrders(
   fromDate?: string,
   toDate?: string,
   search?: string,
-  limit?: number
+  limit?: number,
+  costCenter?: string,
 ): Promise<ServiceOrder[]> {
   const params = new URLSearchParams()
   if (referenceType) params.append('reference_type', referenceType)
@@ -207,6 +208,7 @@ export async function fetchServiceOrders(
   if (toDate) params.append('to_date', toDate)
   if (search?.trim()) params.append('search', search.trim())
   if (limit != null) params.append('limit', String(limit))
+  if (costCenter?.trim()) params.append('cost_center', costCenter.trim())
 
   const response = await fetch(
     `/api/method/healthcare.api.sales_order.get_service_orders?${params.toString()}`
@@ -221,7 +223,8 @@ export async function fetchServiceOrderSummary(
   patient?: string,
   fromDate?: string,
   toDate?: string,
-  search?: string
+  search?: string,
+  costCenter?: string,
 ): Promise<OrderSummary> {
   const params = new URLSearchParams()
   if (referenceType) params.append('reference_type', referenceType)
@@ -229,6 +232,7 @@ export async function fetchServiceOrderSummary(
   if (patient) params.append('patient', patient)
   if (fromDate) params.append('from_date', fromDate)
   if (toDate) params.append('to_date', toDate)
+  if (costCenter?.trim()) params.append('cost_center', costCenter.trim())
   if (search?.trim()) params.append('search', search.trim())
 
   const response = await fetch(

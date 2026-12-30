@@ -11,6 +11,170 @@ frappe.ui.form.on('Healthcare Settings', {
 		// no longer rendered: Direct Upload, Migration Analysis and ECT are hidden.
 		hide_legacy_setting_buttons(frm);
 
+		// ── Last Clean: go-live display fixes (Sobhy → Fadhel, etc.) ──────────
+		frm.add_custom_button(__('Sobhy → Fadhel (visit doctor)'), () => {
+			frappe.call({
+				method: 'healthcare.api.last_clean_sobhy_to_fadhel.preview_sobhy_to_fadhel_visit_fix',
+				freeze: true,
+				freeze_message: __('Counting Sobhy / 249 visits…'),
+				callback(preview) {
+					const res = preview.message || {};
+					const samples = (res.samples || [])
+						.slice(0, 8)
+						.map(
+							(r) =>
+								`• ${r.name}: ${r.practitioner || ''} / ${r.practitioner_name || ''} / ${r.title || ''}`
+						)
+						.join('\n');
+					frappe.confirm(
+						__(
+							'Last Clean: set Consultation Doctor from Sobhy / bare 249 to Fadhel ({0} — {1}).\n\n'
+								+ 'Also refreshes Consultation Doctor\'s Name, Department and Title '
+								+ '(“Patient with Fadhel…”).\n\n'
+								+ 'Candidate visits: {2}\n'
+								+ 'Already showing Fadhel: {3}\n'
+								+ 'Will update: {4}\n'
+								+ 'Psych notes on those visits: {5}\n\n'
+								+ 'Sample:\n{6}\n\n'
+								+ 'Clinical Notes are not rewritten. Continue?',
+							[
+								res.target_practitioner || '332',
+								res.target_name || '',
+								res.candidate_visits || 0,
+								res.already_displaying_fadhel || 0,
+								res.needs_update || 0,
+								res.psych_notes_on_candidate_visits || 0,
+								samples || __('(none)'),
+							]
+						),
+						() => {
+							frappe.call({
+								method: 'healthcare.api.last_clean_sobhy_to_fadhel.run_sobhy_to_fadhel_visit_fix',
+								freeze: true,
+								freeze_message: __('Updating visits…'),
+								callback(r) {
+									const out = r.message || {};
+									frappe.msgprint({
+										title: __('Sobhy → Fadhel'),
+										indicator: out.errors ? 'orange' : 'green',
+										message: out.message || __('Done'),
+									});
+								},
+							});
+						}
+					);
+				},
+			});
+		}, __('Last Clean'));
+
+		frm.add_custom_button(__('Non-medical → Psychologist (remaining)'), () => {
+			frappe.call({
+				method: 'healthcare.api.last_clean_nonmedical_psych_remap.preview_nonmedical_psych_remap',
+				freeze: true,
+				freeze_message: __('Analysing remaining non-medical psych visits…'),
+				callback(preview) {
+					const res = preview.message || {};
+					const plans = (res.plans || [])
+						.map(
+							(p) =>
+								`• ${p.source} ${p.source_hp_name || ''} (${p.source_designation || ''})`
+								+ ` → ${p.target} ${p.target_name || ''} (${p.target_designation || ''})`
+								+ `\n  visits ${p.visits || 0}, psych notes ${p.psych_notes || 0}`
+								+ (p.oracle_user
+									? `\n  Oracle: ${p.oracle_user.display_name || ''} / ${p.oracle_user.user_group || ''} / emp ${p.oracle_user.employee_code || ''}`
+									: '')
+						)
+						.join('\n\n');
+					const blocked = (res.blocked || [])
+						.map(
+							(b) =>
+								`• ${b.source} ${b.source_hp_name || ''}: ${b.psych_notes || 0} notes / ${b.visits || 0} visits\n  ${b.reason || ''}`
+						)
+						.join('\n\n');
+					frappe.confirm(
+						__(
+							'Last Clean: remap remaining non-medical consultation doctors to psychologists '
+								+ '(same pattern as Sobhy→Fadhel).\n\n'
+								+ 'Remaining psych notes on non-medical visits now: {0}\n'
+								+ 'This run will update ~{1} visits (covers ~{2} psych notes).\n\n'
+								+ 'Will remap:\n{3}\n\n'
+								+ 'Blocked (not remapped):\n{4}\n\nContinue?',
+							[
+								res.remaining_total_notes || 0,
+								res.will_update_visits || 0,
+								res.will_cover_psych_notes || 0,
+								plans || __('(none)'),
+								blocked || __('(none)'),
+							]
+						),
+						() => {
+							frappe.call({
+								method: 'healthcare.api.last_clean_nonmedical_psych_remap.run_nonmedical_psych_remap',
+								freeze: true,
+								freeze_message: __('Remapping visits…'),
+								callback(r) {
+									const out = r.message || {};
+									frappe.msgprint({
+										title: __('Non-medical → Psychologist'),
+										indicator: out.errors ? 'orange' : 'green',
+										message: out.message || __('Done'),
+									});
+								},
+							});
+						}
+					);
+				},
+			});
+		}, __('Last Clean'));
+
+		frm.add_custom_button(__('DPN → Psychologist Note (Psychology visits)'), () => {
+			frappe.call({
+				method: 'healthcare.api.last_clean_dpn_psychology_visit.preview_dpn_psychology_visit_fix',
+				freeze: true,
+				freeze_message: __('Finding Doctor Progress Notes on Psychology visits…'),
+				callback(preview) {
+					const res = preview.message || {};
+					const samples = (res.samples || [])
+						.slice(0, 10)
+						.map(
+							(r) =>
+								`• ${r.name}: flag=${r.diagnosis_flag || '(blank)'}, role=${r.medical_role || ''}, `
+								+ `visit ${r.visit} (${r.visit_type}), doctor ${r.visit_pract || ''}`
+						)
+						.join('\n');
+					const flags = Object.entries(res.diagnosis_flag_counts || {})
+						.map(([k, v]) => `${k}: ${v}`)
+						.join(', ');
+					frappe.confirm(
+						__(
+							'Last Clean: change Doctor Progress Note → Psychologist Note when the '
+								+ 'linked visit type is Psychology or Psychologist.\n\n'
+								+ 'Candidates: {0}\n'
+								+ 'diagnosis_flag on these: {1}\n\n'
+								+ 'Sample:\n{2}\n\n'
+								+ 'Only clinical_note_type (and medical_role if Doctor/blank) change. Continue?',
+							[res.count || 0, flags || __('(none)'), samples || __('(none)')]
+						),
+						() => {
+							frappe.call({
+								method: 'healthcare.api.last_clean_dpn_psychology_visit.run_dpn_psychology_visit_fix',
+								freeze: true,
+								freeze_message: __('Updating note types…'),
+								callback(r) {
+									const out = r.message || {};
+									frappe.msgprint({
+										title: __('DPN → Psychologist Note'),
+										indicator: out.errors ? 'orange' : 'green',
+										message: out.message || __('Done'),
+									});
+								},
+							});
+						}
+					);
+				},
+			});
+		}, __('Last Clean'));
+
 		// Patients: PATIENT_INFO_01 → Patient. Creates missing file numbers;
 		// when a file number is already taken, matches on name + id number
 		// before updating, and reports identity conflicts.

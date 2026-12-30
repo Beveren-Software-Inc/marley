@@ -93,7 +93,7 @@ export async function fetchClinicalNotes(
   postingDateTo?: string,
   /** Skip Healthcare Settings → Hide Note with No Visit (typed listings that must show all). */
   includeNotesWithoutVisit?: boolean,
-  /** Hide notes that belong to another branch. */
+  /** Hide notes that belong to another branch (navbar / list branch picker). */
   costCenter?: string,
   /** Every branch the user is permitted to see. */
   allBranches?: boolean,

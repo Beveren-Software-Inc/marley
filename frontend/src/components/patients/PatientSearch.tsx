@@ -33,8 +33,8 @@ type SecondaryResult = {
 
 const VISIT_PAGE_SIZE = 50
 
-/** Header visit picker: no date/practitioner limits — search any visit for this patient (or globally). */
-async function fetchVisitPage(patient: string, search: string, offset: number) {
+/** Header visit picker: scoped to navbar branch when one is selected; skips billing totals for speed. */
+async function fetchVisitPage(patient: string, search: string, offset: number, costCenter?: string) {
   const response = await fetchPatientVisitsFull(
     patient || undefined,
     search.trim() || undefined,
@@ -45,7 +45,7 @@ async function fetchVisitPage(patient: string, search: string, offset: number) {
     undefined,
     VISIT_PAGE_SIZE,
     offset,
-    undefined,
+    costCenter,
     undefined,
     undefined,
     false,
@@ -137,6 +137,7 @@ export const PatientSearch = ({
     setSelectedPatient: setGlobalPatient,
     costCenterCareScope,
     isIOPVisit,
+    userCostCenter,
   } = useCareContext()
   const { selectOp, selectIp } = useCareModeSelection()
   const isMobileHeader = Boolean(leadingSlot)
@@ -448,7 +449,12 @@ export const PatientSearch = ({
     const t = setTimeout(async () => {
       try {
         if (mode === 'OP') {
-          const { rows, total } = await fetchVisitPage(selectedPatient, secondaryQuery, 0)
+          const { rows, total } = await fetchVisitPage(
+            selectedPatient,
+            secondaryQuery,
+            0,
+            userCostCenter || undefined,
+          )
           if (!isCurrent()) return
           setSecondaryResults(rows)
           setSecondaryTotal(total)
@@ -458,7 +464,14 @@ export const PatientSearch = ({
           const admissionsResponse = await fetchInpatientRecords(
             ACTIVE_ADMISSION_STATUS_FILTER,
             secondaryQuery || undefined,
-            selectedPatient || undefined
+            selectedPatient || undefined,
+            undefined,
+            undefined,
+            undefined,
+            undefined,
+            undefined,
+            undefined,
+            userCostCenter || undefined,
           )
           if (!isCurrent()) return
           const admissions = admissionsResponse.data
@@ -490,13 +503,18 @@ export const PatientSearch = ({
       clearTimeout(t)
       secondarySearchRef.current += 1
     }
-  }, [secondaryQuery, secondaryOpen, hasPatient, mode, selectedPatient])
+  }, [secondaryQuery, secondaryOpen, hasPatient, mode, selectedPatient, userCostCenter])
 
   const loadMoreVisits = async () => {
     const searchId = secondarySearchRef.current
     setSecondaryLoadingMore(true)
     try {
-      const { rows, total } = await fetchVisitPage(selectedPatient, secondaryQuery, secondaryResults.length)
+      const { rows, total } = await fetchVisitPage(
+        selectedPatient,
+        secondaryQuery,
+        secondaryResults.length,
+        userCostCenter || undefined,
+      )
       if (searchId !== secondarySearchRef.current) return
       setSecondaryResults((prev) => [...prev, ...rows])
       setSecondaryTotal(total)

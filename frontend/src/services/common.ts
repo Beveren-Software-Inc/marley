@@ -1519,17 +1519,18 @@ export const fetchNursingDischargeChecklist = async (
 
 export async function fetchPatientVisits(
   patient?: string,
-  search?: string
+  search?: string,
+  costCenter?: string,
 ): Promise<LinkFieldOption[]> {
-console.log("fetchPatientVisits called with patient:", patient, "search:", search)
   const params = new URLSearchParams()
   if (patient) params.append('patient', patient)
   if (search) params.append('search', search)
-    
+  const branch = (costCenter ?? getPortalBranch()).trim()
+  if (branch) params.append('cost_center', branch)
+
   const res = await fetch(
     `/api/method/healthcare.api.common.get_patient_visits?${params}`
   )
-  console.log("response", res)
   const data = await res.json()
   return Array.isArray(data?.message) ? data.message : []
 }
@@ -1537,12 +1538,15 @@ console.log("fetchPatientVisits called with patient:", patient, "search:", searc
 
 export async function fetchInpatientAdmissions(
   patient?: string,
-  search?: string
+  search?: string,
+  costCenter?: string,
 ): Promise<LinkFieldOption[]> {
 
   const params = new URLSearchParams()
   if (patient) params.append('patient', patient)
   if (search) params.append('search', search)
+  const branch = (costCenter ?? getPortalBranch()).trim()
+  if (branch) params.append('cost_center', branch)
 
   const res = await fetch(
     `/api/method/healthcare.api.common.get_inpatient_admissions?${params}`

@@ -425,20 +425,27 @@ def get_medication_orders(
 	patient_encounter=None,
 	inpatient_record=None,
 	after_discharge=None,
+	cost_center=None,
 ):
 	"""Get list of Patient Medication Orders for Prescription listing.
 	Supports filters: patient, status, search (name/patient name), practitioner,
-	from_date, to_date, care_context, patient_encounter, inpatient_record.
+	from_date, to_date, care_context, patient_encounter, inpatient_record,
+	cost_center (portal navbar branch).
 	"""
-	from healthcare.api.common import get_permitted_cost_centers
+	from healthcare.api.common import resolve_cost_center_filter
 	limit = int(limit) if limit else 50
 	offset = int(offset) if offset else 0
 	use_sql = bool(search or practitioner or from_date or to_date or patient_encounter or inpatient_record)
 
-	# Resolve cost-centre restriction once for both paths
-	permitted_cc = get_permitted_cost_centers()
-	if permitted_cc is not None and not permitted_cc:
+	# Portal branch + User Permission scope
+	resolved_cc = resolve_cost_center_filter(cost_center)
+	if resolved_cc is False:
 		return []
+	cc_filter_values = None
+	if isinstance(resolved_cc, (list, tuple)):
+		cc_filter_values = list(resolved_cc)
+	elif resolved_cc:
+		cc_filter_values = [resolved_cc]
 
 	fields = [
 		'name', 'patient', 'patient_name', 'care_context', 'patient_encounter',
@@ -546,11 +553,11 @@ def get_medication_orders(
 			conditions.append('after_discharge = %(after_discharge)s')
 			params['after_discharge'] = 1 if str(after_discharge).lower() in ['1', 'true', 'yes'] else 0
 
-		# ── Cost-centre User Permission enforcement ───────────────────────
-		if permitted_cc is not None:
-			placeholders = ', '.join(f'%(cc_{i})s' for i in range(len(permitted_cc)))
+		# ── Cost-centre (navbar branch + User Permission) ─────────────────
+		if cc_filter_values is not None:
+			placeholders = ', '.join(f'%(cc_{i})s' for i in range(len(cc_filter_values)))
 			conditions.append(f'cost_center IN ({placeholders})')
-			for i, cc in enumerate(permitted_cc):
+			for i, cc in enumerate(cc_filter_values):
 				params[f'cc_{i}'] = cc
 
 		where_sql = ' AND '.join(conditions)
@@ -589,9 +596,9 @@ def get_medication_orders(
 		if after_discharge is not None:
 			filters.append(['after_discharge', '=', 1 if str(after_discharge).lower() in ['1', 'true', 'yes'] else 0])
 
-		# ── Cost-centre User Permission enforcement ───────────────────────
-		if permitted_cc is not None:
-			filters.append(['cost_center', 'in', permitted_cc])
+		# ── Cost-centre (navbar branch + User Permission) ─────────────────
+		if cc_filter_values is not None:
+			filters.append(['cost_center', 'in', cc_filter_values])
 
 		orders = frappe.get_all(
 			'Patient Medication Order',

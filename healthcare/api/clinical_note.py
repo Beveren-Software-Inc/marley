@@ -757,6 +757,9 @@ def _clinical_note_list_filters(kwargs: dict) -> tuple[list, list | None]:
 	elif posting_date_to:
 		filter_list.append(['posting_date', '<=', posting_date_to])
 
+	# Branch scoping for notes is applied in get_clinical_notes via
+	# _other_branch_cost_centers (keeps blank/legacy cost centers visible).
+
 	# Healthcare Settings → Hide Note with No Visit: drop orphan OP notes
 	# (e.g. OPDX-* reconcile rows that never resolved a Patient Visit link).
 	# Listings that must show every note of a given type (therapy notes) opt out with
