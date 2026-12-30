@@ -69,6 +69,11 @@ export function AdditionalCollectionInvoiceModal({
 
   const formatCurrency = useFormatMoney(company || null)
 
+  // Manual lines belong to the branch that gave the service (the visit / admission branch),
+  // not the branch collecting the money.
+  const serviceBranch =
+    encounterOptions.find((o) => o.name === referenceName)?.cost_center || createdAtCostCenter
+
   const reset = useCallback(() => {
     setActiveTab('details')
     setReferenceType('Patient Visit')
@@ -194,9 +199,12 @@ export function AdditionalCollectionInvoiceModal({
         posting_date: postingDate || undefined,
         due_date: dueDate || undefined,
         sales_orders: selectedOrders,
-        additional_items: additionalItems,
+        additional_items: additionalItems.map((row) => ({
+          ...row,
+          cost_center: row.cost_center || serviceBranch,
+        })),
       })
-      toast.success(`Invoice ${created.name} created`)
+      toast.success(`Invoice ${created.name} saved as Draft. Open it and click Submit.`)
       onSuccess()
       onClose()
     } catch (error) {
@@ -468,7 +476,7 @@ export function AdditionalCollectionInvoiceModal({
                 <BillingInvoiceItemsEditor
                   items={additionalItems}
                   onChange={setAdditionalItems}
-                  defaultCostCenter={createdAtCostCenter}
+                  defaultCostCenter={serviceBranch}
                   company={company}
                   customer={customer}
                   postingDate={postingDate}

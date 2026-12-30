@@ -1959,8 +1959,8 @@ def update_sales_invoice_items(invoice_name, items):
         frappe.throw(_("Only draft invoices can be edited"))
 
     default_cc = (
-        getattr(doc, "custom_created_at", None)
-        or doc.cost_center
+        doc.cost_center
+        or getattr(doc, "custom_created_at", None)
         or ""
     )
 
@@ -2041,7 +2041,7 @@ def update_sales_invoice_items(invoice_name, items):
 
     from healthcare.api.sales_order_cost_center import finalize_sales_invoice_cost_centers
 
-    finalize_sales_invoice_cost_centers(doc, default_cc)
+    finalize_sales_invoice_cost_centers(doc)
     doc.run_method("calculate_taxes_and_totals")
     doc.save(ignore_permissions=True)
     frappe.db.commit()
@@ -2832,11 +2832,18 @@ def create_additional_collection_invoice(
         invoice.custom_reference_type = reference_type
         invoice.custom_reference_name = reference_name
 
+    from healthcare.api.sales_order_cost_center import (
+        cost_center_from_sales_order,
+        cost_center_from_visit_or_admission,
+        sales_invoice_item_from_sales_order_item,
+    )
+
+    header_cc = None
     for so_name in sales_orders:
         if not so_name:
             continue
         so_doc = frappe.get_doc("Sales Order", so_name)
-        from healthcare.api.sales_order_cost_center import sales_invoice_item_from_sales_order_item
+        header_cc = header_cc or cost_center_from_sales_order(so_doc)
 
         for item in so_doc.items:
             line = sales_invoice_item_from_sales_order_item(so_doc, item)
@@ -2867,6 +2874,12 @@ def create_additional_collection_invoice(
 
     if not invoice.items:
         frappe.throw(_("Please add at least one item or sales order"))
+
+    # Same source as the normal visit invoice (order, then visit / admission). Only the header is
+    # set: custom_created_at must keep the branch that collects the money.
+    if not header_cc and reference_type and reference_name:
+        header_cc = cost_center_from_visit_or_admission(reference_type, reference_name)
+    invoice.cost_center = header_cc or invoice.items[0].cost_center
 
     from healthcare.api.receptionist_shift import stamp_receptionist_shift_on_doc
 
