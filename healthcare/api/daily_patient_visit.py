@@ -19,6 +19,45 @@ from healthcare.api.utils.api_utility import get_next_transaction_number
 from healthcare.healthcare.editing_lock import assert_editing_allowed
 
 DAILY_AUTO_VISIT_TYPE = "Daily Auto Visit"
+DAILY_AUTO_VISIT_DOCTYPE = "Daily Auto Visit"
+
+
+def clinical_patient_visit_filters_exclude_daily_auto(filters):
+	"""Append exclusion so Daily Auto Visit never appears on clinical visit surfaces."""
+	if filters is None:
+		return [["visit_type", "!=", DAILY_AUTO_VISIT_TYPE]]
+	if isinstance(filters, dict):
+		# Keep callers' dict shape when possible.
+		if "visit_type" not in filters:
+			filters["visit_type"] = ["!=", DAILY_AUTO_VISIT_TYPE]
+		return filters
+	if isinstance(filters, list):
+		filters.append(["visit_type", "!=", DAILY_AUTO_VISIT_TYPE])
+		return filters
+	return filters
+
+
+def _dav_sales_order_exists(reference_name: str, item_code: str, reference_type: str = DAILY_AUTO_VISIT_DOCTYPE) -> str | None:
+	"""Find a non-cancelled Daily Session Charge SO linked to this day record."""
+	reference_name = (reference_name or "").strip()
+	item_code = (item_code or "").strip()
+	if not reference_name or not item_code:
+		return None
+	candidates = frappe.get_all(
+		"Sales Order",
+		filters={
+			"custom_base_reference": reference_type,
+			"custom_base_reference_name": reference_name,
+			"docstatus": ["!=", 2],
+		},
+		pluck="name",
+		order_by="creation desc",
+	)
+	# Also accept legacy SOs still pointing at a Patient Visit that this DAV mirrors.
+	for so_name in candidates:
+		if frappe.db.exists("Sales Order Item", {"parent": so_name, "item_code": item_code}):
+			return so_name
+	return None
 
 
 def _line_amount(line) -> float:
@@ -512,16 +551,16 @@ def _ensure_daily_auto_visit_cost_center(setup, visit_name, visit_date) -> bool:
 	cost_center = _resolve_setup_cost_center(setup, visit_date)
 	if not cost_center:
 		return False
-	current = frappe.db.get_value("Patient Visit", visit_name, "cost_center")
+	doctype = (
+		DAILY_AUTO_VISIT_DOCTYPE
+		if frappe.db.exists("DocType", DAILY_AUTO_VISIT_DOCTYPE)
+		and frappe.db.exists(DAILY_AUTO_VISIT_DOCTYPE, visit_name)
+		else "Patient Visit"
+	)
+	current = frappe.db.get_value(doctype, visit_name, "cost_center")
 	if (current or "").strip():
 		return False
-	frappe.db.set_value(
-		"Patient Visit",
-		visit_name,
-		"cost_center",
-		cost_center,
-		update_modified=False,
-	)
+	frappe.db.set_value(doctype, visit_name, "cost_center", cost_center, update_modified=False)
 	return True
 
 
@@ -567,16 +606,33 @@ def _visit_dates_in_range(setup, range_from, range_to):
 
 
 def _existing_daily_auto_visit_dates(patient, from_date, to_date):
-	rows = frappe.get_all(
-		'Patient Visit',
+	"""Dates already covered by the billing DocType or a legacy Patient Visit day."""
+	dates = set()
+	if frappe.db.exists("DocType", DAILY_AUTO_VISIT_DOCTYPE):
+		for row in frappe.get_all(
+			DAILY_AUTO_VISIT_DOCTYPE,
+			filters={
+				"patient": patient,
+				"charge_date": ["between", [from_date, to_date]],
+				"status": ["!=", "Cancelled"],
+			},
+			pluck="charge_date",
+		):
+			if row:
+				dates.add(getdate(row))
+	for row in frappe.get_all(
+		"Patient Visit",
 		filters={
-			'patient': patient,
-			'visit_type': DAILY_AUTO_VISIT_TYPE,
-			'encounter_date': ['between', [from_date, to_date]],
+			"patient": patient,
+			"visit_type": DAILY_AUTO_VISIT_TYPE,
+			"encounter_date": ["between", [from_date, to_date]],
+			"docstatus": ["!=", 2],
 		},
-		pluck='encounter_date',
-	)
-	return {getdate(row) for row in rows if row}
+		pluck="encounter_date",
+	):
+		if row:
+			dates.add(getdate(row))
+	return dates
 
 
 def _process_setup_visit_dates(setup, visit_dates) -> dict:
@@ -621,194 +677,330 @@ def _process_setup_visit_dates(setup, visit_dates) -> dict:
 	}
 
 
-def _covered_daily_amount(visit, amount, charge_date, setup=None):
-    """Filter only recorded setup amounts; never replace a clinical rate."""
-    from healthcare.api.package_service_coverage import coverage_for, record_coverage
-    # coverage_for decides from saved quotation flags, including benefits
-    # granted before Enhanced Workflow was disabled.
-    if _existing_visit_charge_sales_order(visit.name, "Daily Session Charge"):
-        return amount, False
-    if not visit.get("inpatient_record"):
-        return amount, False
-    if setup is None:
-        candidates = frappe.get_all("Daily Patient Visit Setup", filters={"patient": visit.patient,
-            "admission": visit.inpatient_record}, fields=["name", "from_date", "to_date"], limit_page_length=0)
-        candidates = [row for row in candidates if (not row.from_date or getdate(row.from_date) <= getdate(charge_date))
-            and (not row.to_date or getdate(row.to_date) >= getdate(charge_date))]
-        if len(candidates) > 1:
-            frappe.throw(_("Multiple daily visit setups match this admission/date. Resolve the setup before billing."))
-        if not candidates:
-            return amount, False
-        setup = frappe.get_doc("Daily Patient Visit Setup", candidates[0].name)
-    if isinstance(setup, str):
-        setup = frappe.get_doc("Daily Patient Visit Setup", setup)
-    services = setup.get("services") or []
-    if not services:
-        services = [{"session": setup.get("session"), "amount": setup.get("amount")}]
-    remaining, covered, counts = 0.0, False, {}
-    for line in services:
-        template = line.get("session")
-        coverage = coverage_for(visit, template=template) if template else None
-        if not coverage:
-            remaining += _line_amount(line)
-            continue
-        covered = True
-        counts[template] = counts.get(template, 0) + 1
-        record_coverage(visit, coverage, _line_amount(line), charge_date, key=f"{template}:{counts[template]}")
-    if covered and abs(flt(amount) - _setup_total_amount(setup)) > 0.0005 and abs(flt(amount) - remaining) > 0.0005:
-        frappe.throw(_("The daily charge differs from its recorded service amounts; coverage cannot allocate an override automatically."))
-    return (remaining if covered else amount), covered
+def _day_doc_as_coverage_target(day_doc):
+	"""Shape Daily Auto Visit like a Patient Visit for package coverage helpers."""
+	if hasattr(day_doc, "get"):
+		return frappe._dict(
+			{
+				"name": day_doc.get("name") or day_doc.get("patient_visit"),
+				"patient": day_doc.get("patient"),
+				"inpatient_record": day_doc.get("inpatient_record"),
+				"patient_visit": day_doc.get("patient_visit"),
+			}
+		)
+	return day_doc
 
 
-def create_daily_auto_visit_sales_order(visit_name, amount, charge_date=None, cost_center=None):
-    """Create a submitted Sales Order for a daily auto visit charge."""
-    amount = flt(amount)
-    if amount <= 0:
-        return None
+def _covered_daily_amount(visit, amount, charge_date, setup=None, reference_type=None, reference_name=None):
+	"""Filter only recorded setup amounts; never replace a clinical rate."""
+	from healthcare.api.package_service_coverage import coverage_for, record_coverage
 
-    visit = frappe.get_doc('Patient Visit', visit_name)
-    item_code = get_or_create_daily_session_charge_item()
-    existing = _existing_visit_charge_sales_order(visit.name, item_code)
-    if existing:
-        so = frappe.get_doc('Sales Order', existing)
-        if so.docstatus == 0:
-            so.flags.ignore_permissions = True
-            so.submit()
-        return {'sales_order': so.name, 'existing': True}
+	ref_type = reference_type or (
+		DAILY_AUTO_VISIT_DOCTYPE
+		if frappe.db.exists("DocType", DAILY_AUTO_VISIT_DOCTYPE)
+		and frappe.db.exists(DAILY_AUTO_VISIT_DOCTYPE, getattr(visit, "name", None) or "")
+		else "Patient Visit"
+	)
+	ref_name = reference_name or getattr(visit, "name", None)
+	item_code = "Daily Session Charge"
+	if ref_type == DAILY_AUTO_VISIT_DOCTYPE:
+		if _dav_sales_order_exists(ref_name, item_code, DAILY_AUTO_VISIT_DOCTYPE):
+			return amount, False
+		legacy_pv = getattr(visit, "patient_visit", None) or (visit.get("patient_visit") if hasattr(visit, "get") else None)
+		if legacy_pv and _existing_visit_charge_sales_order(legacy_pv, item_code):
+			return amount, False
+	elif _existing_visit_charge_sales_order(ref_name, item_code):
+		return amount, False
 
-    amount, covered = _covered_daily_amount(visit, amount, charge_date or visit.encounter_date or today())
-    if covered and amount <= 0:
-        return {"covered_by_package": True, "sales_order": None}
-    customer = _ensure_patient_customer(visit.patient)
-    company = visit.company or frappe.defaults.get_user_default('company') or frappe.db.get_single_value(
-        'Global Defaults', 'default_company'
-    )
-    if not company:
-        frappe.throw(_('Default Company is not set'))
+	if not visit.get("inpatient_record"):
+		return amount, False
+	if setup is None:
+		candidates = frappe.get_all(
+			"Daily Patient Visit Setup",
+			filters={"patient": visit.patient, "admission": visit.inpatient_record},
+			fields=["name", "from_date", "to_date"],
+			limit_page_length=0,
+		)
+		candidates = [
+			row
+			for row in candidates
+			if (not row.from_date or getdate(row.from_date) <= getdate(charge_date))
+			and (not row.to_date or getdate(row.to_date) >= getdate(charge_date))
+		]
+		if len(candidates) > 1:
+			frappe.throw(_("Multiple daily visit setups match this admission/date. Resolve the setup before billing."))
+		if not candidates:
+			return amount, False
+		setup = frappe.get_doc("Daily Patient Visit Setup", candidates[0].name)
+	if isinstance(setup, str):
+		setup = frappe.get_doc("Daily Patient Visit Setup", setup)
+	services = setup.get("services") or []
+	if not services:
+		services = [{"session": setup.get("session"), "amount": setup.get("amount")}]
+	remaining, covered, counts = 0.0, False, {}
+	coverage_target = visit
+	# Package coverage keys off Patient Visit when a legacy link exists.
+	legacy_pv = getattr(visit, "patient_visit", None) or (visit.get("patient_visit") if hasattr(visit, "get") else None)
+	if legacy_pv and frappe.db.exists("Patient Visit", legacy_pv):
+		coverage_target = frappe.get_doc("Patient Visit", legacy_pv)
+	for line in services:
+		template = line.get("session")
+		coverage = coverage_for(coverage_target, template=template) if template else None
+		if not coverage:
+			remaining += _line_amount(line)
+			continue
+		covered = True
+		counts[template] = counts.get(template, 0) + 1
+		record_coverage(
+			coverage_target,
+			coverage,
+			_line_amount(line),
+			charge_date,
+			key=f"{template}:{counts[template]}",
+		)
+	if covered and abs(flt(amount) - _setup_total_amount(setup)) > 0.0005 and abs(flt(amount) - remaining) > 0.0005:
+		frappe.throw(
+			_("The daily charge differs from its recorded service amounts; coverage cannot allocate an override automatically.")
+		)
+	return (remaining if covered else amount), covered
 
-    billing_date = getdate(charge_date or visit.encounter_date or today())
-    visit_label = visit.case_no or visit.name
 
-    so = frappe.new_doc('Sales Order')
-    so.company = company
-    so.customer = customer
-    so.patient = visit.patient
-    if hasattr(so, 'custom_patient'):
-        so.custom_patient = visit.patient
-    if hasattr(so, 'custom_patient_name'):
-        so.custom_patient_name = visit.patient_name
+def create_daily_auto_visit_sales_order(
+	visit_name,
+	amount,
+	charge_date=None,
+	cost_center=None,
+	reference_type=None,
+):
+	"""Create a submitted Sales Order for a daily auto visit charge.
 
-    so.custom_reference_type = 'Patient Visit'
-    so.custom_reference_name = visit.name
-    so.custom_base_reference = 'Patient Visit'
-    so.custom_base_reference_name = visit.name
-    so.transaction_date = billing_date
-    so.delivery_date = billing_date
-    so.ignore_pricing_rule = 1
-    so.append(
-        'items',
-        {
-            'item_code': item_code,
-            'item_name': item_code,
-            'description': _('Daily auto visit charge: {0}').format(visit_label),
-            'qty': 1,
-            'rate': amount,
-            'price_list_rate': amount,
-        },
-    )
+	``visit_name`` may be a Daily Auto Visit or legacy Patient Visit name.
+	New charges reference the Daily Auto Visit DocType when that record exists.
+	"""
+	amount = flt(amount)
+	if amount <= 0:
+		return None
 
-    cc = (cost_center or visit.cost_center or '').strip() or None
-    apply_cost_center_to_sales_order(so, cc)
-    so.insert(ignore_permissions=True)
-    so.flags.ignore_permissions = True
-    so.submit()
-    return {'sales_order': so.name, 'existing': False}
+	ref_type = (reference_type or "").strip()
+	day = None
+	if not ref_type:
+		if frappe.db.exists("DocType", DAILY_AUTO_VISIT_DOCTYPE) and frappe.db.exists(
+			DAILY_AUTO_VISIT_DOCTYPE, visit_name
+		):
+			ref_type = DAILY_AUTO_VISIT_DOCTYPE
+			day = frappe.get_doc(DAILY_AUTO_VISIT_DOCTYPE, visit_name)
+		else:
+			ref_type = "Patient Visit"
+			day = frappe.get_doc("Patient Visit", visit_name)
+	elif ref_type == DAILY_AUTO_VISIT_DOCTYPE:
+		day = frappe.get_doc(DAILY_AUTO_VISIT_DOCTYPE, visit_name)
+	else:
+		day = frappe.get_doc("Patient Visit", visit_name)
+
+	item_code = get_or_create_daily_session_charge_item()
+	existing = (
+		_dav_sales_order_exists(day.name, item_code, ref_type)
+		if ref_type == DAILY_AUTO_VISIT_DOCTYPE
+		else _existing_visit_charge_sales_order(day.name, item_code)
+	)
+	# Migrated days: SO may still hang off the legacy Patient Visit.
+	if not existing and ref_type == DAILY_AUTO_VISIT_DOCTYPE and day.get("patient_visit"):
+		existing = _existing_visit_charge_sales_order(day.patient_visit, item_code)
+	if existing:
+		so = frappe.get_doc("Sales Order", existing)
+		if so.docstatus == 0:
+			so.flags.ignore_permissions = True
+			so.submit()
+		return {"sales_order": so.name, "existing": True}
+
+	charge_on = charge_date or day.get("charge_date") or day.get("encounter_date") or today()
+	amount, covered = _covered_daily_amount(
+		day if ref_type == "Patient Visit" else _day_doc_as_coverage_target(day),
+		amount,
+		charge_on,
+		reference_type=ref_type,
+		reference_name=day.name,
+	)
+	if covered and amount <= 0:
+		return {"covered_by_package": True, "sales_order": None}
+
+	patient = day.get("patient")
+	customer = _ensure_patient_customer(patient)
+	company = (
+		day.get("company")
+		or frappe.defaults.get_user_default("company")
+		or frappe.db.get_single_value("Global Defaults", "default_company")
+	)
+	if not company:
+		frappe.throw(_("Default Company is not set"))
+
+	billing_date = getdate(charge_on)
+	label = day.get("case_no") or day.name
+
+	so = frappe.new_doc("Sales Order")
+	so.company = company
+	so.customer = customer
+	so.patient = patient
+	if hasattr(so, "custom_patient"):
+		so.custom_patient = patient
+	if hasattr(so, "custom_patient_name"):
+		so.custom_patient_name = day.get("patient_name")
+
+	so.custom_reference_type = ref_type
+	so.custom_reference_name = day.name
+	so.custom_base_reference = ref_type
+	so.custom_base_reference_name = day.name
+	so.transaction_date = billing_date
+	so.delivery_date = billing_date
+	so.ignore_pricing_rule = 1
+	so.append(
+		"items",
+		{
+			"item_code": item_code,
+			"item_name": item_code,
+			"description": _("Daily auto visit charge: {0}").format(label),
+			"qty": 1,
+			"rate": amount,
+			"price_list_rate": amount,
+		},
+	)
+
+	cc = (cost_center or day.get("cost_center") or "").strip() or None
+	apply_cost_center_to_sales_order(so, cc)
+	so.insert(ignore_permissions=True)
+	so.flags.ignore_permissions = True
+	so.submit()
+	return {"sales_order": so.name, "existing": False}
 
 
 def _get_daily_auto_visit_name(patient, visit_date):
-    return frappe.db.get_value(
-        'Patient Visit',
-        {
-            'patient': patient,
-            'encounter_date': visit_date,
-            'visit_type': DAILY_AUTO_VISIT_TYPE,
-        },
-        'name',
-    )
+	"""Prefer the billing DocType; fall back to a legacy Patient Visit day."""
+	if frappe.db.exists("DocType", DAILY_AUTO_VISIT_DOCTYPE):
+		name = frappe.db.get_value(
+			DAILY_AUTO_VISIT_DOCTYPE,
+			{
+				"patient": patient,
+				"charge_date": visit_date,
+				"status": ["!=", "Cancelled"],
+			},
+			"name",
+		)
+		if name:
+			return name
+	return frappe.db.get_value(
+		"Patient Visit",
+		{
+			"patient": patient,
+			"encounter_date": visit_date,
+			"visit_type": DAILY_AUTO_VISIT_TYPE,
+			"docstatus": ["!=", 2],
+		},
+		"name",
+	)
 
 
 def _ensure_daily_auto_visit_billing(setup, visit_name, visit_date):
-    if visit_type_no_charges(DAILY_AUTO_VISIT_TYPE):
-        return
-    cost_center = _resolve_setup_cost_center(setup, visit_date)
-    amount = _setup_total_amount(setup)
-    amount, covered = _covered_daily_amount(frappe.get_doc("Patient Visit", visit_name), amount, visit_date, setup)
-    if covered and amount <= 0:
-        return {"covered_by_package": True, "sales_order": None}
-    if amount > 0:
-        add_op_charge_to_patient_visit(visit_name, amount, visit_date)
-        item_code = get_or_create_daily_session_charge_item()
-        if not _existing_visit_charge_sales_order(visit_name, item_code):
-            create_daily_auto_visit_sales_order(
-                visit_name,
-                amount,
-                charge_date=visit_date,
-                cost_center=cost_center,
-            )
-    else:
-        maybe_create_patient_visit_charge_sales_order(
-            visit_name,
-            visit_type=DAILY_AUTO_VISIT_TYPE,
-            cost_center=cost_center,
-        )
+	if visit_type_no_charges(DAILY_AUTO_VISIT_TYPE):
+		return
+	cost_center = _resolve_setup_cost_center(setup, visit_date)
+	amount = _setup_total_amount(setup)
+
+	is_dav = frappe.db.exists("DocType", DAILY_AUTO_VISIT_DOCTYPE) and frappe.db.exists(
+		DAILY_AUTO_VISIT_DOCTYPE, visit_name
+	)
+	day = frappe.get_doc(DAILY_AUTO_VISIT_DOCTYPE if is_dav else "Patient Visit", visit_name)
+	amount, covered = _covered_daily_amount(
+		day if not is_dav else _day_doc_as_coverage_target(day),
+		amount,
+		visit_date,
+		setup,
+		reference_type=DAILY_AUTO_VISIT_DOCTYPE if is_dav else "Patient Visit",
+		reference_name=visit_name,
+	)
+	if covered and amount <= 0:
+		return {"covered_by_package": True, "sales_order": None}
+	if amount > 0:
+		if not is_dav:
+			add_op_charge_to_patient_visit(visit_name, amount, visit_date)
+		elif day.get("amount") != amount:
+			frappe.db.set_value(DAILY_AUTO_VISIT_DOCTYPE, visit_name, "amount", amount, update_modified=False)
+		item_code = get_or_create_daily_session_charge_item()
+		exists = (
+			_dav_sales_order_exists(visit_name, item_code, DAILY_AUTO_VISIT_DOCTYPE)
+			if is_dav
+			else _existing_visit_charge_sales_order(visit_name, item_code)
+		)
+		if is_dav and not exists and day.get("patient_visit"):
+			exists = _existing_visit_charge_sales_order(day.patient_visit, item_code)
+		if not exists:
+			create_daily_auto_visit_sales_order(
+				visit_name,
+				amount,
+				charge_date=visit_date,
+				cost_center=cost_center,
+				reference_type=DAILY_AUTO_VISIT_DOCTYPE if is_dav else "Patient Visit",
+			)
+	elif not is_dav:
+		maybe_create_patient_visit_charge_sales_order(
+			visit_name,
+			visit_type=DAILY_AUTO_VISIT_TYPE,
+			cost_center=cost_center,
+		)
 
 
 def _create_daily_auto_visit_for_date(setup, visit_date):
-    cost_center = _resolve_setup_cost_center(setup, visit_date)
-    visit_fields = {
-        'doctype': 'Patient Visit',
-        'patient': _setup_field(setup, 'patient'),
-        'case_no': get_next_transaction_number('Patient Visit', fieldname='case_no'),
-        'encounter_date': visit_date,
-        'encounter_time': _setup_field(setup, 'time') or '00:00:00',
-        'visit_type': DAILY_AUTO_VISIT_TYPE,
-        'status': 'Open',
-    }
-    practioner = _setup_field(setup, 'practioner')
-    if practioner:
-        visit_fields['practitioner'] = practioner
-    admission = _setup_field(setup, 'admission')
-    if admission and frappe.db.exists('Inpatient Admission', admission):
-        visit_fields['inpatient_record'] = admission
-    if cost_center:
-        visit_fields['cost_center'] = cost_center
+	"""Create one billing-only Daily Auto Visit day (not a clinical Patient Visit)."""
+	cost_center = _resolve_setup_cost_center(setup, visit_date)
+	patient = _setup_field(setup, "patient")
+	admission = _setup_field(setup, "admission")
+	fields = {
+		"doctype": DAILY_AUTO_VISIT_DOCTYPE,
+		"patient": patient,
+		"charge_date": visit_date,
+		"charge_time": _setup_field(setup, "time") or "00:00:00",
+		"visit_type": DAILY_AUTO_VISIT_TYPE,
+		"status": "Open",
+		"setup": _setup_doc_name(setup),
+		"amount": _setup_total_amount(setup),
+	}
+	if admission and frappe.db.exists("Inpatient Admission", admission):
+		fields["inpatient_record"] = admission
+	if cost_center:
+		fields["cost_center"] = cost_center
+	company = frappe.defaults.get_user_default("company") or frappe.db.get_single_value(
+		"Global Defaults", "default_company"
+	)
+	if company:
+		fields["company"] = company
 
-    visit = frappe.get_doc(visit_fields)
-    visit.insert(ignore_permissions=True)
+	day = frappe.get_doc(fields)
+	day.insert(ignore_permissions=True)
 
-    if visit_type_no_charges(DAILY_AUTO_VISIT_TYPE):
-        return visit.name
+	if visit_type_no_charges(DAILY_AUTO_VISIT_TYPE):
+		return day.name
 
-    amount = _setup_total_amount(setup)
-    amount, covered = _covered_daily_amount(visit, amount, visit_date, setup)
-    if covered and amount <= 0:
-        return visit.name
-    if amount > 0:
-        add_op_charge_to_patient_visit(visit.name, amount, visit_date)
-        create_daily_auto_visit_sales_order(
-            visit.name,
-            amount,
-            charge_date=visit_date,
-            cost_center=cost_center,
-        )
-    else:
-        maybe_create_patient_visit_charge_sales_order(
-            visit.name,
-            visit_type=DAILY_AUTO_VISIT_TYPE,
-            cost_center=cost_center,
-        )
-
-    return visit.name
+	amount = _setup_total_amount(setup)
+	amount, covered = _covered_daily_amount(
+		_day_doc_as_coverage_target(day),
+		amount,
+		visit_date,
+		setup,
+		reference_type=DAILY_AUTO_VISIT_DOCTYPE,
+		reference_name=day.name,
+	)
+	if covered and amount <= 0:
+		return day.name
+	if amount > 0:
+		if day.amount != amount:
+			frappe.db.set_value(DAILY_AUTO_VISIT_DOCTYPE, day.name, "amount", amount, update_modified=False)
+		create_daily_auto_visit_sales_order(
+			day.name,
+			amount,
+			charge_date=visit_date,
+			cost_center=cost_center,
+			reference_type=DAILY_AUTO_VISIT_DOCTYPE,
+		)
+	return day.name
 
 
 @frappe.whitelist()

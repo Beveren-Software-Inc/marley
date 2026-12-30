@@ -329,21 +329,29 @@ export const ClinicalNotesList = ({
         let referenceDocument: string | undefined
         let inpatientAdmission: string | undefined
 
-        // Care context: IP uses inpatient_admission link; OP uses Patient Visit references.
-        // Therapy listings opt out (scopeToCareContext=false): they list every note of the
-        // configured note type, whatever visit/admission it was filed against.
-        if (scopeToCareContext) {
-          if (mode === 'OP' && activeVisit && !combineSpecialties) {
+        // Issue 4: OP and IP must never mix. Always apply care-type scope when mode is
+        // OP/IP — including therapy listings that opt out of visit/admission narrowing
+        // (scopeToCareContext=false) so inpatient notes cannot appear under OP and vice versa.
+        if (mode === 'OP') {
+          referenceDoctype = 'Patient Visit'
+          // Narrow to the open visit unless the list intentionally spans every specialty/visit.
+          if (scopeToCareContext && activeVisit && !combineSpecialties) {
+            referenceDocument = activeVisit
+          }
+        } else if (mode === 'IP') {
+          if (activeAdmission) {
+            inpatientAdmission = activeAdmission
+          } else {
+            // No open admission: still IP-only (any admission), never outpatient notes.
+            referenceDoctype = 'Inpatient Admission'
+          }
+        } else if (scopeToCareContext) {
+          // No OP/IP mode selected — only narrow when an explicit episode is open.
+          if (activeVisit) {
             referenceDoctype = 'Patient Visit'
             referenceDocument = activeVisit
-          } else if (mode === 'OP' && patient) {
-            // OP mode without a specific visit: still limit to this patient's visit notes only.
-            referenceDoctype = 'Patient Visit'
-          } else if (mode === 'IP' && activeAdmission) {
+          } else if (activeAdmission) {
             inpatientAdmission = activeAdmission
-          } else if (mode === 'IP' && patient && combineSpecialties) {
-            // IP mode without a specific admission: never mix in outpatient notes.
-            referenceDoctype = 'Inpatient Admission'
           }
         }
 
@@ -496,6 +504,15 @@ export const ClinicalNotesList = ({
     }
     if (mode === 'IP' && activeAdmission) {
       return `Showing notes for IP Admission: ${activeAdmission}`
+    }
+    if (mode === 'IP' && patient) {
+      return 'Showing inpatient admission notes for this patient'
+    }
+    if (mode === 'OP') {
+      return 'Showing outpatient visit notes only'
+    }
+    if (mode === 'IP') {
+      return 'Showing inpatient admission notes only'
     }
     return null
   }

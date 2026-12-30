@@ -146,11 +146,12 @@ export const PrescriptionList = ({
   )
 
   // Precise filter: the specific chosen visit or admission (unless history view is active).
+  // Issue 4: history/"all" still stays OP-only or IP-only — never mix care types.
   const effectiveVisitFilter =
     showAllPatientPrescriptions ? undefined : mode === 'OP' && activeVisit ? activeVisit : undefined
   const effectiveAdmissionFilter =
     showAllPatientPrescriptions ? undefined : mode === 'IP' && activeAdmission ? activeAdmission : undefined
-  const effectiveCareContext = showAllPatientPrescriptions ? undefined : careContext
+  const effectiveCareContext = careContext
   /** Active visit/admission scopes the list; user filters still apply on top. */
   const hasContextScope = !showAllPatientPrescriptions && !!(effectiveVisitFilter || effectiveAdmissionFilter)
   const hasCareModeScope =

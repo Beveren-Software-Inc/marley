@@ -123,6 +123,96 @@ def assign_clinical_note_trans_no(doc) -> None:
 	doc.trans_no = get_next_transaction_number("Clinical Note", fieldname="trans_no")
 
 
+def one_clinical_note_per_outpatient_visit_enabled() -> bool:
+	"""Healthcare Settings → One Clinical Note Per Outpatient Visit."""
+	from frappe.utils import cint
+
+	return bool(
+		cint(
+			frappe.db.get_single_value(
+				"Healthcare Settings", "one_clinical_note_per_outpatient_visit"
+			)
+		)
+	)
+
+
+def _skip_one_note_per_op_visit_guard(doc) -> bool:
+	if getattr(doc.flags, "skip_one_note_per_op_visit", False):
+		return True
+	if getattr(doc.flags, "legacy_import", False):
+		return True
+	if getattr(frappe.flags, "healthcare_patient_history_import", False):
+		return True
+	if getattr(frappe.flags, "in_import", False):
+		return True
+	return False
+
+
+def _existing_op_visit_clinical_note(visit_name: str, exclude_name: str | None = None) -> str | None:
+	"""Return another Clinical Note already linked to this Patient Visit, if any."""
+	visit_name = (visit_name or "").strip()
+	if not visit_name:
+		return None
+
+	params: list[str] = [visit_name, visit_name]
+	exclude_sql = ""
+	if exclude_name:
+		exclude_sql = " AND name != %s"
+		params.append(exclude_name)
+
+	rows = frappe.db.sql(
+		f"""
+		SELECT name
+		FROM `tabClinical Note`
+		WHERE docstatus != 2
+		  AND (
+			(reference_doc = 'Patient Visit' AND reference_name = %s)
+			OR (reference_doctype = 'Patient Visit' AND reference_document = %s)
+		  )
+		  {exclude_sql}
+		LIMIT 1
+		""",
+		tuple(params),
+	)
+	return rows[0][0] if rows else None
+
+
+def assert_one_clinical_note_per_outpatient_visit(doc) -> None:
+	"""When the setting is on, block a second Clinical Note on the same OP visit.
+
+	Applies only to outpatient (non-IOP) Patient Visits. IP admissions and IOP visits
+	may still have multiple notes. Legacy imports/migrations are skipped.
+	"""
+	if not one_clinical_note_per_outpatient_visit_enabled():
+		return
+	if _skip_one_note_per_op_visit_guard(doc):
+		return
+
+	ref_dt, ref_dn = clinical_note_care_reference(doc)
+	if ref_dt != "Patient Visit" or not ref_dn:
+		return
+
+	from healthcare.api.care_episode import patient_visit_type_info
+
+	if patient_visit_type_info(ref_dn).get("is_iop_visit"):
+		return
+
+	existing = _existing_op_visit_clinical_note(
+		ref_dn, exclude_name=None if doc.is_new() else doc.name
+	)
+	if not existing:
+		return
+
+	frappe.throw(
+		_(
+			"This outpatient visit already has Clinical Note {0}. "
+			"Only one note is allowed per outpatient visit "
+			"(Healthcare Settings → One Clinical Note Per Outpatient Visit)."
+		).format(existing),
+		title=_("Note already exists"),
+	)
+
+
 class ClinicalNote(Document):
 	def before_insert(self):
 		assign_clinical_note_trans_no(self)
@@ -133,6 +223,7 @@ class ClinicalNote(Document):
 
 	def validate(self):
 		fill_patient_from_inpatient_admission(self)
+		assert_one_clinical_note_per_outpatient_visit(self)
 
 		if self.is_new():
 			return
