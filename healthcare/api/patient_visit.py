@@ -5,6 +5,7 @@
 import frappe
 from frappe import _
 from frappe.utils import nowdate, now_datetime, flt, cint
+from datetime import datetime
 import json
 
 from healthcare.api.patient_visit_practitioner import (
@@ -23,6 +24,16 @@ from healthcare.healthcare.doctype.patient_visit.open_visit_guard import (
 	is_block_new_patient_visit_if_open_exist_enabled,
 )
 from healthcare.healthcare.editing_lock import assert_editing_allowed
+
+
+def _search_text_as_date(search: str) -> str | None:
+	"""Return a full date typed in a visit search (2026-12-23, 23/12/2026 or 23-12-2026)."""
+	for date_format in ("%Y-%m-%d", "%d/%m/%Y", "%d-%m-%Y"):
+		try:
+			return datetime.strptime(search.strip(), date_format).strftime("%Y-%m-%d")
+		except ValueError:
+			continue
+	return None
 
 
 def ensure_doctor_may_create_patient_or_visit():
@@ -294,7 +305,11 @@ def get_patient_visits_full(search=None, patient=None, practitioner=None, from_d
 	if visit_name:
 		filters.append(["name", "=", visit_name])
 	elif search:
-		filters.append(["name", "like", f"%{search}%"])
+		search_date = _search_text_as_date(search)
+		if search_date:
+			filters.append(["encounter_date", "=", search_date])
+		else:
+			filters.append(["name", "like", f"%{search}%"])
 
 	if practitioner:
 		filters.append(["practitioner", "=", practitioner])
