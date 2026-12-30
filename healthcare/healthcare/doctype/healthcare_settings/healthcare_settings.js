@@ -183,25 +183,39 @@ frappe.ui.form.on('Healthcare Settings', {
 						fieldname: 'file_no',
 						fieldtype: 'Data',
 						label: __('Patient File No (pilot — leave blank for all)'),
-						description: __('Test one patient first, then run for all.'),
+						description: __('Leave blank for all (~46k clinical visits without a linked note).'),
 					},
 				],
-				primary_action_label: __('Count in background'),
+				primary_action_label: __('Create in background'),
 				primary_action(values) {
 					const file_no = values.file_no || undefined;
-					d.hide();
-					frappe.call({
-						method: 'healthcare.api.last_clean_missing_visit_notes.start_preview_missing_visit_notes_backfill',
-						args: { file_no },
-						callback(r) {
-							const out = r.message || {};
-							frappe.show_alert({
-								message: out.message || __('Counting in the background…'),
-								indicator: 'blue',
+					frappe.confirm(
+						__(
+							'Create a Clinical Note for every clinical Patient Visit that has none?\n\n'
+								+ 'DB check: about 46,800 visits (excl. Daily Auto / Pharmacy / Medical Report).\n'
+								+ 'Text from Visit Review Details (blank allowed).\n'
+								+ 'Doctor Progress Note by default; Psychology / legacy type 7 / psychologist → Psychologist Note.\n'
+								+ 'Visits that already have a linked note are skipped (no duplicates).\n'
+								+ 'No preview — listing + create run in the background.\n\n'
+								+ 'Scope: {0}\n\nContinue?',
+							[file_no || __('ALL patients')]
+						),
+						() => {
+							d.hide();
+							frappe.call({
+								method: 'healthcare.api.last_clean_missing_visit_notes.start_missing_visit_notes_backfill',
+								args: { file_no },
+								callback(r) {
+									const out = r.message || {};
+									frappe.show_alert({
+										message: out.message || __('Started in background'),
+										indicator: 'green',
+									});
+									poll_migration_status('missing_visit_notes_backfill');
+								},
 							});
-							poll_missing_visit_notes_preview(file_no);
-						},
-					});
+						}
+					);
 				},
 			});
 			d.show();

@@ -273,11 +273,10 @@ def _resolve_patient(patient: str | None = None, file_no: str | None = None) -> 
 	return patient
 
 
-def _missing_visit_where(patient: str | None = None) -> tuple[str, list[Any]]:
-	"""Fast WHERE: clinical visits with no Patient Visit-linked Clinical Note.
+def _iter_missing_visit_names(patient: str | None = None, limit: int = 0) -> list[str]:
+	"""Patient Visits with no Patient Visit-linked Clinical Note (clinical types).
 
-	History-only notes are re-checked at create time (rare for this Missing set).
-	SUBSTRING_INDEX against every note made the preview time out.
+	Uses a temp table of noted visit ids + LEFT JOIN (NOT EXISTS was multi-hour).
 	"""
 	excluded = _excluded_visit_type_names()
 	placeholders = ", ".join(["%s"] * len(excluded)) if excluded else "%s"
@@ -286,35 +285,49 @@ def _missing_visit_where(patient: str | None = None) -> tuple[str, list[Any]]:
 	if patient:
 		patient_sql = " AND pv.patient = %s"
 		params.append(patient)
-
-	where = f"""
-		IFNULL(pv.docstatus, 0) < 2
-		AND IFNULL(pv.status, '') != 'Cancelled'
-		AND IFNULL(pv.patient, '') != ''
-		AND IFNULL(pv.visit_type, '') NOT IN ({placeholders})
-		AND NOT EXISTS (
-			SELECT 1
-			FROM `tabClinical Note` cn
-			WHERE cn.docstatus != 2
-			  AND (
-				(cn.reference_doc = 'Patient Visit' AND cn.reference_name = pv.name)
-				OR (cn.reference_doctype = 'Patient Visit' AND cn.reference_document = pv.name)
-			  )
-		)
-		{patient_sql}
-	"""
-	return where, params
-
-
-def _iter_missing_visit_names(patient: str | None = None, limit: int = 0) -> list[str]:
-	"""Patient Visits with no Patient Visit-linked Clinical Note (clinical types)."""
-	where, params = _missing_visit_where(patient)
 	limit_sql = f" LIMIT {cint(limit)}" if cint(limit) > 0 else ""
+
+	# Session-scoped; dropped when the connection closes.
+	frappe.db.sql(
+		"""
+		CREATE TEMPORARY TABLE IF NOT EXISTS `tmp_hc_noted_visits` (
+			visit_id varchar(140) PRIMARY KEY
+		) ENGINE=InnoDB
+		"""
+	)
+	frappe.db.sql("DELETE FROM `tmp_hc_noted_visits`")
+	frappe.db.sql(
+		"""
+		INSERT IGNORE INTO `tmp_hc_noted_visits` (visit_id)
+		SELECT cn.reference_name
+		FROM `tabClinical Note` cn
+		WHERE cn.docstatus != 2
+		  AND cn.reference_doc = 'Patient Visit'
+		  AND IFNULL(cn.reference_name, '') != ''
+		"""
+	)
+	frappe.db.sql(
+		"""
+		INSERT IGNORE INTO `tmp_hc_noted_visits` (visit_id)
+		SELECT cn.reference_document
+		FROM `tabClinical Note` cn
+		WHERE cn.docstatus != 2
+		  AND cn.reference_doctype = 'Patient Visit'
+		  AND IFNULL(cn.reference_document, '') != ''
+		"""
+	)
+
 	rows = frappe.db.sql(
 		f"""
 		SELECT pv.name
 		FROM `tabPatient Visit` pv
-		WHERE {where}
+		LEFT JOIN `tmp_hc_noted_visits` n ON n.visit_id = pv.name
+		WHERE IFNULL(pv.docstatus, 0) < 2
+		  AND IFNULL(pv.status, '') != 'Cancelled'
+		  AND IFNULL(pv.patient, '') != ''
+		  AND IFNULL(pv.visit_type, '') NOT IN ({placeholders})
+		  AND n.visit_id IS NULL
+		  {patient_sql}
 		ORDER BY pv.encounter_date ASC, pv.name ASC
 		{limit_sql}
 		""",
@@ -569,9 +582,65 @@ def _create_note_for_visit(visit_name: str) -> dict:
 	}
 
 
+def _count_missing_visits(patient: str | None = None) -> int:
+	"""Fast COUNT via the same temp-table anti-join as listing."""
+	excluded = _excluded_visit_type_names()
+	placeholders = ", ".join(["%s"] * len(excluded)) if excluded else "%s"
+	params: list[Any] = list(excluded) if excluded else [DAILY_AUTO_VISIT_TYPE]
+	patient_sql = ""
+	if patient:
+		patient_sql = " AND pv.patient = %s"
+		params.append(patient)
+
+	frappe.db.sql(
+		"""
+		CREATE TEMPORARY TABLE IF NOT EXISTS `tmp_hc_noted_visits` (
+			visit_id varchar(140) PRIMARY KEY
+		) ENGINE=InnoDB
+		"""
+	)
+	frappe.db.sql("DELETE FROM `tmp_hc_noted_visits`")
+	frappe.db.sql(
+		"""
+		INSERT IGNORE INTO `tmp_hc_noted_visits` (visit_id)
+		SELECT cn.reference_name
+		FROM `tabClinical Note` cn
+		WHERE cn.docstatus != 2
+		  AND cn.reference_doc = 'Patient Visit'
+		  AND IFNULL(cn.reference_name, '') != ''
+		"""
+	)
+	frappe.db.sql(
+		"""
+		INSERT IGNORE INTO `tmp_hc_noted_visits` (visit_id)
+		SELECT cn.reference_document
+		FROM `tabClinical Note` cn
+		WHERE cn.docstatus != 2
+		  AND cn.reference_doctype = 'Patient Visit'
+		  AND IFNULL(cn.reference_document, '') != ''
+		"""
+	)
+	return cint(
+		frappe.db.sql(
+			f"""
+			SELECT COUNT(*)
+			FROM `tabPatient Visit` pv
+			LEFT JOIN `tmp_hc_noted_visits` n ON n.visit_id = pv.name
+			WHERE IFNULL(pv.docstatus, 0) < 2
+			  AND IFNULL(pv.status, '') != 'Cancelled'
+			  AND IFNULL(pv.patient, '') != ''
+			  AND IFNULL(pv.visit_type, '') NOT IN ({placeholders})
+			  AND n.visit_id IS NULL
+			  {patient_sql}
+			""",
+			tuple(params),
+		)[0][0]
+	)
+
+
 @frappe.whitelist()
 def start_missing_visit_notes_backfill(patient=None, file_no=None, limit=0) -> dict:
-	"""Enqueue background create — listing runs in the worker (never blocks Desk)."""
+	"""Enqueue background create — each batch re-queries missing visits (no Redis name list)."""
 	from healthcare.api.data_migration_jobs import (
 		_acquire_lock,
 		_set_progress,
@@ -581,45 +650,9 @@ def start_missing_visit_notes_backfill(patient=None, file_no=None, limit=0) -> d
 	patient = _resolve_patient(patient, file_no)
 	limit = cint(limit) or 0
 	_acquire_lock(JOB)
-
-	cached_names = frappe.cache().get_value(_names_cache_key(JOB))
-	cached_patient = frappe.cache().get_value(_names_patient_cache_key(JOB))
-	reuse = (
-		isinstance(cached_names, list)
-		and (cached_patient or "") == (patient or "")
-		and limit <= 0
-	)
-
-	if reuse:
-		names = cached_names
-		_set_progress(
-			JOB,
-			0,
-			total=len(names),
-			patient=patient or "",
-			listing=False,
-			created=0,
-			skipped=0,
-			created_doctor=0,
-			created_psychologist=0,
-			errors=0,
-		)
-		frappe.enqueue(
-			"healthcare.api.last_clean_missing_visit_notes.process_missing_visit_notes_backfill_batch",
-			offset=0,
-			queue="long",
-			timeout=3600,
-			job_name="healthcare_missing_visit_notes_backfill",
-		)
-		return {
-			"ok": True,
-			"total": len(names),
-			"patient": patient,
-			"message": _(
-				"Missing visit notes backfill started in the background ({0} visits)."
-			).format(len(names)),
-		}
-
+	# Drop any stale giant name list — Redis LRU was evicting it mid-run.
+	frappe.cache().delete_value(_names_cache_key(JOB))
+	frappe.cache().delete_value(_names_patient_cache_key(JOB))
 	_set_progress(
 		JOB,
 		0,
@@ -632,7 +665,7 @@ def start_missing_visit_notes_backfill(patient=None, file_no=None, limit=0) -> d
 		created_doctor=0,
 		created_psychologist=0,
 		errors=0,
-		message=_("Listing Patient Visits without a Clinical Note…"),
+		message=_("Counting Patient Visits without a Clinical Note…"),
 	)
 	frappe.enqueue(
 		"healthcare.api.last_clean_missing_visit_notes.process_missing_visit_notes_backfill_batch",
@@ -646,13 +679,18 @@ def start_missing_visit_notes_backfill(patient=None, file_no=None, limit=0) -> d
 		"total": 0,
 		"patient": patient,
 		"message": _(
-			"Missing visit notes backfill started — listing visits in the background, then creating notes."
+			"Missing visit notes backfill started in the background "
+			"(counts, then creates in batches until none remain)."
 		),
 	}
 
 
 def process_missing_visit_notes_backfill_batch(offset: int = 0) -> None:
-	"""Background worker: list (if needed), then create notes in batches until done."""
+	"""Create notes in batches by re-querying currently-missing visits each time.
+
+	Does not keep a 46k name list in Redis (LRU was dropping it and stopping the job).
+	Each batch takes up to BATCH still-missing visits; when a batch is empty, we are done.
+	"""
 	from healthcare.api.data_migration_jobs import (
 		_release_lock,
 		_renew_lock,
@@ -663,54 +701,14 @@ def process_missing_visit_notes_backfill_batch(offset: int = 0) -> None:
 	job = JOB
 	offset = cint(offset) or 0
 	progress = frappe.cache().get_value(f"healthcare:data_migration:{job}:progress") or {}
-	patient = progress.get("patient") or ""
-	patient = patient or None
+	patient = (progress.get("patient") or "") or None
 	limit = cint(progress.get("limit")) or 0
-
-	names = frappe.cache().get_value(_names_cache_key(job))
-	if not isinstance(names, list):
-		# First worker tick: build the list (can take minutes — Desk stays free).
-		_set_progress(
-			job,
-			0,
-			total=0,
-			patient=patient or "",
-			listing=True,
-			limit=limit,
-			created=0,
-			skipped=0,
-			created_doctor=0,
-			created_psychologist=0,
-			errors=0,
-			message=_("Listing Patient Visits without a Clinical Note…"),
-		)
-		frappe.flags.pop("_missing_visit_notes_type_maps", None)
-		names = _iter_missing_visit_names(patient=patient, limit=limit)
-		frappe.cache().set_value(_names_cache_key(job), names, expires_in_sec=7200)
-		frappe.cache().set_value(
-			_names_patient_cache_key(job), patient or "", expires_in_sec=7200
-		)
-		_set_progress(
-			job,
-			0,
-			total=len(names),
-			patient=patient or "",
-			listing=False,
-			created=0,
-			skipped=0,
-			created_doctor=0,
-			created_psychologist=0,
-			errors=0,
-			message=_("Creating notes…"),
-		)
-		offset = 0
-
-	total = len(names)
 	created = cint(progress.get("created"))
 	skipped = cint(progress.get("skipped"))
 	created_doctor = cint(progress.get("created_doctor"))
 	created_psychologist = cint(progress.get("created_psychologist"))
 	errors = cint(progress.get("errors"))
+	total = cint(progress.get("total"))
 
 	if _stop_requested(job):
 		_set_progress(
@@ -729,25 +727,68 @@ def process_missing_visit_notes_backfill_batch(offset: int = 0) -> None:
 		_release_lock(job)
 		return
 
-	if total == 0:
+	frappe.flags.pop("_missing_visit_notes_type_maps", None)
+
+	if total <= 0 and offset == 0:
 		_set_progress(
 			job,
 			0,
-			done=True,
 			total=0,
 			patient=patient or "",
-			created=0,
-			skipped=0,
-			created_doctor=0,
-			created_psychologist=0,
-			errors=0,
+			listing=True,
+			limit=limit,
+			created=created,
+			skipped=skipped,
+			created_doctor=created_doctor,
+			created_psychologist=created_psychologist,
+			errors=errors,
+			message=_("Counting Patient Visits without a Clinical Note…"),
+		)
+		total = _count_missing_visits(patient=patient)
+		if limit > 0:
+			total = min(total, limit)
+		_set_progress(
+			job,
+			0,
+			total=total,
+			patient=patient or "",
+			listing=False,
+			created=created,
+			skipped=skipped,
+			created_doctor=created_doctor,
+			created_psychologist=created_psychologist,
+			errors=errors,
+			message=_("Creating notes…"),
+		)
+
+	# Always pull the next still-missing visits (creates shrink the set).
+	batch_limit = BATCH
+	if limit > 0:
+		remaining_cap = max(limit - offset, 0)
+		batch_limit = min(BATCH, remaining_cap)
+	batch_names = (
+		_iter_missing_visit_names(patient=patient, limit=batch_limit) if batch_limit else []
+	)
+
+	if not batch_names:
+		_set_progress(
+			job,
+			offset,
+			done=True,
+			total=total or offset,
+			patient=patient or "",
+			created=created,
+			skipped=skipped,
+			created_doctor=created_doctor,
+			created_psychologist=created_psychologist,
+			errors=errors,
+			message=_("Done — no missing clinical visit notes left."),
 		)
 		_release_lock(job)
-		frappe.cache().delete_value(_names_cache_key(job))
+		frappe.cache().delete_value(_preview_result_cache_key())
 		return
 
-	end = min(offset + BATCH, total)
-	for visit_name in names[offset:end]:
+	for visit_name in batch_names:
 		try:
 			result = _create_note_for_visit(visit_name)
 			created += result["created"]
@@ -766,42 +807,26 @@ def process_missing_visit_notes_backfill_batch(offset: int = 0) -> None:
 				message=frappe.get_traceback(),
 			)
 
+	next_offset = offset + len(batch_names)
 	_renew_lock(job)
 	_set_progress(
 		job,
-		end,
-		total=total,
+		next_offset,
+		total=total or next_offset,
 		patient=patient or "",
 		created=created,
 		skipped=skipped,
 		created_doctor=created_doctor,
 		created_psychologist=created_psychologist,
 		errors=errors,
+		message=_("Creating notes…"),
 	)
-
-	if end >= total:
-		_set_progress(
-			job,
-			end,
-			done=True,
-			total=total,
-			patient=patient or "",
-			created=created,
-			skipped=skipped,
-			created_doctor=created_doctor,
-			created_psychologist=created_psychologist,
-			errors=errors,
-		)
-		_release_lock(job)
-		frappe.cache().delete_value(_names_cache_key(job))
-		frappe.cache().delete_value(_names_patient_cache_key(job))
-		frappe.cache().delete_value(_preview_result_cache_key())
-		return
 
 	frappe.enqueue(
 		"healthcare.api.last_clean_missing_visit_notes.process_missing_visit_notes_backfill_batch",
-		offset=end,
+		offset=next_offset,
 		queue="long",
 		timeout=3600,
-		job_name="healthcare_missing_visit_notes_backfill",
+		# Unique name per batch — a fixed name drops follow-up enqueues in RQ.
+		job_name=f"healthcare_missing_visit_notes_backfill_{next_offset}",
 	)
