@@ -179,8 +179,41 @@ def set_missing_values_ignoring_permissions(invoice):
 		invoice.flags.ignore_permissions = previous
 
 
+def _service_branch_of_cross_branch_invoice(invoice):
+	"""Branch that gave the service, when another branch (custom_created_at) collects the money.
+
+	Returns None for a normal, single-branch invoice.
+	"""
+	collection_cc = getattr(invoice, "custom_created_at", None)
+	if not collection_cc:
+		return None
+	service_cc = getattr(invoice, "cost_center", None)
+	if not service_cc:
+		# Drafts created before the header was filled only carry the branch on their lines.
+		service_cc = next(
+			(row.cost_center for row in invoice.get("items") or [] if getattr(row, "cost_center", None)), None
+		)
+	return service_cc if service_cc and service_cc != collection_cc else None
+
+
 def finalize_sales_invoice_cost_centers(invoice, cost_center=None):
-	"""Ensure header, item, and tax rows have cost center before save/submit."""
+	"""Ensure header, item, and tax rows have cost center before save/submit.
+
+	A cross-branch invoice keeps its collection branch and the branch of each line.
+	"""
+	service_cc = None if cost_center else _service_branch_of_cross_branch_invoice(invoice)
+	if service_cc:
+		collection_cc = invoice.custom_created_at
+		line_ccs = [row.cost_center or service_cc for row in invoice.get("items") or []]
+		set_missing_values_ignoring_permissions(invoice)
+		invoice.run_method("calculate_taxes_and_totals")
+		apply_cost_center_to_sales_invoice(invoice, service_cc)
+		invoice.custom_created_at = collection_cc
+		for row, line_cc in zip(invoice.get("items") or [], line_ccs, strict=True):
+			row.cost_center = line_cc
+		sync_sales_invoice_uom_from_previous_docs(invoice)
+		return
+
 	cc = cost_center or getattr(invoice, "cost_center", None) or getattr(invoice, "custom_created_at", None)
 	if not cc:
 		for row in invoice.get("items") or []:
