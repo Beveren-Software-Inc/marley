@@ -124,16 +124,26 @@ def assign_clinical_note_trans_no(doc) -> None:
 
 
 def one_clinical_note_per_outpatient_visit_enabled() -> bool:
-	"""Healthcare Settings → One Clinical Note Per Outpatient Visit."""
+	"""Healthcare Settings → One Clinical Note Per Outpatient Visit.
+
+	Safe when the field is not migrated yet (get_single_value would throw).
+	"""
 	from frappe.utils import cint
 
-	return bool(
-		cint(
-			frappe.db.get_single_value(
-				"Healthcare Settings", "one_clinical_note_per_outpatient_visit"
+	try:
+		if not frappe.get_meta("Healthcare Settings").has_field(
+			"one_clinical_note_per_outpatient_visit"
+		):
+			return False
+		return bool(
+			cint(
+				frappe.db.get_single_value(
+					"Healthcare Settings", "one_clinical_note_per_outpatient_visit"
+				)
 			)
 		)
-	)
+	except Exception:
+		return False
 
 
 def _skip_one_note_per_op_visit_guard(doc) -> bool:
@@ -183,9 +193,9 @@ def assert_one_clinical_note_per_outpatient_visit(doc) -> None:
 	Applies only to outpatient (non-IOP) Patient Visits. IP admissions and IOP visits
 	may still have multiple notes. Legacy imports/migrations are skipped.
 	"""
-	if not one_clinical_note_per_outpatient_visit_enabled():
-		return
 	if _skip_one_note_per_op_visit_guard(doc):
+		return
+	if not one_clinical_note_per_outpatient_visit_enabled():
 		return
 
 	ref_dt, ref_dn = clinical_note_care_reference(doc)
