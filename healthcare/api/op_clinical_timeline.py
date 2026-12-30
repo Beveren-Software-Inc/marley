@@ -44,14 +44,16 @@ def _normalize_note_text(value) -> str:
 
 
 def _progress_note_scope_key(note: dict) -> str:
-	"""Group duplicates by calendar day (same day + same content).
+	"""Group duplicates by calendar day and note type (same day + same content).
 
 	Visit / admission links do not split the group: Oracle reimports often land
 	as separate notes on the same day with the same text.
 	"""
 	day = _date_key(note.get("posting_date") or note.get("creation")) or ""
 	patient = (note.get("patient") or "").strip()
-	return f"day:{patient}:{day}"
+	# Two specialties may write the same words on one day; both notes must show.
+	note_type = (note.get("clinical_note_type") or "").strip()
+	return f"day:{patient}:{day}:{note_type}"
 
 
 def _note_reference_kind(note: dict) -> str:

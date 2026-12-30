@@ -19,6 +19,7 @@
   "display_batch_and_lot_on_pharmacy_giveout",
   "combine_admission_fee_and_case_management",
   "hide_paid_table_in_soa",
+  "show_all_specialties_in_progress_notes",
   "column_break_9",
   "collect_registration_fee",
   "registration_item",
@@ -1372,12 +1373,19 @@
    "fieldname": "default_uom",
    "fieldtype": "Check",
    "label": "Default UOM as Unit in Pharmacy Give Out"
+  },
+  {
+   "default": "0",
+   "description": "Show doctor, psychologist, nutritionist and therapist notes in one list by date",
+   "fieldname": "show_all_specialties_in_progress_notes",
+   "fieldtype": "Check",
+   "label": "Show All Specialties in Patient Progress Notes"
   }
  ],
  "issingle": 1,
  "link_display_mode": "Search",
  "links": [],
- "modified": "2026-12-03 01:41:38.485671",
+ "modified": "2026-12-30 11:15:23.210250",
  "modified_by": "Administrator",
  "module": "Healthcare",
  "name": "Healthcare Settings",

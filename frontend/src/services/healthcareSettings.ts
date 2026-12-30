@@ -27,6 +27,8 @@ export type HealthcarePortalSettings = {
    * lab test falls back to the normal single result entry.
    */
   have_multiresults_on_lab_test: boolean
+  /** When true, Patient Progress Notes lists every specialty in one timeline. */
+  show_all_specialties_in_progress_notes: boolean
 }
 
 export async function fetchHealthcarePortalSettings(): Promise<HealthcarePortalSettings> {
@@ -52,5 +54,8 @@ export async function fetchHealthcarePortalSettings(): Promise<HealthcarePortalS
       msg?.display_unconfirmed_request_on_lab_page,
     ),
     have_multiresults_on_lab_test: Boolean(msg?.have_multiresults_on_lab_test),
+    show_all_specialties_in_progress_notes: Boolean(
+      msg?.show_all_specialties_in_progress_notes,
+    ),
   }
 }

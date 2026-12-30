@@ -31,6 +31,14 @@ import { PaginationControls, DEFAULT_PAGE_SIZE, type PageSize } from '../ui/Pagi
 import { useSlideOverListNav } from '../../hooks/useSlideOverListNav'
 import { formatLinkedVisitClinicalNoteDate } from '../../utils/formatDate'
 
+/** Whole note as text, keeping its line breaks. A real parser keeps text such as "BP <120". */
+const fullNoteText = (html?: string): string => {
+  if (!html) return ''
+  const withBreaks = html.replace(/<br\b[^>]*>|<\/(?:p|div|li|tr|h[1-6])\s*>/gi, '$&\n')
+  const text = new DOMParser().parseFromString(withBreaks, 'text/html').body.textContent || ''
+  return text.replace(/\n{3,}/g, '\n\n').trim()
+}
+
 // Helper function to strip HTML tags and decode HTML entities
 const stripHtml = (html: string): string => {
   if (!html) return ''
@@ -62,6 +70,14 @@ interface ClinicalNotesListProps {
   addButtonTitle?: string
   /** Show ⋮ Edit for notes still within 24h of creation (therapy notes). */
   allowEditWithin24h?: boolean
+  /**
+   * One patient timeline across specialties: shows the specialty and the full note, covers
+   * every visit date (not just the active visit), and follows OP/IP.
+   * Only notes of `clinicalNoteType` itself stay editable here.
+   */
+  combineSpecialties?: boolean
+  /** Offer "Show notes from all branches"; unticked limits the list to the selected branch. */
+  allowBranchChoice?: boolean
   /** Rows per page on first load. Patient Progress Notes listing uses 500. */
   defaultPageSize?: PageSize
 }
@@ -70,6 +86,22 @@ function clinicalNoteTypeDisplayLabel(clinicalNoteType?: string): string {
   if (!clinicalNoteType) return 'Clinical Note'
   if (clinicalNoteType === 'Doctor Progress Note') return 'Patient Progress Note'
   return clinicalNoteType
+}
+
+/** Remembers the doctor's choice on this computer. */
+const ALL_BRANCHES_STORAGE_KEY = 'healthcare_progress_notes_all_branches'
+
+const NOTE_SPECIALTY_LABELS: Record<string, string> = {
+  'Doctor Progress Note': 'Doctor',
+  'Psychologist Note': 'Psychologist',
+  'Nutritionist Note': 'Nutritionist',
+  'Therapist Note': 'Therapist',
+  'General Note': 'Therapist',
+}
+
+function clinicalNoteSpecialtyLabel(note: ClinicalNote): string {
+  const type = note.clinical_note_type || ''
+  return NOTE_SPECIALTY_LABELS[type] || note.clinical_note_type_name || type || '-'
 }
 
 function resolveListTitle(clinicalNoteType?: string, title?: string): string {
@@ -135,6 +167,8 @@ export const ClinicalNotesList = ({
   onAdd,
   addButtonTitle,
   allowEditWithin24h = false,
+  combineSpecialties = false,
+  allowBranchChoice = false,
   defaultPageSize = DEFAULT_PAGE_SIZE,
 }: ClinicalNotesListProps) => {
   const listTitle = resolveListTitle(clinicalNoteType, title)
@@ -148,7 +182,7 @@ export const ClinicalNotesList = ({
   const noteTypeFilter =
     [clinicalNoteType ? clinicalNoteType.trim() : '', ...extraNoteTypes].filter(Boolean).join(',') ||
     undefined
-  const { mode, activeVisit, activeAdmission, isIOPVisit, guardClinicalEdit, therapyNoteUneditableIn24Hour } = useCareContext()
+  const { mode, activeVisit, activeAdmission, isIOPVisit, userCostCenter, guardClinicalEdit, therapyNoteUneditableIn24Hour } = useCareContext()
   const [clinicalNotes, setClinicalNotes] = useState<ClinicalNote[]>([])
   const [pendingEncounters, setPendingEncounters] = useState<PendingDoctorProgressEncounter[]>([])
   const [pendingLoading, setPendingLoading] = useState(false)
@@ -179,6 +213,14 @@ export const ClinicalNotesList = ({
   const [practitionerOptions, setPractitionerOptions] = useState<LinkFieldOption[]>([])
   const [practitionerInitDone, setPractitionerInitDone] = useState(false)
 
+  const [showAllBranches, setShowAllBranches] = useState(
+    () => localStorage.getItem(ALL_BRANCHES_STORAGE_KEY) !== '0',
+  )
+  /** Branch the list is limited to; undefined means every permitted branch. */
+  const noteBranch = allowBranchChoice && !showAllBranches ? userCostCenter : undefined
+  const showBranchOption =
+    allowBranchChoice && Boolean(userCostCenter) && !(mode === 'IP' && activeAdmission)
+
   /**
    * Identifies the patient / encounter / note-type context the rows below belong to.
    * Any change means the open note, edit/delete targets and cached rows from the
@@ -192,6 +234,7 @@ export const ClinicalNotesList = ({
     mode || '',
     activeVisit || '',
     activeAdmission || '',
+    noteBranch || '',
   ].join('|')
   const prevListContextKeyRef = useRef(listContextKey)
 
@@ -282,7 +325,7 @@ export const ClinicalNotesList = ({
         // Therapy listings opt out (scopeToCareContext=false): they list every note of the
         // configured note type, whatever visit/admission it was filed against.
         if (scopeToCareContext) {
-          if (mode === 'OP' && activeVisit) {
+          if (mode === 'OP' && activeVisit && !combineSpecialties) {
             referenceDoctype = 'Patient Visit'
             referenceDocument = activeVisit
           } else if (mode === 'OP' && patient) {
@@ -290,6 +333,9 @@ export const ClinicalNotesList = ({
             referenceDoctype = 'Patient Visit'
           } else if (mode === 'IP' && activeAdmission) {
             inpatientAdmission = activeAdmission
+          } else if (mode === 'IP' && patient && combineSpecialties) {
+            // IP mode without a specific admission: never mix in outpatient notes.
+            referenceDoctype = 'Inpatient Admission'
           }
         }
 
@@ -310,6 +356,9 @@ export const ClinicalNotesList = ({
           postingDateFrom || undefined,
           postingDateTo || undefined,
           !scopeToCareContext,
+          // An opened admission is shown complete, even if part of it was filed in another branch.
+          inpatientAdmission ? undefined : noteBranch,
+          allowBranchChoice && !inpatientAdmission && !noteBranch,
         )
         
         if (cancelled) return
@@ -341,6 +390,9 @@ export const ClinicalNotesList = ({
     postingDateTo,
     notePractitionerFilter,
     practitionerInitDone,
+    combineSpecialties,
+    allowBranchChoice,
+    noteBranch,
     listRefreshKey,
     page,
     pageSize,
@@ -371,6 +423,9 @@ export const ClinicalNotesList = ({
     postingDateFrom,
     postingDateTo,
     notePractitionerFilter,
+    combineSpecialties,
+    allowBranchChoice,
+    noteBranch,
   ])
 
   useEffect(() => {
@@ -409,6 +464,13 @@ export const ClinicalNotesList = ({
   }
 
   const getContextLabel = () => {
+    if (combineSpecialties && patient) {
+      if (mode === 'OP') return 'Showing outpatient notes from all specialties, every visit'
+      if (mode === 'IP' && activeAdmission) {
+        return `Showing notes from all specialties for IP Admission: ${activeAdmission}`
+      }
+      if (mode === 'IP') return 'Showing inpatient notes from all specialties, every admission'
+    }
     if (mode === 'OP' && activeVisit && isIOPVisit) {
       return `Showing notes for IOP Visit: ${activeVisit}`
     }
@@ -432,11 +494,20 @@ export const ClinicalNotesList = ({
   /** Dashboard cards: date and note only; full listing keeps all columns. */
   const cardCompactLayout = compactClinical
   /** When the screen is already titled by note type, hide redundant type columns. */
-  const hideTypeColumns = hideTypes || Boolean(clinicalNoteType?.trim())
-  const authorColumnLabel =
-    clinicalNoteType === 'Doctor Progress Note' ? 'Username' : 'Practitioner'
+  const hideTypeColumns = hideTypes || (Boolean(clinicalNoteType?.trim()) && !combineSpecialties)
+  const authorColumnLabel = combineSpecialties
+    ? 'Clinician'
+    : clinicalNoteType === 'Doctor Progress Note'
+      ? 'Username'
+      : 'Practitioner'
+  const typeColumnLabel = combineSpecialties ? 'Specialty' : 'Clinical Note Type'
   const clinicalNoteTypeLabel = (note: ClinicalNote) =>
-    note.clinical_note_type_name || note.clinical_note_type || '-'
+    combineSpecialties
+      ? clinicalNoteSpecialtyLabel(note)
+      : note.clinical_note_type_name || note.clinical_note_type || '-'
+  /** In the combined list each note is titled by its own type, not the screen's. */
+  const noteTitle = (note?: ClinicalNote | null) =>
+    clinicalNoteTypeDisplayLabel((combineSpecialties && note?.clinical_note_type) || clinicalNoteType)
 
   if (error && !loading) {
     return (
@@ -457,6 +528,7 @@ export const ClinicalNotesList = ({
 
   const canEditNote = (note: ClinicalNote) =>
     allowEditWithin24h &&
+    (!combineSpecialties || note.clinical_note_type === clinicalNoteType) &&
     !note.note_locked &&
     isClinicalNoteEditableWithin24h(note.creation, therapyNoteUneditableIn24Hour)
 
@@ -656,7 +728,7 @@ export const ClinicalNotesList = ({
                 </th>
                 {!hideTypeColumns && (
                   <th className="px-4 py-3 text-left text-xs font-semibold text-slate-600 uppercase">
-                    Clinical Note Type
+                    {typeColumnLabel}
                   </th>
                 )}
                 <th className="px-4 py-3 text-left text-xs font-semibold text-slate-600 uppercase">Visit / reference</th>
@@ -675,7 +747,7 @@ export const ClinicalNotesList = ({
                 </th>
                 {!hideTypeColumns && (
                   <th className="px-4 py-3 text-left text-xs font-semibold text-slate-600 uppercase">
-                    Clinical Note Type
+                    {typeColumnLabel}
                   </th>
                 )}
                 <th className="px-4 py-3 text-left text-xs font-semibold text-slate-600 uppercase">Reference</th>
@@ -699,9 +771,15 @@ export const ClinicalNotesList = ({
                     </span>
                   </td>
                   <td className="px-4 py-3 text-sm text-slate-700 align-top max-w-xl">
-                    <div className="line-clamp-4" title={note.note ? stripHtml(note.note) : ''}>
-                      {notePreview(note, 220)}
-                    </div>
+                    {combineSpecialties ? (
+                      <div className="whitespace-pre-wrap break-words">
+                        {fullNoteText(note.note) || '-'}
+                      </div>
+                    ) : (
+                      <div className="line-clamp-4" title={note.note ? stripHtml(note.note) : ''}>
+                        {notePreview(note, 220)}
+                      </div>
+                    )}
                   </td>
                   {!patient && (
                     <td
@@ -805,9 +883,22 @@ export const ClinicalNotesList = ({
         </div>
       )}
 
-      {contextLabel && (
-        <div className="mb-3 px-4 py-2 bg-blue-50 border border-blue-200 rounded-md text-sm text-blue-700">
-          {contextLabel}
+      {(contextLabel || showBranchOption) && (
+        <div className="mb-3 px-4 py-2 bg-blue-50 border border-blue-200 rounded-md text-sm text-blue-700 flex flex-wrap items-center justify-between gap-x-4 gap-y-1">
+          <span>{contextLabel}</span>
+          {showBranchOption && (
+            <label className="inline-flex items-center gap-2 font-medium cursor-pointer">
+              <input
+                type="checkbox"
+                checked={showAllBranches}
+                onChange={(e) => {
+                  setShowAllBranches(e.target.checked)
+                  localStorage.setItem(ALL_BRANCHES_STORAGE_KEY, e.target.checked ? '1' : '0')
+                }}
+              />
+              Show notes from all branches
+            </label>
+          )}
         </div>
       )}
 
@@ -831,7 +922,7 @@ export const ClinicalNotesList = ({
           </div>
           {showPractitionerPicker && (
             <div className="flex flex-col gap-1 min-w-[180px] relative">
-              <label className="text-xs font-medium text-slate-500">Doctor</label>
+              <label className="text-xs font-medium text-slate-500">{combineSpecialties ? 'Clinician' : 'Doctor'}</label>
               <div className="relative">
                 <input
                   type="text"
@@ -846,7 +937,7 @@ export const ClinicalNotesList = ({
                     setPractitionerOpen(true)
                   }}
                   onFocus={() => setPractitionerOpen(true)}
-                  placeholder="All doctors"
+                  placeholder={combineSpecialties ? 'All clinicians' : 'All doctors'}
                   className="rounded-md border border-slate-300 px-2 py-1.5 pr-8 text-sm w-full"
                 />
                 {(notePractitionerFilter || practitionerQuery) ? (
@@ -996,7 +1087,7 @@ export const ClinicalNotesList = ({
         <ClinicalNoteDetailPanel
           key={detailName}
           name={detailName}
-          title={clinicalNoteTypeDisplayLabel(clinicalNoteType)}
+          title={noteTitle(clinicalNotes.find((n) => n.name === detailName))}
           preview={clinicalNotes.find((n) => n.name === detailName)}
           onClose={() => setDetailName(null)}
           onPatientClick={onPatientClick}

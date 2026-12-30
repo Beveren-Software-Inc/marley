@@ -7,7 +7,7 @@ import { DischargeAdmissionView } from '../components/admissions/DischargeAdmiss
 import { SuicidalPatientAssessmentModal } from '../components/admissions/SuicidalPatientAssessmentModal'
 import { CreateAppointmentModal } from '../components/appointments/CreateAppointmentModal'
 import { ClinicalNotesList } from '../components/clinicalNotes/ClinicalNotesList'
-import { THERAPY_EXTRA_NOTE_TYPES } from '../components/clinicalNotes/noteTypeGroups'
+import { COMBINED_PROGRESS_NOTE_TYPES, THERAPY_EXTRA_NOTE_TYPES } from '../components/clinicalNotes/noteTypeGroups'
 import { CreateClinicalNoteModal } from '../components/clinicalNotes/CreateClinicalNoteModal'
 import { MainNursingNoteList } from '../components/nursing/MainNursingNoteList'
 import { CreateMainNursingNoteModal } from '../components/nursing/CreateMainNursingNoteModal'
@@ -151,6 +151,7 @@ export const DoctorPage = () => {
     costCenterCareScope,
     guardClinicalCreate,
     allowDoctorsToCreatePatientVisit,
+    showAllSpecialtiesInProgressNotes,
     setMode,
     setActiveVisit,
     setActiveAdmission,
@@ -689,6 +690,7 @@ export const DoctorPage = () => {
 
   // Show Patient Progress Note
   if (screen === 'dpn') {
+    const combineSpecialties = showAllSpecialtiesInProgressNotes && Boolean(selectedPatient)
     return (
       <div className="flex flex-col h-[calc(100dvh-2.25rem)] max-h-[calc(100dvh-2.25rem)] overflow-hidden">
         <PatientCareHeader selectedPatient={selectedPatient || ''} onPatientSelect={handlePatientSelect} patients={[]} />
@@ -702,6 +704,9 @@ export const DoctorPage = () => {
             <ClinicalNotesList 
               patient={selectedPatient} 
               clinicalNoteType="Doctor Progress Note"
+              includeClinicalNoteTypes={combineSpecialties ? COMBINED_PROGRESS_NOTE_TYPES : undefined}
+              combineSpecialties={combineSpecialties}
+              allowBranchChoice={Boolean(selectedPatient)}
               defaultPageSize={500}
               key={clinicalNotesRefreshKey}
               onPatientClick={handlePatientSelect}
