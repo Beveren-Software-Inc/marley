@@ -41,6 +41,24 @@ class TestCombinedProgressNotes(UnitTestCase):
         self.assertIn(["inpatient_admission", "is", "set"], filters)
         self.assertIsNone(or_filters)
 
+    def test_op_patient_notes_exclude_inpatient_admission(self):
+        filters, or_filters = clinical_note._clinical_note_list_filters(
+            {"patient": "P1", "ref_doctype": "Patient Visit"}
+        )
+        self.assertIn(["inpatient_admission", "in", ["", None]], filters)
+        self.assertIn(["reference_doctype", "=", "Patient Visit"], or_filters)
+        self.assertNotIn(
+            ["reference_document", "is", "not set"],
+            or_filters or [],
+        )
+
+    def test_specific_admission_requires_inpatient_link(self):
+        filters, or_filters = clinical_note._clinical_note_list_filters(
+            {"patient": "P1", "inpatient_admission": "ADM-1"}
+        )
+        self.assertIn(["inpatient_admission", "=", "ADM-1"], filters)
+        self.assertIsNone(or_filters)
+
     def test_branch_filter_hides_only_other_branches(self):
         with (
             patch(SCOPE, return_value="Branch A"),

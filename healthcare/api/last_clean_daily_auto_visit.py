@@ -1,0 +1,702 @@
+# Copyright (c) 2026, Healthcare and contributors
+# For license information, please see license.txt
+"""Last Clean: split Daily Auto Visit billing days off clinical Patient Visits.
+
+Phase 1 (migrate): for each legacy Patient Visit with visit_type Daily Auto Visit,
+create/link a Daily Auto Visit DocType row, re-point Sales Orders and Clinical Notes
+to it, and keep the Patient Visit in place (linked via patient_visit).
+
+Phase 2 (delete legacy, optional later): delete those Patient Visits after ensuring
+notes/SOs point at the Daily Auto Visit DocType.
+"""
+
+from __future__ import annotations
+
+import frappe
+from frappe import _
+from frappe.utils import cint, flt, getdate
+
+from healthcare.api.daily_patient_visit import (
+	DAILY_AUTO_VISIT_DOCTYPE,
+	DAILY_AUTO_VISIT_TYPE,
+	get_or_create_daily_session_charge_item,
+)
+from healthcare.api.utils.api_utility import get_next_transaction_number
+
+BATCH = 200
+
+
+def _resolve_patient(patient: str | None = None, file_no: str | None = None) -> str | None:
+	patient = (patient or "").strip() or None
+	file_no = (file_no or "").strip() or None
+	if patient and frappe.db.exists("Patient", patient):
+		return patient
+	if file_no:
+		name = frappe.db.get_value("Patient", {"name": file_no}, "name")
+		if name:
+			return name
+		name = frappe.db.get_value("Patient", {"file_no": file_no}, "name")
+		if name:
+			return name
+	return patient
+
+
+def _legacy_visit_filters(patient: str | None = None) -> dict:
+	filters = {
+		"visit_type": DAILY_AUTO_VISIT_TYPE,
+		"docstatus": ["!=", 2],
+	}
+	if patient:
+		filters["patient"] = patient
+	return filters
+
+
+def _ensure_dav_doctype():
+	if not frappe.db.exists("DocType", DAILY_AUTO_VISIT_DOCTYPE):
+		frappe.throw(
+			_("DocType {0} is missing. Run bench migrate first.").format(DAILY_AUTO_VISIT_DOCTYPE)
+		)
+
+
+def _find_existing_dav_for_visit(visit_name: str, patient: str, charge_date) -> str | None:
+	name = frappe.db.get_value(
+		DAILY_AUTO_VISIT_DOCTYPE,
+		{"patient_visit": visit_name},
+		"name",
+	)
+	if name:
+		return name
+	if patient and charge_date:
+		return frappe.db.get_value(
+			DAILY_AUTO_VISIT_DOCTYPE,
+			{
+				"patient": patient,
+				"charge_date": charge_date,
+				"status": ["!=", "Cancelled"],
+			},
+			"name",
+		)
+	return None
+
+
+def _amount_from_visit(visit) -> float:
+	item_code = get_or_create_daily_session_charge_item()
+	total = 0.0
+	for row in visit.get("charges") or []:
+		if (row.get("charges_item") or row.charges_item) == item_code:
+			total += flt(row.get("amount") if hasattr(row, "get") else row.amount)
+	if total > 0:
+		return total
+	so_names = frappe.get_all(
+		"Sales Order",
+		filters={
+			"custom_base_reference": "Patient Visit",
+			"custom_base_reference_name": visit.name,
+			"docstatus": ["!=", 2],
+		},
+		pluck="name",
+	)
+	for so_name in so_names:
+		amt = frappe.db.get_value(
+			"Sales Order Item",
+			{"parent": so_name, "item_code": item_code},
+			"amount",
+		)
+		if amt:
+			total += flt(amt)
+	return total
+
+
+def _rewire_sales_orders(from_visit: str, to_dav: str) -> int:
+	updated = 0
+	for so_name in frappe.get_all(
+		"Sales Order",
+		filters={
+			"custom_reference_name": from_visit,
+			"custom_reference_type": "Patient Visit",
+			"docstatus": ["!=", 2],
+		},
+		pluck="name",
+	):
+		frappe.db.set_value(
+			"Sales Order",
+			so_name,
+			{
+				"custom_reference_type": DAILY_AUTO_VISIT_DOCTYPE,
+				"custom_reference_name": to_dav,
+				"custom_base_reference": DAILY_AUTO_VISIT_DOCTYPE,
+				"custom_base_reference_name": to_dav,
+			},
+			update_modified=False,
+		)
+		updated += 1
+	# Also catch SOs that only set base reference.
+	for so_name in frappe.get_all(
+		"Sales Order",
+		filters={
+			"custom_base_reference": "Patient Visit",
+			"custom_base_reference_name": from_visit,
+			"docstatus": ["!=", 2],
+		},
+		pluck="name",
+	):
+		# May already be updated above.
+		row = frappe.db.get_value(
+			"Sales Order",
+			so_name,
+			["custom_reference_type", "custom_reference_name", "custom_base_reference", "custom_base_reference_name"],
+			as_dict=True,
+		)
+		if not row:
+			continue
+		if row.custom_base_reference_name == to_dav and row.custom_reference_name == to_dav:
+			continue
+		frappe.db.set_value(
+			"Sales Order",
+			so_name,
+			{
+				"custom_reference_type": DAILY_AUTO_VISIT_DOCTYPE,
+				"custom_reference_name": to_dav,
+				"custom_base_reference": DAILY_AUTO_VISIT_DOCTYPE,
+				"custom_base_reference_name": to_dav,
+			},
+			update_modified=False,
+		)
+		updated += 1
+	return updated
+
+
+def _rewire_clinical_notes(from_visit: str, to_dav: str) -> int:
+	updated = 0
+	for note_name in frappe.get_all(
+		"Clinical Note",
+		filters={
+			"reference_doctype": "Patient Visit",
+			"reference_document": from_visit,
+			"docstatus": ["!=", 2],
+		},
+		pluck="name",
+	):
+		frappe.db.set_value(
+			"Clinical Note",
+			note_name,
+			{
+				"reference_doctype": DAILY_AUTO_VISIT_DOCTYPE,
+				"reference_document": to_dav,
+			},
+			update_modified=False,
+		)
+		updated += 1
+	# Legacy alternate field names used by some imports.
+	if frappe.db.has_column("Clinical Note", "reference_doc"):
+		for note_name in frappe.get_all(
+			"Clinical Note",
+			filters={
+				"reference_doc": "Patient Visit",
+				"reference_name": from_visit,
+				"docstatus": ["!=", 2],
+			},
+			pluck="name",
+		):
+			vals = {"reference_doc": DAILY_AUTO_VISIT_DOCTYPE, "reference_name": to_dav}
+			frappe.db.set_value("Clinical Note", note_name, vals, update_modified=False)
+			updated += 1
+	return updated
+
+
+def _create_dav_from_visit(visit) -> str:
+	existing = _find_existing_dav_for_visit(visit.name, visit.patient, visit.encounter_date)
+	if existing:
+		# Keep the legacy link populated.
+		if not frappe.db.get_value(DAILY_AUTO_VISIT_DOCTYPE, existing, "patient_visit"):
+			frappe.db.set_value(
+				DAILY_AUTO_VISIT_DOCTYPE,
+				existing,
+				"patient_visit",
+				visit.name,
+				update_modified=False,
+			)
+		return existing
+
+	amount = _amount_from_visit(visit)
+	fields = {
+		"doctype": DAILY_AUTO_VISIT_DOCTYPE,
+		"patient": visit.patient,
+		"patient_name": visit.patient_name,
+		"charge_date": visit.encounter_date,
+		"charge_time": visit.encounter_time or "00:00:00",
+		"visit_type": DAILY_AUTO_VISIT_TYPE,
+		"status": "Open" if (visit.status or "") != "Cancelled" else "Cancelled",
+		"amount": amount,
+		"cost_center": visit.cost_center,
+		"company": visit.company,
+		"inpatient_record": visit.inpatient_record,
+		"patient_visit": visit.name,
+		"old_trans_num": visit.get("old_trans_num"),
+		"case_no": get_next_transaction_number("Daily Auto Visit", fieldname="case_no"),
+	}
+	# Prefer matching setup by patient + date range.
+	setups = frappe.get_all(
+		"Daily Patient Visit Setup",
+		filters={"patient": visit.patient},
+		fields=["name", "from_date", "to_date", "admission"],
+		limit_page_length=0,
+	)
+	charge_date = getdate(visit.encounter_date) if visit.encounter_date else None
+	for row in setups:
+		if charge_date and row.from_date and getdate(row.from_date) > charge_date:
+			continue
+		if charge_date and row.to_date and getdate(row.to_date) < charge_date:
+			continue
+		if visit.inpatient_record and row.admission and row.admission != visit.inpatient_record:
+			continue
+		fields["setup"] = row.name
+		break
+
+	doc = frappe.get_doc(fields)
+	doc.insert(ignore_permissions=True)
+	return doc.name
+
+
+@frappe.whitelist()
+def preview_migrate_daily_auto_visits(patient=None, file_no=None):
+	"""Count legacy Daily Auto Patient Visits ready to mirror onto the new DocType."""
+	_ensure_dav_doctype()
+	patient = _resolve_patient(patient, file_no)
+	filters = _legacy_visit_filters(patient)
+	total = cint(frappe.db.count("Patient Visit", filters))
+	already = 0
+	if total:
+		linked = frappe.get_all(
+			DAILY_AUTO_VISIT_DOCTYPE,
+			filters={"patient_visit": ["is", "set"]},
+			pluck="patient_visit",
+		)
+		linked_set = set(linked)
+		for name in frappe.get_all("Patient Visit", filters=filters, pluck="name", limit_page_length=0):
+			if name in linked_set:
+				already += 1
+	samples = frappe.get_all(
+		"Patient Visit",
+		filters=filters,
+		fields=["name", "patient", "patient_name", "encounter_date", "case_no", "cost_center", "status"],
+		order_by="encounter_date desc",
+		limit_page_length=8,
+	)
+	return {
+		"patient": patient,
+		"legacy_visits": total,
+		"already_linked": already,
+		"will_create_or_link": max(total - already, 0),
+		"samples": samples,
+	}
+
+
+MIGRATE_JOB = "daily_auto_visit_migrate"
+DELETE_JOB = "daily_auto_visit_delete_legacy"
+
+
+def _names_cache_key(job: str) -> str:
+	return f"healthcare:data_migration:{job}:names"
+
+
+def _migrate_one(visit_name: str) -> dict:
+	visit = frappe.get_doc("Patient Visit", visit_name)
+	existed = bool(_find_existing_dav_for_visit(visit.name, visit.patient, visit.encounter_date))
+	dav_name = _create_dav_from_visit(visit)
+	so_n = _rewire_sales_orders(visit.name, dav_name)
+	note_n = _rewire_clinical_notes(visit.name, dav_name)
+	return {
+		"created": 0 if existed else 1,
+		"linked": 1 if existed else 0,
+		"sales_orders_rewired": so_n,
+		"notes_rewired": note_n,
+	}
+
+
+@frappe.whitelist()
+def start_migrate_daily_auto_visits(patient=None, file_no=None, limit=0):
+	"""Enqueue background migration of legacy Daily Auto Patient Visits → Daily Auto Visit DocType."""
+	from healthcare.api.data_migration_jobs import (
+		_acquire_lock,
+		_require_admin,
+		_set_progress,
+	)
+
+	_require_admin()
+	_ensure_dav_doctype()
+	patient = _resolve_patient(patient, file_no)
+	filters = _legacy_visit_filters(patient)
+	limit = cint(limit) or 0
+	names = frappe.get_all(
+		"Patient Visit",
+		filters=filters,
+		pluck="name",
+		order_by="encounter_date asc, creation asc",
+		limit_page_length=limit or 0,
+	)
+	_acquire_lock(MIGRATE_JOB)
+	frappe.cache().set_value(_names_cache_key(MIGRATE_JOB), names, expires_in_sec=7200)
+	_set_progress(
+		MIGRATE_JOB,
+		0,
+		total=len(names),
+		patient=patient or "",
+		created=0,
+		linked=0,
+		sales_orders_rewired=0,
+		notes_rewired=0,
+		errors=0,
+	)
+	frappe.enqueue(
+		"healthcare.api.last_clean_daily_auto_visit.process_migrate_daily_auto_visits_batch",
+		offset=0,
+		queue="long",
+		timeout=3600,
+		job_name="healthcare_daily_auto_visit_migrate",
+	)
+	return {
+		"ok": True,
+		"total": len(names),
+		"patient": patient,
+		"message": _("Daily Auto Visit migrate started in the background ({0} visits).").format(
+			len(names)
+		),
+	}
+
+
+def process_migrate_daily_auto_visits_batch(offset: int = 0):
+	"""Background worker: migrate a batch, then re-enqueue until done."""
+	from healthcare.api.data_migration_jobs import (
+		_release_lock,
+		_renew_lock,
+		_set_progress,
+		_stop_requested,
+	)
+
+	job = MIGRATE_JOB
+	offset = cint(offset) or 0
+	names = frappe.cache().get_value(_names_cache_key(job)) or []
+	total = len(names)
+	progress = frappe.cache().get_value(f"healthcare:data_migration:{job}:progress") or {}
+	created = cint(progress.get("created"))
+	linked = cint(progress.get("linked"))
+	so_rewired = cint(progress.get("sales_orders_rewired"))
+	notes_rewired = cint(progress.get("notes_rewired"))
+	errors = cint(progress.get("errors"))
+	patient = progress.get("patient") or ""
+
+	if _stop_requested(job):
+		_set_progress(
+			job,
+			offset,
+			done=True,
+			stopped=True,
+			total=total,
+			patient=patient,
+			created=created,
+			linked=linked,
+			sales_orders_rewired=so_rewired,
+			notes_rewired=notes_rewired,
+			errors=errors,
+		)
+		_release_lock(job)
+		return
+
+	end = min(offset + BATCH, total)
+	for visit_name in names[offset:end]:
+		try:
+			result = _migrate_one(visit_name)
+			created += result["created"]
+			linked += result["linked"]
+			so_rewired += result["sales_orders_rewired"]
+			notes_rewired += result["notes_rewired"]
+		except Exception:
+			errors += 1
+			frappe.log_error(
+				title=f"Daily Auto Visit migrate failed: {visit_name}",
+				message=frappe.get_traceback(),
+			)
+	frappe.db.commit()
+	_renew_lock(job)
+	_set_progress(
+		job,
+		end,
+		total=total,
+		patient=patient,
+		created=created,
+		linked=linked,
+		sales_orders_rewired=so_rewired,
+		notes_rewired=notes_rewired,
+		errors=errors,
+	)
+
+	if end >= total:
+		_set_progress(
+			job,
+			end,
+			done=True,
+			total=total,
+			patient=patient,
+			created=created,
+			linked=linked,
+			sales_orders_rewired=so_rewired,
+			notes_rewired=notes_rewired,
+			errors=errors,
+		)
+		_release_lock(job)
+		frappe.cache().delete_value(_names_cache_key(job))
+		return
+
+	frappe.enqueue(
+		"healthcare.api.last_clean_daily_auto_visit.process_migrate_daily_auto_visits_batch",
+		offset=end,
+		queue="long",
+		timeout=3600,
+		job_name="healthcare_daily_auto_visit_migrate",
+	)
+
+
+@frappe.whitelist()
+def run_migrate_daily_auto_visits(patient=None, file_no=None, limit=0):
+	"""Backward-compatible sync entry — prefer start_migrate_daily_auto_visits."""
+	return start_migrate_daily_auto_visits(patient=patient, file_no=file_no, limit=limit)
+
+
+@frappe.whitelist()
+def preview_delete_legacy_daily_auto_visits(patient=None, file_no=None):
+	"""Preview deleting legacy Patient Visits that already have a Daily Auto Visit mirror."""
+	_ensure_dav_doctype()
+	patient = _resolve_patient(patient, file_no)
+	filters = _legacy_visit_filters(patient)
+	candidates = []
+	not_ready = []
+	for visit in frappe.get_all(
+		"Patient Visit",
+		filters=filters,
+		fields=["name", "patient", "patient_name", "encounter_date", "case_no"],
+		limit_page_length=0,
+	):
+		dav = frappe.db.get_value(DAILY_AUTO_VISIT_DOCTYPE, {"patient_visit": visit.name}, "name")
+		if not dav:
+			not_ready.append(visit.name)
+			continue
+		# Notes still on PV?
+		notes_left = cint(
+			frappe.db.count(
+				"Clinical Note",
+				{"reference_doctype": "Patient Visit", "reference_document": visit.name, "docstatus": ["!=", 2]},
+			)
+		)
+		so_left = cint(
+			frappe.db.count(
+				"Sales Order",
+				{
+					"custom_base_reference": "Patient Visit",
+					"custom_base_reference_name": visit.name,
+					"docstatus": ["!=", 2],
+				},
+			)
+		)
+		candidates.append(
+			{
+				**visit,
+				"daily_auto_visit": dav,
+				"notes_still_on_visit": notes_left,
+				"sales_orders_still_on_visit": so_left,
+			}
+		)
+	return {
+		"patient": patient,
+		"ready_to_delete": len(candidates),
+		"not_migrated": len(not_ready),
+		"samples": candidates[:8],
+		"not_migrated_samples": not_ready[:8],
+	}
+
+
+def _delete_one(visit_name: str) -> dict:
+	visit = frappe.get_doc("Patient Visit", visit_name)
+	dav_name = _create_dav_from_visit(visit)
+	so_n = _rewire_sales_orders(visit.name, dav_name)
+	note_n = _rewire_clinical_notes(visit.name, dav_name)
+	notes_left = cint(
+		frappe.db.count(
+			"Clinical Note",
+			{
+				"reference_doctype": "Patient Visit",
+				"reference_document": visit.name,
+				"docstatus": ["!=", 2],
+			},
+		)
+	)
+	if notes_left:
+		return {
+			"deleted": 0,
+			"skipped": 1,
+			"sales_orders_rewired": so_n,
+			"notes_rewired": note_n,
+		}
+	frappe.delete_doc("Patient Visit", visit.name, force=1, ignore_permissions=True)
+	frappe.db.set_value(
+		DAILY_AUTO_VISIT_DOCTYPE,
+		dav_name,
+		"patient_visit",
+		None,
+		update_modified=False,
+	)
+	return {
+		"deleted": 1,
+		"skipped": 0,
+		"sales_orders_rewired": so_n,
+		"notes_rewired": note_n,
+	}
+
+
+@frappe.whitelist()
+def start_delete_legacy_daily_auto_visits(patient=None, file_no=None, limit=0):
+	"""Enqueue background delete of legacy Daily Auto Patient Visits (after rewire)."""
+	from healthcare.api.data_migration_jobs import (
+		_acquire_lock,
+		_require_admin,
+		_set_progress,
+	)
+
+	_require_admin()
+	_ensure_dav_doctype()
+	patient = _resolve_patient(patient, file_no)
+	filters = _legacy_visit_filters(patient)
+	limit = cint(limit) or 0
+	names = frappe.get_all(
+		"Patient Visit",
+		filters=filters,
+		pluck="name",
+		order_by="encounter_date asc",
+		limit_page_length=limit or 0,
+	)
+	_acquire_lock(DELETE_JOB)
+	frappe.cache().set_value(_names_cache_key(DELETE_JOB), names, expires_in_sec=7200)
+	_set_progress(
+		DELETE_JOB,
+		0,
+		total=len(names),
+		patient=patient or "",
+		deleted=0,
+		skipped=0,
+		sales_orders_rewired=0,
+		notes_rewired=0,
+		errors=0,
+	)
+	frappe.enqueue(
+		"healthcare.api.last_clean_daily_auto_visit.process_delete_legacy_daily_auto_visits_batch",
+		offset=0,
+		queue="long",
+		timeout=3600,
+		job_name="healthcare_daily_auto_visit_delete_legacy",
+	)
+	return {
+		"ok": True,
+		"total": len(names),
+		"patient": patient,
+		"message": _(
+			"Legacy Daily Auto Patient Visit delete started in the background ({0} visits)."
+		).format(len(names)),
+	}
+
+
+def process_delete_legacy_daily_auto_visits_batch(offset: int = 0):
+	"""Background worker: delete a batch of legacy visits, then re-enqueue until done."""
+	from healthcare.api.data_migration_jobs import (
+		_release_lock,
+		_renew_lock,
+		_set_progress,
+		_stop_requested,
+	)
+
+	job = DELETE_JOB
+	offset = cint(offset) or 0
+	names = frappe.cache().get_value(_names_cache_key(job)) or []
+	total = len(names)
+	progress = frappe.cache().get_value(f"healthcare:data_migration:{job}:progress") or {}
+	deleted = cint(progress.get("deleted"))
+	skipped = cint(progress.get("skipped"))
+	so_rewired = cint(progress.get("sales_orders_rewired"))
+	notes_rewired = cint(progress.get("notes_rewired"))
+	errors = cint(progress.get("errors"))
+	patient = progress.get("patient") or ""
+
+	if _stop_requested(job):
+		_set_progress(
+			job,
+			offset,
+			done=True,
+			stopped=True,
+			total=total,
+			patient=patient,
+			deleted=deleted,
+			skipped=skipped,
+			sales_orders_rewired=so_rewired,
+			notes_rewired=notes_rewired,
+			errors=errors,
+		)
+		_release_lock(job)
+		return
+
+	end = min(offset + BATCH, total)
+	for visit_name in names[offset:end]:
+		try:
+			result = _delete_one(visit_name)
+			deleted += result["deleted"]
+			skipped += result["skipped"]
+			so_rewired += result["sales_orders_rewired"]
+			notes_rewired += result["notes_rewired"]
+		except Exception:
+			errors += 1
+			frappe.log_error(
+				title=f"Daily Auto Visit legacy delete failed: {visit_name}",
+				message=frappe.get_traceback(),
+			)
+	frappe.db.commit()
+	_renew_lock(job)
+	_set_progress(
+		job,
+		end,
+		total=total,
+		patient=patient,
+		deleted=deleted,
+		skipped=skipped,
+		sales_orders_rewired=so_rewired,
+		notes_rewired=notes_rewired,
+		errors=errors,
+	)
+
+	if end >= total:
+		_set_progress(
+			job,
+			end,
+			done=True,
+			total=total,
+			patient=patient,
+			deleted=deleted,
+			skipped=skipped,
+			sales_orders_rewired=so_rewired,
+			notes_rewired=notes_rewired,
+			errors=errors,
+		)
+		_release_lock(job)
+		frappe.cache().delete_value(_names_cache_key(job))
+		return
+
+	frappe.enqueue(
+		"healthcare.api.last_clean_daily_auto_visit.process_delete_legacy_daily_auto_visits_batch",
+		offset=end,
+		queue="long",
+		timeout=3600,
+		job_name="healthcare_daily_auto_visit_delete_legacy",
+	)
+
+
+@frappe.whitelist()
+def run_delete_legacy_daily_auto_visits(patient=None, file_no=None, limit=0):
+	"""Backward-compatible sync entry — prefer start_delete_legacy_daily_auto_visits."""
+	return start_delete_legacy_daily_auto_visits(patient=patient, file_no=file_no, limit=limit)

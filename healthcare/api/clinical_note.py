@@ -690,6 +690,7 @@ def _clinical_note_list_filters(kwargs: dict) -> tuple[list, list | None]:
 	# can show them as OP (e.g. progress notes filed without a Patient Visit).
 	include_unlinked_op_notes = False
 	if inpatient_admission:
+		# Specific admission: never include outpatient / unlinked OP notes.
 		filter_list.append(['inpatient_admission', '=', inpatient_admission])
 	elif reference_doctype == "Patient Visit" and reference_document:
 		# Live notes link to Patient Visit; legacy OP history notes link to
@@ -721,26 +722,28 @@ def _clinical_note_list_filters(kwargs: dict) -> tuple[list, list | None]:
 		if visit_patient and encounter_date:
 			day = str(encounter_date)[:10]
 			# Same patient+day catches history / visit notes when old_trans_num is
-			# missing.
+			# missing. Paired with inpatient_admission empty below so same-day IP
+			# notes cannot leak into an outpatient visit listing (Issue 4).
 			or_filters.append(
 				["posting_date", "between", [f"{day} 00:00:00", f"{day} 23:59:59"]]
 			)
-		# Keep true IP notes out of the unlinked OP branch of the OR.
+		# Keep true IP notes out of OP (Issue 4).
 		filter_list.append(["inpatient_admission", "in", ["", None]])
 		include_unlinked_op_notes = True
 
 	elif reference_doctype == "Patient Visit":
-		# Patient-level OP: visit-linked notes, unlinked OP notes, or Oracle visit history.
+		# Patient-level OP: visit-linked notes, blank/unlinked OP notes, or Oracle visit history.
+		# Do not match reference_doctype=Inpatient Admission even when document is blank (Issue 4).
 		or_filters = [
 			["reference_doctype", "=", "Patient Visit"],
-			["reference_document", "is", "not set"],
 			["reference_doctype", "=", VISIT_00_01_HISTORY_DOCTYPE],
+			["reference_doctype", "in", ["", None]],
 		]
 		filter_list.append(["inpatient_admission", "in", ["", None]])
 		include_unlinked_op_notes = True
 
 	elif reference_doctype == "Inpatient Admission" and not reference_document:
-		# Patient-level IP: notes of any admission, the exact opposite of patient-level OP.
+		# Patient-level IP: notes of any admission — never outpatient notes (Issue 4).
 		filter_list.append(["inpatient_admission", "is", "set"])
 
 	elif reference_doctype:

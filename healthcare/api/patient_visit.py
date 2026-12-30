@@ -90,8 +90,9 @@ def get_patient_visits(
 	:param to_date: Filter visits up to this date (YYYY-MM-DD)
 	"""
 	from healthcare.api.common import apply_cost_center_scope_to_filters
+	from healthcare.api.daily_patient_visit import DAILY_AUTO_VISIT_TYPE
 
-	filters = {}
+	filters = {"visit_type": ["!=", DAILY_AUTO_VISIT_TYPE]}
 
 	if apply_cost_center_scope_to_filters(filters):
 		return []
@@ -298,6 +299,10 @@ def get_patient_visits_full(search=None, patient=None, practitioner=None, from_d
 	offset = cint(offset) or 0
 
 	filters = [["docstatus", "!=", 2]]
+	# Daily Auto Visit is a billing day charge — never list it as a clinical visit.
+	from healthcare.api.daily_patient_visit import DAILY_AUTO_VISIT_TYPE
+
+	filters.append(["visit_type", "!=", DAILY_AUTO_VISIT_TYPE])
 	if apply_cost_center_scope_to_list_filters(filters):
 		return {"data": [], "total_count": 0}
 	if patient:
