@@ -45,6 +45,10 @@ async function fetchVisitPage(patient: string, search: string, offset: number) {
     undefined,
     VISIT_PAGE_SIZE,
     offset,
+    undefined,
+    undefined,
+    undefined,
+    false,
   )
   const rows: SecondaryResult[] = response.data.map((v) => ({
     value: v.value,

@@ -281,13 +281,14 @@ def _add_pharmacy_amounts_net_of_returns(rows, pharmacy_amount_map, discount_map
 
 
 @frappe.whitelist()
-def get_patient_visits_full(search=None, patient=None, practitioner=None, from_date=None, to_date=None, visit_type=None, status=None, cost_center=None, visit_owner=None, limit=20, offset=0, visit_name=None):
+def get_patient_visits_full(search=None, patient=None, practitioner=None, from_date=None, to_date=None, visit_type=None, status=None, cost_center=None, visit_owner=None, limit=20, offset=0, visit_name=None, include_amounts=1):
 	"""
 	Fetch patient visits with all filters and pagination.
 	Returns { data: [...], total_count: N }
 
 	visit_owner filters by credited receptionist (visit_owner, falling back to owner).
 	visit_name filters to one Patient Visit (header / active OP visit).
+	include_amounts=0 skips the billing totals (they return as 0) for pickers that only list visits.
 	"""
 	from frappe.utils import cint
 	from healthcare.api.common import apply_cost_center_scope_to_list_filters
@@ -351,13 +352,13 @@ def get_patient_visits_full(search=None, patient=None, practitioner=None, from_d
 			return {"data": [], "total_count": 0}
 		filters.append(["name", "in", owner_names])
 
-	total_count = len(frappe.get_all(
+	total_count = frappe.get_all(
 		"Patient Visit",
 		filters=filters,
 		or_filters=or_filters,
-		fields=["name"],
-		limit=0,
-	))
+		fields=[{"COUNT": "name", "as": "total"}],
+		order_by=None,
+	)[0].total
 
 	visits = frappe.get_all(
 		"Patient Visit",
@@ -422,7 +423,7 @@ def get_patient_visits_full(search=None, patient=None, practitioner=None, from_d
 	discount_map = {}
 	paid_map = {}
 
-	if visit_names:
+	if visit_names and cint(include_amounts):
 		lab_rows = frappe.db.sql(
 			"""
 			SELECT
