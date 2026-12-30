@@ -622,6 +622,24 @@ def _clinical_note_has_visit_reference(note: dict) -> bool:
 	)
 
 
+def _other_branch_cost_centers(cost_center: str | None) -> list[str] | None:
+	"""Cost centers whose notes are hidden while ``cost_center`` is the selected branch.
+
+	Without a selected branch, only branches outside the user's permission are hidden.
+	Returns ``None`` when the user may not see the selected branch at all. Notes with a
+	blank or unknown (legacy) cost center are not in the list, so they stay visible.
+	"""
+	from healthcare.api.common import resolve_cost_center_filter
+
+	allowed = resolve_cost_center_filter(cost_center)
+	if allowed is None:
+		return []
+	if not allowed:
+		return None
+	allowed = [allowed] if isinstance(allowed, str) else allowed
+	return frappe.get_all("Cost Center", filters={"name": ["not in", allowed]}, pluck="name")
+
+
 def _clinical_note_list_filters(kwargs: dict) -> tuple[list, list | None]:
 	"""Build frappe AND filters and optional OR filters for Clinical Note listing."""
 	patient = kwargs.get('patient')
@@ -721,6 +739,10 @@ def _clinical_note_list_filters(kwargs: dict) -> tuple[list, list | None]:
 		filter_list.append(["inpatient_admission", "in", ["", None]])
 		include_unlinked_op_notes = True
 
+	elif reference_doctype == "Inpatient Admission" and not reference_document:
+		# Patient-level IP: notes of any admission, the exact opposite of patient-level OP.
+		filter_list.append(["inpatient_admission", "is", "set"])
+
 	elif reference_doctype:
 		filter_list.append(['reference_doctype', '=', reference_doctype])
 		if reference_document:
@@ -735,17 +757,8 @@ def _clinical_note_list_filters(kwargs: dict) -> tuple[list, list | None]:
 	elif posting_date_to:
 		filter_list.append(['posting_date', '<=', posting_date_to])
 
-	# Portal navbar branch: only notes for that cost center (and User Permission scope).
-	from healthcare.api.common import resolve_cost_center_filter
-
-	resolved_cc = resolve_cost_center_filter(kwargs.get("cost_center"))
-	if resolved_cc is False:
-		# Caller must return empty — mark with a sentinel the list API checks.
-		filter_list.append(["name", "=", "__no_branch_access__"])
-	elif isinstance(resolved_cc, (list, tuple)):
-		filter_list.append(["cost_center", "in", list(resolved_cc)])
-	elif resolved_cc:
-		filter_list.append(["cost_center", "=", resolved_cc])
+	# Branch scoping for notes is applied in get_clinical_notes via
+	# _other_branch_cost_centers (keeps blank/legacy cost centers visible).
 
 	# Healthcare Settings → Hide Note with No Visit: drop orphan OP notes
 	# (e.g. OPDX-* reconcile rows that never resolved a Patient Visit link).
@@ -789,12 +802,14 @@ def get_clinical_notes(**kwargs):
 		kwargs = dict(kwargs)
 		kwargs['practitioner'] = practitioner
 
-	from healthcare.api.common import resolve_cost_center_filter
-
-	if resolve_cost_center_filter(kwargs.get("cost_center")) is False:
-		return {"data": [], "total_count": 0}
-
 	filter_list, or_filters = _clinical_note_list_filters(kwargs)
+	cost_center = cstr(kwargs.get("cost_center")).strip()
+	if cost_center or cint(kwargs.get("all_branches")):
+		other_branches = _other_branch_cost_centers(cost_center)
+		if other_branches is None:
+			return {"data": [], "total_count": 0}
+		if other_branches:
+			filter_list.append(["cost_center", "not in", other_branches])
 	ignore_permissions = portal_reader and not has_read
 	hide_dupes = _hide_duplicate_progress_notes_enabled()
 	hide_history = _hide_visit_00_01_history_notes_enabled()
@@ -822,6 +837,7 @@ def get_clinical_notes(**kwargs):
 			"reference_name",
 			"inpatient_admission",
 			"branch",
+			"cost_center",
 			"creation",
 			"modified",
 			"note_locked",

@@ -23,6 +23,43 @@ import {
 import { formatAdmissionDateSpan } from '../../utils/admissionDateTime'
 import { IpAdmissionDateBadge } from '../layout/IpAdmissionDateBadge'
 
+type SecondaryResult = {
+  value: string
+  label: string
+  meta?: string
+  patient?: string
+  patient_name?: string
+}
+
+const VISIT_PAGE_SIZE = 50
+
+/** Header visit picker: scoped to navbar branch when one is selected; skips billing totals for speed. */
+async function fetchVisitPage(patient: string, search: string, offset: number, costCenter?: string) {
+  const response = await fetchPatientVisitsFull(
+    patient || undefined,
+    search.trim() || undefined,
+    undefined,
+    undefined,
+    undefined,
+    undefined,
+    undefined,
+    VISIT_PAGE_SIZE,
+    offset,
+    costCenter,
+    undefined,
+    undefined,
+    false,
+  )
+  const rows: SecondaryResult[] = response.data.map((v) => ({
+    value: v.value,
+    label: v.value,
+    patient: v.patient,
+    patient_name: v.patient_name,
+    meta: [v.encounter_date, v.status, v.visit_type_label || v.visit_type].filter(Boolean).join(' • '),
+  }))
+  return { rows, total: response.total_count }
+}
+
 interface PatientSearchProps {
   selectedPatient: string
   onPatientSelect: (patient: string | undefined) => void
@@ -114,9 +151,11 @@ export const PatientSearch = ({
   const [secondaryQuery, setSecondaryQuery] = useState('')
   const [secondaryOpen, setSecondaryOpen] = useState(false)
   const [secondaryLoading, setSecondaryLoading] = useState(false)
-  const [secondaryResults, setSecondaryResults] = useState<
-    { value: string; label: string; meta?: string; patient?: string; patient_name?: string }[]
-  >([])
+  const [secondaryResults, setSecondaryResults] = useState<SecondaryResult[]>([])
+  const [secondaryTotal, setSecondaryTotal] = useState(0)
+  const [secondaryLoadingMore, setSecondaryLoadingMore] = useState(false)
+  /** Bumped on every new search, so a slower answer to an older search is dropped. */
+  const secondarySearchRef = useRef(0)
   const [isHydrated, setIsHydrated] = useState(false)
 
   // Refs for click outside handling
@@ -395,39 +434,30 @@ export const PatientSearch = ({
   const hasPatient = Boolean(selectedPatient)
 
   useEffect(() => {
+    const searchId = ++secondarySearchRef.current
+    const isCurrent = () => searchId === secondarySearchRef.current
+    setSecondaryTotal(0)
+    setSecondaryLoadingMore(false)
     if (!secondaryOpen || (mode !== 'OP' && mode !== 'IP')) {
       setSecondaryResults([])
+      setSecondaryLoading(false)
       return
     }
 
-    const controller = new AbortController()
+    setSecondaryLoading(true)
     const delay = secondaryQuery.trim() === '' ? 0 : 300
     const t = setTimeout(async () => {
-      setSecondaryLoading(true)
       try {
         if (mode === 'OP') {
-          // Header visit picker: scoped to navbar branch when one is selected.
-          const visitsResponse = await fetchPatientVisitsFull(
-            selectedPatient || undefined,
-            secondaryQuery || undefined,
-            undefined,
-            undefined,
-            undefined,
-            undefined,
-            undefined,
-            50,
+          const { rows, total } = await fetchVisitPage(
+            selectedPatient,
+            secondaryQuery,
             0,
             userCostCenter || undefined,
           )
-          setSecondaryResults(
-            visitsResponse.data.slice(0, 50).map((v) => ({
-              value: v.value,
-              label: v.value,
-              patient: v.patient,
-              patient_name: v.patient_name,
-              meta: [v.encounter_date, v.status, v.visit_type_label || v.visit_type].filter(Boolean).join(' • ')
-            }))
-          )
+          if (!isCurrent()) return
+          setSecondaryResults(rows)
+          setSecondaryTotal(total)
         } else if (mode === 'IP') {
           // Keep patients who are only waiting on discharge: "Discharge Scheduled"
           // admissions are still in-house, so the IP picker must list them too.
@@ -443,6 +473,7 @@ export const PatientSearch = ({
             undefined,
             userCostCenter || undefined,
           )
+          if (!isCurrent()) return
           const admissions = admissionsResponse.data
           setSecondaryResults(
             admissions.slice(0, 30).map((a) => {
@@ -460,18 +491,41 @@ export const PatientSearch = ({
           setSecondaryResults([])
         }
       } catch (err) {
+        if (!isCurrent()) return
         console.error('Failed to load contextual records', err)
         setSecondaryResults([])
       } finally {
-        setSecondaryLoading(false)
+        if (isCurrent()) setSecondaryLoading(false)
       }
     }, delay)
 
     return () => {
       clearTimeout(t)
-      controller.abort()
+      secondarySearchRef.current += 1
     }
   }, [secondaryQuery, secondaryOpen, hasPatient, mode, selectedPatient, userCostCenter])
+
+  const loadMoreVisits = async () => {
+    const searchId = secondarySearchRef.current
+    setSecondaryLoadingMore(true)
+    try {
+      const { rows, total } = await fetchVisitPage(
+        selectedPatient,
+        secondaryQuery,
+        secondaryResults.length,
+        userCostCenter || undefined,
+      )
+      if (searchId !== secondarySearchRef.current) return
+      setSecondaryResults((prev) => [...prev, ...rows])
+      setSecondaryTotal(total)
+    } catch (err) {
+      if (searchId !== secondarySearchRef.current) return
+      console.error('Failed to load more visits', err)
+      toast.error('Failed to load more visits')
+    } finally {
+      if (searchId === secondarySearchRef.current) setSecondaryLoadingMore(false)
+    }
+  }
 
   const handleClearSecondary = () => {
     setSecondaryQuery('')
@@ -597,7 +651,8 @@ export const PatientSearch = ({
                 {mode === 'OP' ? 'Loading visits…' : 'Loading admissions…'}
               </div>
             ) : secondaryResults.length > 0 ? (
-              secondaryResults.map((row) => (
+              <>
+              {secondaryResults.map((row) => (
                 <button
                   key={row.value}
                   type="button"
@@ -636,7 +691,20 @@ export const PatientSearch = ({
                   <div className="font-medium">{row.label}</div>
                   {row.meta && <div className="text-xs text-slate-500 mt-0.5">{row.meta}</div>}
                 </button>
-              ))
+              ))}
+              {mode === 'OP' && secondaryTotal > secondaryResults.length && (
+                <button
+                  type="button"
+                  disabled={secondaryLoadingMore}
+                  onClick={() => void loadMoreVisits()}
+                  className="w-full border-t border-slate-200 px-3 py-2 text-center text-xs font-medium text-primary hover:bg-blue-50 disabled:opacity-50"
+                >
+                  {secondaryLoadingMore
+                    ? 'Loading…'
+                    : `Load more (${secondaryResults.length} of ${secondaryTotal})`}
+                </button>
+              )}
+              </>
             ) : (
               <div className="px-3 py-2 text-xs text-slate-500">
                 {secondaryQuery

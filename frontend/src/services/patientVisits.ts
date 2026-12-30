@@ -95,6 +95,8 @@ export async function fetchPatientVisitsFull(
   costCenter?: string,
   visitOwner?: string,
   visitName?: string,
+  /** False skips the billing totals, which makes visit pickers much faster. */
+  includeAmounts: boolean = true,
 ): Promise<PatientVisitsPaginatedResponse> {
   const params = new URLSearchParams()
   if (patient) params.append('patient', patient)
@@ -107,6 +109,7 @@ export async function fetchPatientVisitsFull(
   if (costCenter) params.append('cost_center', costCenter)
   if (visitOwner) params.append('visit_owner', visitOwner)
   if (visitName) params.append('visit_name', visitName)
+  if (!includeAmounts) params.append('include_amounts', '0')
   if (limit !== undefined) params.append('limit', limit.toString())
   if (offset !== undefined) params.append('offset', offset.toString())
   try {

@@ -137,6 +137,8 @@ interface CareContextValue {
   editingLockMessage?: string
   /** True when Healthcare Settings.therapy_note_uneditable_in_24_hour is enabled. */
   therapyNoteUneditableIn24Hour: boolean
+  /** True when Healthcare Settings.show_all_specialties_in_progress_notes is enabled. */
+  showAllSpecialtiesInProgressNotes: boolean
   /** True when Healthcare Settings.vital_sign_uneditable_in_24_hour is enabled. */
   vitalSignUneditableIn24Hour: boolean
   /** True when Healthcare Settings.unedit_within_24hour is enabled (daily routine care). */
@@ -216,6 +218,7 @@ export const CareContextProvider = ({ children }: { children: ReactNode }) => {
   const [careEpisodeStatus, setCareEpisodeStatus] = useState<ActiveCareEpisodeStatus | null>(null)
   const [lockEditingData, setLockEditingData] = useState(false)
   const [therapyNoteUneditableIn24Hour, setTherapyNoteUneditableIn24Hour] = useState(false)
+  const [showAllSpecialtiesInProgressNotes, setShowAllSpecialtiesInProgressNotes] = useState(false)
   const [vitalSignUneditableIn24Hour, setVitalSignUneditableIn24Hour] = useState(false)
   const [uneditWithin24Hour, setUneditWithin24Hour] = useState(false)
   const [allowDoctorsToCreatePatientVisit, setAllowDoctorsToCreatePatientVisit] = useState(false)
@@ -395,6 +398,7 @@ export const CareContextProvider = ({ children }: { children: ReactNode }) => {
           collect_sample_from_request_listing: false,
           hide_test_and_result_from_lab: false,
           have_multiresults_on_lab_test: false,
+          show_all_specialties_in_progress_notes: false,
         }))
         setLockEditingData(Boolean(portalSettings.lock_editing_data))
         setTherapyNoteUneditableIn24Hour(Boolean(portalSettings.therapy_note_uneditable_in_24_hour))
@@ -403,6 +407,9 @@ export const CareContextProvider = ({ children }: { children: ReactNode }) => {
         setAllowDoctorsToCreatePatientVisit(Boolean(portalSettings.allow_doctors_to_create_patient_visit))
         setLockDoctorsNameChoosing(Boolean(portalSettings.lock_doctors_name_choosing))
         setHaveMultiresultsOnLabTest(Boolean(portalSettings.have_multiresults_on_lab_test))
+        setShowAllSpecialtiesInProgressNotes(
+          Boolean(portalSettings.show_all_specialties_in_progress_notes),
+        )
       } catch (error) {
         console.warn('Failed to load user context:', error)
       }
@@ -420,10 +427,14 @@ export const CareContextProvider = ({ children }: { children: ReactNode }) => {
           setAllowDoctorsToCreatePatientVisit(Boolean(portalSettings.allow_doctors_to_create_patient_visit))
           setLockDoctorsNameChoosing(Boolean(portalSettings.lock_doctors_name_choosing))
           setHaveMultiresultsOnLabTest(Boolean(portalSettings.have_multiresults_on_lab_test))
+          setShowAllSpecialtiesInProgressNotes(
+            Boolean(portalSettings.show_all_specialties_in_progress_notes),
+          )
         })
         .catch(() => {
           setLockEditingData(false)
           setTherapyNoteUneditableIn24Hour(false)
+          setShowAllSpecialtiesInProgressNotes(false)
           setVitalSignUneditableIn24Hour(false)
           setUneditWithin24Hour(false)
           setAllowDoctorsToCreatePatientVisit(false)
@@ -599,6 +610,7 @@ export const CareContextProvider = ({ children }: { children: ReactNode }) => {
       lockEditingData,
       editingLockMessage,
       therapyNoteUneditableIn24Hour,
+      showAllSpecialtiesInProgressNotes,
       vitalSignUneditableIn24Hour,
       uneditWithin24Hour,
       allowDoctorsToCreatePatientVisit,
@@ -635,6 +647,7 @@ export const CareContextProvider = ({ children }: { children: ReactNode }) => {
       lockEditingData,
       editingLockMessage,
       therapyNoteUneditableIn24Hour,
+      showAllSpecialtiesInProgressNotes,
       vitalSignUneditableIn24Hour,
       uneditWithin24Hour,
       allowDoctorsToCreatePatientVisit,

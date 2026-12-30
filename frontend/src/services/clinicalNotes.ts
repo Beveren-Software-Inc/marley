@@ -1,7 +1,5 @@
 // clinicalNotes.ts
 
-import { getPortalBranch } from './costCenterPermission'
-
 export interface ClinicalNote {
   name: string
   patient: string
@@ -28,6 +26,7 @@ export interface ClinicalNote {
   visit_encounter_date?: string
   inpatient_admission?: string
   branch?: string
+  cost_center?: string
   trans_no?: string
   note_locked?: number | boolean
   locked_by?: string
@@ -94,8 +93,10 @@ export async function fetchClinicalNotes(
   postingDateTo?: string,
   /** Skip Healthcare Settings → Hide Note with No Visit (typed listings that must show all). */
   includeNotesWithoutVisit?: boolean,
-  /** Navbar branch. Defaults to portal branch; pass '' to skip UI branch filter. */
+  /** Hide notes that belong to another branch (navbar / list branch picker). */
   costCenter?: string,
+  /** Every branch the user is permitted to see. */
+  allBranches?: boolean,
 ): Promise<ClinicalNoteListResponse> {
   const params = new URLSearchParams()
   params.append('limit', limit.toString())
@@ -112,8 +113,8 @@ export async function fetchClinicalNotes(
   if (postingDateFrom) params.append('posting_date_from', postingDateFrom)
   if (postingDateTo) params.append('posting_date_to', postingDateTo)
   if (includeNotesWithoutVisit) params.append('include_notes_without_visit', '1')
-  const branch = (costCenter !== undefined ? costCenter : getPortalBranch()).trim()
-  if (branch) params.append('cost_center', branch)
+  if (costCenter) params.append('cost_center', costCenter)
+  if (allBranches) params.append('all_branches', '1')
   const url = `/api/method/healthcare.api.clinical_note.get_clinical_notes?${params.toString()}`
   
   try {

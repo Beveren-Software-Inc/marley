@@ -105,6 +105,13 @@ def get_healthcare_portal_settings():
 		"have_multiresults_on_lab_test": bool(
 			cint(frappe.db.get_single_value("Healthcare Settings", "have_multiresults_on_lab_test"))
 		),
+		"show_all_specialties_in_progress_notes": bool(
+			cint(
+				frappe.db.get_single_value(
+					"Healthcare Settings", "show_all_specialties_in_progress_notes"
+				)
+			)
+		),
 	}
 
 
