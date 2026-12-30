@@ -5,6 +5,7 @@
 import frappe
 from frappe import _
 from frappe.utils import nowdate, now_datetime, flt, cint
+from datetime import datetime
 import json
 
 from healthcare.api.patient_visit_practitioner import (
@@ -23,6 +24,16 @@ from healthcare.healthcare.doctype.patient_visit.open_visit_guard import (
 	is_block_new_patient_visit_if_open_exist_enabled,
 )
 from healthcare.healthcare.editing_lock import assert_editing_allowed
+
+
+def _search_text_as_date(search: str) -> str | None:
+	"""Return a full date typed in a visit search (2026-12-23, 23/12/2026 or 23-12-2026)."""
+	for date_format in ("%Y-%m-%d", "%d/%m/%Y", "%d-%m-%Y"):
+		try:
+			return datetime.strptime(search.strip(), date_format).strftime("%Y-%m-%d")
+		except ValueError:
+			continue
+	return None
 
 
 def ensure_doctor_may_create_patient_or_visit():
@@ -270,13 +281,14 @@ def _add_pharmacy_amounts_net_of_returns(rows, pharmacy_amount_map, discount_map
 
 
 @frappe.whitelist()
-def get_patient_visits_full(search=None, patient=None, practitioner=None, from_date=None, to_date=None, visit_type=None, status=None, cost_center=None, visit_owner=None, limit=20, offset=0, visit_name=None):
+def get_patient_visits_full(search=None, patient=None, practitioner=None, from_date=None, to_date=None, visit_type=None, status=None, cost_center=None, visit_owner=None, limit=20, offset=0, visit_name=None, include_amounts=1):
 	"""
 	Fetch patient visits with all filters and pagination.
 	Returns { data: [...], total_count: N }
 
 	visit_owner filters by credited receptionist (visit_owner, falling back to owner).
 	visit_name filters to one Patient Visit (header / active OP visit).
+	include_amounts=0 skips the billing totals (they return as 0) for pickers that only list visits.
 	"""
 	from frappe.utils import cint
 	from healthcare.api.common import apply_cost_center_scope_to_list_filters
@@ -294,7 +306,11 @@ def get_patient_visits_full(search=None, patient=None, practitioner=None, from_d
 	if visit_name:
 		filters.append(["name", "=", visit_name])
 	elif search:
-		filters.append(["name", "like", f"%{search}%"])
+		search_date = _search_text_as_date(search)
+		if search_date:
+			filters.append(["encounter_date", "=", search_date])
+		else:
+			filters.append(["name", "like", f"%{search}%"])
 
 	if practitioner:
 		filters.append(["practitioner", "=", practitioner])
@@ -336,13 +352,13 @@ def get_patient_visits_full(search=None, patient=None, practitioner=None, from_d
 			return {"data": [], "total_count": 0}
 		filters.append(["name", "in", owner_names])
 
-	total_count = len(frappe.get_all(
+	total_count = frappe.get_all(
 		"Patient Visit",
 		filters=filters,
 		or_filters=or_filters,
-		fields=["name"],
-		limit=0,
-	))
+		fields=[{"COUNT": "name", "as": "total"}],
+		order_by=None,
+	)[0].total
 
 	visits = frappe.get_all(
 		"Patient Visit",
@@ -407,7 +423,7 @@ def get_patient_visits_full(search=None, patient=None, practitioner=None, from_d
 	discount_map = {}
 	paid_map = {}
 
-	if visit_names:
+	if visit_names and cint(include_amounts):
 		lab_rows = frappe.db.sql(
 			"""
 			SELECT
