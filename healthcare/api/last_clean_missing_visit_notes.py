@@ -273,21 +273,16 @@ def _resolve_patient(patient: str | None = None, file_no: str | None = None) -> 
 	return patient
 
 
-def _iter_missing_visit_names(patient: str | None = None, limit: int = 0) -> list[str]:
-	"""Patient Visits with no Patient Visit-linked Clinical Note (clinical types).
+def _rebuild_noted_visits_temp_table() -> None:
+	"""Rebuild session temp table of visit ids that already have a linked Clinical Note.
 
-	Uses a temp table of noted visit ids + LEFT JOIN (NOT EXISTS was multi-hour).
+	MariaDB treats CREATE TEMPORARY TABLE as an implicit commit. Frappe refuses that
+	DDL while ``transaction_writes > 0`` (e.g. after a prior INSERT into the same
+	temp table in this RQ job). Commit first so count → create batches can re-run.
 	"""
-	excluded = _excluded_visit_type_names()
-	placeholders = ", ".join(["%s"] * len(excluded)) if excluded else "%s"
-	params: list[Any] = list(excluded) if excluded else [DAILY_AUTO_VISIT_TYPE]
-	patient_sql = ""
-	if patient:
-		patient_sql = " AND pv.patient = %s"
-		params.append(patient)
-	limit_sql = f" LIMIT {cint(limit)}" if cint(limit) > 0 else ""
+	if getattr(frappe.db, "transaction_writes", 0):
+		frappe.db.commit()
 
-	# Session-scoped; dropped when the connection closes.
 	frappe.db.sql(
 		"""
 		CREATE TEMPORARY TABLE IF NOT EXISTS `tmp_hc_noted_visits` (
@@ -316,6 +311,23 @@ def _iter_missing_visit_names(patient: str | None = None, limit: int = 0) -> lis
 		  AND IFNULL(cn.reference_document, '') != ''
 		"""
 	)
+
+
+def _iter_missing_visit_names(patient: str | None = None, limit: int = 0) -> list[str]:
+	"""Patient Visits with no Patient Visit-linked Clinical Note (clinical types).
+
+	Uses a temp table of noted visit ids + LEFT JOIN (NOT EXISTS was multi-hour).
+	"""
+	excluded = _excluded_visit_type_names()
+	placeholders = ", ".join(["%s"] * len(excluded)) if excluded else "%s"
+	params: list[Any] = list(excluded) if excluded else [DAILY_AUTO_VISIT_TYPE]
+	patient_sql = ""
+	if patient:
+		patient_sql = " AND pv.patient = %s"
+		params.append(patient)
+	limit_sql = f" LIMIT {cint(limit)}" if cint(limit) > 0 else ""
+
+	_rebuild_noted_visits_temp_table()
 
 	rows = frappe.db.sql(
 		f"""
@@ -592,34 +604,7 @@ def _count_missing_visits(patient: str | None = None) -> int:
 		patient_sql = " AND pv.patient = %s"
 		params.append(patient)
 
-	frappe.db.sql(
-		"""
-		CREATE TEMPORARY TABLE IF NOT EXISTS `tmp_hc_noted_visits` (
-			visit_id varchar(140) PRIMARY KEY
-		) ENGINE=InnoDB
-		"""
-	)
-	frappe.db.sql("DELETE FROM `tmp_hc_noted_visits`")
-	frappe.db.sql(
-		"""
-		INSERT IGNORE INTO `tmp_hc_noted_visits` (visit_id)
-		SELECT cn.reference_name
-		FROM `tabClinical Note` cn
-		WHERE cn.docstatus != 2
-		  AND cn.reference_doc = 'Patient Visit'
-		  AND IFNULL(cn.reference_name, '') != ''
-		"""
-	)
-	frappe.db.sql(
-		"""
-		INSERT IGNORE INTO `tmp_hc_noted_visits` (visit_id)
-		SELECT cn.reference_document
-		FROM `tabClinical Note` cn
-		WHERE cn.docstatus != 2
-		  AND cn.reference_doctype = 'Patient Visit'
-		  AND IFNULL(cn.reference_document, '') != ''
-		"""
-	)
+	_rebuild_noted_visits_temp_table()
 	return cint(
 		frappe.db.sql(
 			f"""
