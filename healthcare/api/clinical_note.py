@@ -736,6 +736,8 @@ def _clinical_note_list_filters(kwargs: dict) -> tuple[list, list | None]:
 		# Do not match reference_doctype=Inpatient Admission even when document is blank (Issue 4).
 		or_filters = [
 			["reference_doctype", "=", "Patient Visit"],
+			# Notes of old auto visits moved to the billing DocType are still OP notes.
+			["reference_doctype", "=", "Daily Auto Visit"],
 			["reference_doctype", "=", VISIT_00_01_HISTORY_DOCTYPE],
 			["reference_doctype", "in", ["", None]],
 		]

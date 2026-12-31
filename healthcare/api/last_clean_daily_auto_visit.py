@@ -108,17 +108,38 @@ def _amount_from_visit(visit) -> float:
 	return total
 
 
-def _rewire_sales_orders(from_visit: str, to_dav: str) -> int:
-	updated = 0
-	for so_name in frappe.get_all(
-		"Sales Order",
-		filters={
-			"custom_reference_name": from_visit,
-			"custom_reference_type": "Patient Visit",
-			"docstatus": ["!=", 2],
-		},
-		pluck="name",
+def _names_by_visit(doctype: str, type_field: str, name_field: str, visits: list[str]) -> dict[str, list[str]]:
+	"""Records linked to each visit. The link fields have no index, so ask once for all visits."""
+	found: dict[str, list[str]] = {}
+	for row in frappe.get_all(
+		doctype,
+		filters={type_field: "Patient Visit", name_field: ["in", visits], "docstatus": ["!=", 2]},
+		fields=["name", f"{name_field} as visit"],
 	):
+		found.setdefault(row.visit, []).append(row.name)
+	return found
+
+
+def _linked_records(visits: list[str]) -> dict[str, dict[str, list[str]]]:
+	"""Orders and notes of these visits, read once for the whole batch."""
+	return {
+		"orders": _names_by_visit("Sales Order", "custom_reference_type", "custom_reference_name", visits),
+		# Orders that only set the base reference.
+		"base_orders": _names_by_visit(
+			"Sales Order", "custom_base_reference", "custom_base_reference_name", visits
+		),
+		"notes": _names_by_visit("Clinical Note", "reference_doctype", "reference_document", visits),
+		# Legacy alternate field names used by some imports.
+		"legacy_notes": _names_by_visit("Clinical Note", "reference_doc", "reference_name", visits)
+		if frappe.db.has_column("Clinical Note", "reference_doc")
+		else {},
+	}
+
+
+def _rewire_sales_orders(from_visit: str, to_dav: str, links: dict | None = None) -> int:
+	links = links or _linked_records([from_visit])
+	names = dict.fromkeys(links["orders"].get(from_visit, []) + links["base_orders"].get(from_visit, []))
+	for so_name in names:
 		frappe.db.set_value(
 			"Sales Order",
 			so_name,
@@ -130,79 +151,28 @@ def _rewire_sales_orders(from_visit: str, to_dav: str) -> int:
 			},
 			update_modified=False,
 		)
-		updated += 1
-	# Also catch SOs that only set base reference.
-	for so_name in frappe.get_all(
-		"Sales Order",
-		filters={
-			"custom_base_reference": "Patient Visit",
-			"custom_base_reference_name": from_visit,
-			"docstatus": ["!=", 2],
-		},
-		pluck="name",
-	):
-		# May already be updated above.
-		row = frappe.db.get_value(
-			"Sales Order",
-			so_name,
-			["custom_reference_type", "custom_reference_name", "custom_base_reference", "custom_base_reference_name"],
-			as_dict=True,
-		)
-		if not row:
-			continue
-		if row.custom_base_reference_name == to_dav and row.custom_reference_name == to_dav:
-			continue
-		frappe.db.set_value(
-			"Sales Order",
-			so_name,
-			{
-				"custom_reference_type": DAILY_AUTO_VISIT_DOCTYPE,
-				"custom_reference_name": to_dav,
-				"custom_base_reference": DAILY_AUTO_VISIT_DOCTYPE,
-				"custom_base_reference_name": to_dav,
-			},
-			update_modified=False,
-		)
-		updated += 1
-	return updated
+	return len(names)
 
 
-def _rewire_clinical_notes(from_visit: str, to_dav: str) -> int:
-	updated = 0
-	for note_name in frappe.get_all(
-		"Clinical Note",
-		filters={
-			"reference_doctype": "Patient Visit",
-			"reference_document": from_visit,
-			"docstatus": ["!=", 2],
-		},
-		pluck="name",
-	):
+def _rewire_clinical_notes(from_visit: str, to_dav: str, links: dict | None = None) -> int:
+	links = links or _linked_records([from_visit])
+	notes = links["notes"].get(from_visit, [])
+	legacy_notes = links["legacy_notes"].get(from_visit, [])
+	for note_name in notes:
 		frappe.db.set_value(
 			"Clinical Note",
 			note_name,
-			{
-				"reference_doctype": DAILY_AUTO_VISIT_DOCTYPE,
-				"reference_document": to_dav,
-			},
+			{"reference_doctype": DAILY_AUTO_VISIT_DOCTYPE, "reference_document": to_dav},
 			update_modified=False,
 		)
-		updated += 1
-	# Legacy alternate field names used by some imports.
-	if frappe.db.has_column("Clinical Note", "reference_doc"):
-		for note_name in frappe.get_all(
+	for note_name in legacy_notes:
+		frappe.db.set_value(
 			"Clinical Note",
-			filters={
-				"reference_doc": "Patient Visit",
-				"reference_name": from_visit,
-				"docstatus": ["!=", 2],
-			},
-			pluck="name",
-		):
-			vals = {"reference_doc": DAILY_AUTO_VISIT_DOCTYPE, "reference_name": to_dav}
-			frappe.db.set_value("Clinical Note", note_name, vals, update_modified=False)
-			updated += 1
-	return updated
+			note_name,
+			{"reference_doc": DAILY_AUTO_VISIT_DOCTYPE, "reference_name": to_dav},
+			update_modified=False,
+		)
+	return len(notes) + len(legacy_notes)
 
 
 def _create_dav_from_visit(visit) -> str:
@@ -301,12 +271,12 @@ def _names_cache_key(job: str) -> str:
 	return f"healthcare:data_migration:{job}:names"
 
 
-def _migrate_one(visit_name: str) -> dict:
+def _migrate_one(visit_name: str, links: dict | None = None) -> dict:
 	visit = frappe.get_doc("Patient Visit", visit_name)
 	existed = bool(_find_existing_dav_for_visit(visit.name, visit.patient, visit.encounter_date))
 	dav_name = _create_dav_from_visit(visit)
-	so_n = _rewire_sales_orders(visit.name, dav_name)
-	note_n = _rewire_clinical_notes(visit.name, dav_name)
+	so_n = _rewire_sales_orders(visit.name, dav_name, links)
+	note_n = _rewire_clinical_notes(visit.name, dav_name, links)
 	return {
 		"created": 0 if existed else 1,
 		"linked": 1 if existed else 0,
@@ -405,9 +375,10 @@ def process_migrate_daily_auto_visits_batch(offset: int = 0):
 		return
 
 	end = min(offset + BATCH, total)
+	links = _linked_records(names[offset:end]) if end > offset else None
 	for visit_name in names[offset:end]:
 		try:
-			result = _migrate_one(visit_name)
+			result = _migrate_one(visit_name, links)
 			created += result["created"]
 			linked += result["linked"]
 			so_rewired += result["sales_orders_rewired"]
