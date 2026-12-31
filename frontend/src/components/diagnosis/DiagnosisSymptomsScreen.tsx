@@ -103,11 +103,13 @@ export function DiagnosisSymptomsScreen({ allowCreate = true }: { allowCreate?: 
   const contextBanner = useMemo(() => {
     if (!selectedPatient) return null
     if (mode === 'OP' && activeVisit) {
-      return `All diagnoses for this patient. Current OP visit ${activeVisit} is marked.`
+      return `Outpatient diagnoses for this patient. Current OP visit ${activeVisit} is marked.`
     }
     if (mode === 'IP' && activeAdmission) {
-      return `All diagnoses for this patient. Current IP admission ${activeAdmission} is marked.`
+      return `Inpatient diagnoses for this patient. Current IP admission ${activeAdmission} is marked.`
     }
+    if (mode === 'OP') return 'Outpatient diagnoses for this patient'
+    if (mode === 'IP') return 'Inpatient diagnoses for this patient'
     return `All diagnoses for this patient`
   }, [mode, activeVisit, activeAdmission, selectedPatient])
 
@@ -119,7 +121,7 @@ export function DiagnosisSymptomsScreen({ allowCreate = true }: { allowCreate?: 
       if (selectedPatient) {
         data = await getMedicalDiagnosisForPatient(selectedPatient)
       } else {
-        data = await getAllMedicalDiagnosisEntries({ limit: 500 })
+        data = await getAllMedicalDiagnosisEntries({ limit: 500, careType: mode })
       }
       setRows(data)
     } catch (e) {
@@ -129,7 +131,7 @@ export function DiagnosisSymptomsScreen({ allowCreate = true }: { allowCreate?: 
     } finally {
       setLoading(false)
     }
-  }, [selectedPatient])
+  }, [selectedPatient, mode])
 
   useEffect(() => {
     void load()
@@ -192,6 +194,9 @@ export function DiagnosisSymptomsScreen({ allowCreate = true }: { allowCreate?: 
   const filteredRows = useMemo(() => {
     const q = search.trim().toLowerCase()
     const matched = rows.filter((row) => {
+      // OP shows outpatient entries, IP shows inpatient entries, no choice shows both.
+      if (mode === 'IP' && !row.inpatient_admission) return false
+      if (mode === 'OP' && row.inpatient_admission) return false
       if (!inDateRange(row.posting_date, fromDate || undefined, toDate || undefined)) return false
       if (practitionerFilter && row.practitioner !== practitionerFilter) return false
       if (!q) return true
@@ -229,9 +234,11 @@ export function DiagnosisSymptomsScreen({ allowCreate = true }: { allowCreate?: 
 
   const emptyMessage = useMemo(() => {
     if (search.trim() || hasActiveFilters) return 'NO DIAGNOSES MATCH YOUR FILTERS.'
+    if (selectedPatient && mode === 'OP') return 'No outpatient diagnoses for this patient.'
+    if (selectedPatient && mode === 'IP') return 'No inpatient diagnoses for this patient.'
     if (hasRefContext || selectedPatient) return 'No diagnoses for this patient.'
     return 'NO MEDICAL DIAGNOSIS ENTRY RECORDS YET.'
-  }, [search, hasActiveFilters, hasRefContext, selectedPatient])
+  }, [search, hasActiveFilters, hasRefContext, selectedPatient, mode])
 
   return (
     <div className="flex h-full min-h-0 flex-col p-4">

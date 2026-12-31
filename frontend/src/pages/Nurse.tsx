@@ -826,6 +826,7 @@ export const NursePage = () => {
           >
             {labCardTab === 'reports' ? (
               <LabTestList
+                careType={selectedPatient ? mode : undefined}
                 patient={selectedPatient}
                 defaultStatus={focusLabTest ? '' : 'Requested'}
                 byNurse={true}
@@ -837,6 +838,7 @@ export const NursePage = () => {
               />
             ) : (
               <ServiceRequestList
+                careType={selectedPatient ? mode : undefined}
                 patient={selectedPatient}
                 refreshKey={serviceRequestRefreshKey}
                 template_dt="Lab Test Template"
@@ -907,6 +909,7 @@ export const NursePage = () => {
             <DoctorOrderList
               patient={selectedPatient}
               admission={orderAdmission}
+              careType={selectedPatient ? mode : undefined}
               nurseMode
               key={clinicalNotesRefreshKey}
               onPatientClick={handlePatientSelect}

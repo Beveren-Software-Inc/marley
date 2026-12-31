@@ -2477,6 +2477,7 @@ export const LabTestList = ({
   focusOpenResults = false,
   statusTabs = false,
   onOpenLabTrends,
+  careType,
 }: {
   patient?: string
   isOutsourced?: boolean
@@ -2509,6 +2510,8 @@ export const LabTestList = ({
   focusOpenResults?: boolean
   /** Doctor lab: open Lab Trends with this test name prefilled. */
   onOpenLabTrends?: (testName: string) => void
+  /** Patient pages: show only OP or only IP tests. Empty shows both. */
+  careType?: 'OP' | 'IP' | null
 }) => {
   const {
     selectedPatient: contextPatient,
@@ -2609,7 +2612,7 @@ export const LabTestList = ({
   // Reset page when filters change
   useEffect(() => {
     setPage(1)
-  }, [filters])
+  }, [filters, careType])
 
   const activeCount = [
     filters.status && filters.status !== effectiveDefaultStatus ? filters.status : '',
@@ -2724,6 +2727,7 @@ export const LabTestList = ({
     isLegacyImport || undefined,
     softPrioritizePendingReview,
     userCostCenter || getPortalBranch() || undefined,
+    careType,
   )
 
   /** Legacy LAB 00-03 parents expand into LAB 00-04 singles for the list UI.

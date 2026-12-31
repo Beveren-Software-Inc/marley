@@ -150,11 +150,16 @@ def list_for_context(parent_doctype: str, parent_name: str) -> list[dict]:
 	return [serialize_entry(row) for row in rows]
 
 
-def list_all_entries(limit=200, offset=0, patient=None) -> list[dict]:
-	"""Return Medical Diagnosis Entry rows (newest first), optionally filtered by patient."""
+def list_all_entries(limit=200, offset=0, patient=None, care_type=None) -> list[dict]:
+	"""Return Medical Diagnosis Entry rows (newest first), optionally filtered by patient.
+
+	care_type "OP" keeps entries without an admission, "IP" keeps entries with one.
+	"""
 	filters = {}
 	if patient:
 		filters["patient"] = patient
+	if care_type in ("OP", "IP"):
+		filters["inpatient_admission"] = ["is", "set" if care_type == "IP" else "not set"]
 
 	limit = max(1, min(cint(limit) or 200, 500))
 	offset = max(0, cint(offset))
@@ -451,8 +456,8 @@ def get_entries_for_patient(patient: str) -> list[dict]:
 
 
 @frappe.whitelist()
-def get_all_entries(limit=200, offset=0, patient=None) -> list[dict]:
-	return list_all_entries(limit=limit, offset=offset, patient=patient)
+def get_all_entries(limit=200, offset=0, patient=None, care_type=None) -> list[dict]:
+	return list_all_entries(limit=limit, offset=offset, patient=patient, care_type=care_type)
 
 
 @frappe.whitelist()

@@ -187,6 +187,12 @@ export function AdditionalCollectionInvoiceModal({
   const itemsTabBadge = `${selectedOrders.length} orders · ${manualLinesCount} manual`
 
   const handleSubmit = async () => {
+    // The visit / admission gives the invoice its service branch.
+    if (!referenceName.trim()) {
+      setActiveTab('details')
+      toast.error('Visit / Admission ID is required')
+      return
+    }
     try {
       setSaving(true)
       const created = await createAdditionalCollectionInvoice({
@@ -296,8 +302,11 @@ export function AdditionalCollectionInvoiceModal({
                     </select>
                   </div>
                   <div className="md:col-span-2">
-                    <label className="block text-xs font-medium text-slate-600 mb-1.5">Visit / Admission ID</label>
+                    <label className="block text-xs font-medium text-slate-600 mb-1.5">
+                      Visit / Admission ID <span className="text-red-500">*</span>
+                    </label>
                     <select
+                      required
                       className="w-full rounded-md border border-slate-300 px-3 py-2 text-sm focus:outline-none focus:ring-1 focus:ring-primary bg-white font-mono disabled:opacity-60"
                       value={referenceName}
                       disabled={loadingEncounters}

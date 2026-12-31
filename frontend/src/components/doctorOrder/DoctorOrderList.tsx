@@ -30,6 +30,8 @@ const STATUS_OPTIONS = [
 interface DoctorOrderListProps {
   patient?: string
   admission?: string
+  /** OP = outpatient orders only, IP = inpatient orders only, empty = all */
+  careType?: 'OP' | 'IP' | null
   refreshKey?: number
   nurseMode?: boolean
   onPatientClick?: (patient: string) => void
@@ -47,6 +49,7 @@ const isPending = (status: string | null | undefined) =>
 export const DoctorOrderList = ({
   patient,
   admission,
+  careType,
   refreshKey,
   nurseMode = false,
   onPatientClick,
@@ -74,7 +77,10 @@ export const DoctorOrderList = ({
   const [actionLoading, setActionLoading] = useState<string | null>(null)
   const actionMenuRef = useRef<HTMLDivElement>(null)
 
+  const loadIdRef = useRef(0)
+
   const load = async () => {
+    const loadId = ++loadIdRef.current
     setLoading(true)
     setError(null)
     try {
@@ -84,23 +90,27 @@ export const DoctorOrderList = ({
         doctor: doctorFilter || undefined,
         nurse: nurseFilter || undefined,
         status: statusFilter || undefined,
+        careType,
       })
+      // Ignore a slow answer for the previous patient / OP-IP selection.
+      if (loadId !== loadIdRef.current) return
       setRecords(data)
       setSelected((prev) => {
         if (!prev) return null
         return data.find((r) => r.name === prev.name) ?? prev
       })
     } catch (e) {
+      if (loadId !== loadIdRef.current) return
       setError(e instanceof Error ? e.message : 'Failed to load doctor orders')
     } finally {
-      setLoading(false)
+      if (loadId === loadIdRef.current) setLoading(false)
     }
   }
 
   useEffect(() => {
     load()
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [patient, admission, refreshKey, doctorFilter, nurseFilter, statusFilter])
+  }, [patient, admission, careType, refreshKey, doctorFilter, nurseFilter, statusFilter])
 
   useEffect(() => {
     if (!doctorOpen) return

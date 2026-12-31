@@ -63,6 +63,8 @@ export type DoctorOrderListFilters = {
   nurse?: string
   /** Empty = all statuses */
   status?: string
+  /** OP = without admission, IP = with admission, empty = all */
+  careType?: 'OP' | 'IP' | null
   page?: number
   pageSize?: number
 }
@@ -76,6 +78,7 @@ export async function fetchDoctorOrders(
     doctor,
     nurse,
     status,
+    careType,
     page = 1,
     pageSize = 50,
   } = filters
@@ -88,6 +91,7 @@ export async function fetchDoctorOrders(
   if (doctor) params.set('doctor', doctor)
   if (nurse) params.set('nurse', nurse)
   if (status) params.set('status', status)
+  if (careType) params.set('care_type', careType)
 
   const res = await fetch(`/api/method/healthcare.api.doctor_order.get_doctor_orders?${params}`)
   const data = await res.json()

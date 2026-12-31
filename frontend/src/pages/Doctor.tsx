@@ -745,6 +745,7 @@ export const DoctorPage = () => {
             <DoctorOrderList 
               patient={selectedPatient}
               admission={orderAdmission}
+              careType={mode}
               key={clinicalNotesRefreshKey}
               onPatientClick={handlePatientSelect}
             />
@@ -778,6 +779,7 @@ export const DoctorPage = () => {
             noHeightLimit
           >
             <ServiceRequestList
+              careType={mode}
               patient={selectedPatient}
               refreshKey={serviceRequestRefreshKey}
               template_dt="Lab Test Template"
@@ -817,6 +819,7 @@ export const DoctorPage = () => {
             fixedHeight
           >
             <ServiceRequestList
+              careType={mode}
               patient={selectedPatient}
               refreshKey={serviceRequestRefreshKey}
               template_dt="Lab Test Template"
@@ -842,6 +845,7 @@ export const DoctorPage = () => {
               }
             >
               <LabTestList
+                careType={mode}
                 patient={selectedPatient}
                 defaultStatus="Pending Review"
                 doctorLabDefaults

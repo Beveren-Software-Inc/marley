@@ -45,11 +45,14 @@ export async function getAllMedicalDiagnosisEntries(options?: {
   limit?: number
   offset?: number
   patient?: string
+  /** OP = without admission, IP = with admission, empty = all */
+  careType?: 'OP' | 'IP' | null
 }): Promise<MedicalDiagnosisEntryAggRow[]> {
   const params = new URLSearchParams()
   if (options?.limit != null) params.set('limit', String(options.limit))
   if (options?.offset != null) params.set('offset', String(options.offset))
   if (options?.patient) params.set('patient', options.patient)
+  if (options?.careType) params.set('care_type', options.careType)
   const qs = params.toString()
   const res = await fetch(
     `/api/method/healthcare.api.medical_diagnosis_entry.get_all_entries${qs ? `?${qs}` : ''}`

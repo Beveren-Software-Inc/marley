@@ -214,6 +214,7 @@ export async function fetchLabTests(
   is_legacy_import?: boolean,
   prioritize_pending_review?: boolean,
   costCenter?: string,
+  careType?: 'OP' | 'IP' | null,
 ): Promise<PaginatedLabTests> {
   const params = new URLSearchParams()
   params.append('limit', limit.toString())
@@ -231,6 +232,7 @@ export async function fetchLabTests(
   if (practitioner) params.append('practitioner', practitioner)
   if (by_nurse !== undefined) params.append('by_nurse', by_nurse ? '1' : '0')
   if (costCenter?.trim()) params.append('cost_center', costCenter.trim())
+  if (careType) params.append('patient_type', careType)
 
   const response = await fetch(
     `/api/method/healthcare.api.lab_test.get_lab_tests?${params.toString()}`

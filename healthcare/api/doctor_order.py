@@ -64,8 +64,12 @@ def get_doctor_orders(
 	status=None,
 	page=1,
 	page_size=50,
+	care_type=None,
 ):
-	"""Fetch Doctor Order records for the portal."""
+	"""Fetch Doctor Order records for the portal.
+
+	care_type "OP" keeps orders without an admission, "IP" keeps orders with one.
+	"""
 	try:
 		page = frappe.utils.cint(page) or 1
 		page_size = frappe.utils.cint(page_size) or 50
@@ -74,6 +78,8 @@ def get_doctor_orders(
 			filters["patient"] = patient
 		if admission:
 			filters["inpatient_admission"] = admission
+		elif care_type in ("OP", "IP"):
+			filters["inpatient_admission"] = ["is", "set" if care_type == "IP" else "not set"]
 		if doctor:
 			filters["doctor"] = doctor
 		if nurse:
