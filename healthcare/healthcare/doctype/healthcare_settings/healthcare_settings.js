@@ -221,6 +221,34 @@ frappe.ui.form.on('Healthcare Settings', {
 			d.show();
 		}, __('Last Clean'));
 
+		frm.add_custom_button(__('Stop Create missing visit Clinical Notes'), () => {
+			frappe.confirm(
+				__(
+					'Stop the Last Clean background job that creates missing visit Clinical Notes?\n\n'
+						+ 'The batch that is currently running will finish its 200 visits; '
+						+ 'no further batches will be queued.'
+				),
+				() => {
+					frappe.call({
+						method:
+							'healthcare.api.last_clean_missing_visit_notes.stop_missing_visit_notes_backfill',
+						freeze: true,
+						freeze_message: __('Requesting stop…'),
+						callback(r) {
+							const msg = r.message || {};
+							frappe.show_alert({
+								message: msg.message || __('Stop requested'),
+								indicator: msg.ok ? 'orange' : 'red',
+							});
+							if (msg.ok) {
+								poll_migration_status('missing_visit_notes_backfill');
+							}
+						},
+					});
+				}
+			);
+		}, __('Last Clean'));
+
 		frm.add_custom_button(__('Daily Auto Visit → billing DocType (migrate)'), () => {
 			const d = new frappe.ui.Dialog({
 				title: __('Migrate Daily Auto Visits'),
@@ -9987,12 +10015,13 @@ function poll_migration_status(jobKey) {
 				const s = r.message || {};
 				if (s.running && !s.done) {
 					if (
-						jobKey === 'patient_visit_encounter_comment_clinical_note' &&
-						s.stop_requested
+						s.stop_requested &&
+						(jobKey === 'patient_visit_encounter_comment_clinical_note' ||
+							jobKey === 'missing_visit_notes_backfill')
 					) {
 						frappe.show_alert({
 							message: __(
-								'{0}: stop requested — finishing current visit, then halting… ({1} processed)',
+								'{0}: stop requested — finishing current batch, then halting… ({1} processed)',
 								[jobKey, s.processed || 0]
 							),
 							indicator: 'orange',

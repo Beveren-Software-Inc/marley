@@ -670,6 +670,63 @@ def start_missing_visit_notes_backfill(patient=None, file_no=None, limit=0) -> d
 	}
 
 
+@frappe.whitelist()
+def stop_missing_visit_notes_backfill() -> dict:
+	"""Request stop of the Last Clean missing-visit-notes backfill job.
+
+	The batch worker checks ``_stop_requested(JOB)`` at the top of every batch, so
+	the batch that is currently running finishes its 200 visits and then no
+	further batch is queued.
+	"""
+	from healthcare.api.data_migration_jobs import (
+		_job_appears_active,
+		_job_progress_key,
+		_request_stop,
+		_set_progress,
+	)
+
+	_require_admin()
+	job = JOB
+	# Always set the stop flag. The Redis lock can disappear (worker recycle / expiry)
+	# while RQ is still creating notes — refusing here left the job unstoppable.
+	_request_stop(job)
+	prev = frappe.cache().get_value(_job_progress_key(job)) or {}
+	_set_progress(
+		job,
+		cint(prev.get("processed") or 0),
+		stop_requested=True,
+		done=False,
+		**{
+			k: prev.get(k)
+			for k in prev
+			if k
+			not in (
+				"processed",
+				"done",
+				"error",
+				"stop_requested",
+				"stopped",
+				"updated_at",
+			)
+		},
+	)
+	if not _job_appears_active(job) and not prev:
+		return {
+			"ok": True,
+			"message": _(
+				"Stop signal sent. No active job lock was found — if a worker is still "
+				"creating Clinical Notes, it will halt after the current batch."
+			),
+		}
+	return {
+		"ok": True,
+		"message": _(
+			"Stop requested. The missing visit notes job will halt after the current "
+			"batch (no further batches will be queued)."
+		),
+	}
+
+
 def process_missing_visit_notes_backfill_batch(offset: int = 0) -> None:
 	"""Create notes in batches by re-querying currently-missing visits each time.
 

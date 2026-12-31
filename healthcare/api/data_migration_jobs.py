@@ -109,10 +109,12 @@ def _job_appears_active(job: str) -> bool:
 
 
 def _request_stop(job: str) -> None:
-	frappe.cache().set_value(_job_stop_key(job), 1, expires_in_sec=JOB_LOCK_SECONDS)
-	# Commit so background workers see this on the next DB read / after their commit.
+	# DB first: set_global() -> set_default() calls frappe.clear_cache(), which would
+	# wipe the Redis stop key if it were written before this. Commit so background
+	# workers see the flag on their next DB read / after their commit.
 	frappe.db.set_global(_job_stop_global_key(job), "1")
 	frappe.db.commit()
+	frappe.cache().set_value(_job_stop_key(job), 1, expires_in_sec=JOB_LOCK_SECONDS)
 
 
 def _clear_stop_request(job: str) -> None:
@@ -120,16 +122,17 @@ def _clear_stop_request(job: str) -> None:
 	frappe.db.set_global(_job_stop_global_key(job), None)
 
 
-def _read_global_flag(key: str) -> bool:
+def _read_global_flag(key: str, parents: tuple[str, ...] = ("__default",)) -> bool:
 	"""Read tabDefaultValue directly so RQ workers are not stuck on a stale defaults cache."""
+	placeholders = ", ".join(["%s"] * len(parents))
 	row = frappe.db.sql(
-		"""
+		f"""
 		SELECT defvalue
 		FROM `tabDefaultValue`
-		WHERE defkey = %s AND parent = %s
+		WHERE defkey = %s AND parent IN ({placeholders})
 		LIMIT 1
 		""",
-		(key, "__default"),
+		(key, *parents),
 	)
 	if not row:
 		return False
@@ -139,7 +142,8 @@ def _read_global_flag(key: str) -> bool:
 def _stop_requested(job: str) -> bool:
 	if frappe.cache().get_value(_job_stop_key(job)):
 		return True
-	return _read_global_flag(_job_stop_global_key(job))
+	# set_global() stores with parent '__global'; keep '__default' for older rows.
+	return _read_global_flag(_job_stop_global_key(job), ("__global", "__default"))
 
 
 def _job_is_marked_running(job: str) -> bool:
