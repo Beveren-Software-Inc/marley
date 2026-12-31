@@ -12,7 +12,12 @@ Psychologist Note when:
   • legacy old_visit_type_ is 7 (Oracle psychology visit type), or
   • visit practitioner / cr_id resolves to a psychologist.
 
-Skips Daily Auto / Pharmacy / Medical Report visit types (same as Patient 360).
+Skips non-clinical visit types — Pharmacy, Medical Report, Payment Only,
+Discharge and Daily Auto Visits — matched by Patient Visit Type link/label and by
+legacy Oracle ``old_visit_type_`` code (5 Medical Report, 6 Pharmacy, 9 Payment
+Only, 10 Discharge, 11 Daily Auto Visit). Legacy visits usually have an empty
+``visit_type`` and only the code, so the code filter is what keeps them out.
+Rejected in SQL (never selected) *and* re-checked per visit.
 Never creates a second note for a visit that already has any linked note
 (Patient Visit ref or VISIT_00_01_HISTORY key match).
 """
@@ -55,9 +60,21 @@ EXCLUDED_VISIT_TYPE_LABELS = frozenset(
 		"medical report",
 		"medical report visit",
 		"daily auto visit",
+		"daily auto visits",
 		"auto visit",
+		"payment",
+		"payment only",
+		"payment note",
+		"payment notes",
+		"payment visit",
+		"discharge",
+		"discharge visit",
+		"discharge visits",
 	}
 )
+# Oracle VISIT_TYPE_NUM values that never get a Clinical Note.
+# 5 Medical Report, 6 Pharmacy, 9 Payment Only, 10 Discharge, 11 Daily Auto Visit.
+EXCLUDED_VISIT_TYPE_LEGACY_CODES = frozenset({"5", "6", "9", "10", "11"})
 
 
 def _require_admin() -> None:
@@ -106,7 +123,10 @@ def _visit_type_maps() -> tuple[dict[str, str], dict[str, str]]:
 
 
 def _excluded_visit_type_names() -> list[str]:
-	"""Patient Visit Type link names to skip in SQL (Pharmacy / Medical Report / Daily Auto)."""
+	"""Patient Visit Type link names to skip in SQL.
+
+	Pharmacy / Medical Report / Payment Only / Discharge / Daily Auto Visit.
+	"""
 	cache = frappe.flags.setdefault("_missing_visit_notes_type_maps", {})
 	if cache.get("excluded_names") is not None:
 		return cache["excluded_names"]
@@ -127,6 +147,56 @@ def _excluded_visit_type_names() -> list[str]:
 	return out
 
 
+def _excluded_visit_type_legacy_codes() -> list[str]:
+	"""Legacy ``old_visit_type_`` codes to skip in SQL.
+
+	Most imported visits have no ``visit_type`` link at all, only the Oracle
+	number, so the label/link filter alone lets them through.
+	"""
+	cache = frappe.flags.setdefault("_missing_visit_notes_type_maps", {})
+	if cache.get("excluded_codes") is not None:
+		return cache["excluded_codes"]
+	labels, legacy = _visit_type_maps()
+	codes = set(EXCLUDED_VISIT_TYPE_LEGACY_CODES)
+	for code, name in legacy.items():
+		label = labels.get(name) or name
+		if _normalize_label(label) in EXCLUDED_VISIT_TYPE_LABELS:
+			codes.add(code)
+	out = sorted(c for c in codes if c)
+	cache["excluded_codes"] = out
+	return out
+
+
+def _excluded_visit_type_sql() -> tuple[str, list[Any]]:
+	"""WHERE fragment + params that drop non-clinical visit types.
+
+	Three guards so SQL selection and the per-visit guard agree (a mismatch makes
+	the batch skip a visit it will re-select forever):
+	  • visit_type link name (``Patient Visit Type``)
+	  • visit_type free text — lower/trimmed, commas stripped ("Medical Report,")
+	  • legacy ``old_visit_type_`` Oracle code (decimal suffix tolerated)
+	"""
+	names = _excluded_visit_type_names()
+	codes = _excluded_visit_type_legacy_codes()
+	labels = sorted(EXCLUDED_VISIT_TYPE_LABELS)
+	name_ph = ", ".join(["%s"] * len(names)) if names else "%s"
+	label_ph = ", ".join(["%s"] * len(labels)) if labels else "%s"
+	code_ph = ", ".join(["%s"] * len(codes)) if codes else "%s"
+	fragment = (
+		f"  AND IFNULL(pv.visit_type, '') NOT IN ({name_ph})\n"
+		"  AND REPLACE(LOWER(TRIM(IFNULL(pv.visit_type, ''))), ',', '')"
+		f" NOT IN ({label_ph})\n"
+		"  AND SUBSTRING_INDEX(IFNULL(pv.old_visit_type_, ''), '.', 1)"
+		f" NOT IN ({code_ph})\n"
+	)
+	params: list[Any] = [
+		*(names or [DAILY_AUTO_VISIT_TYPE]),
+		*(labels or ["\x00"]),
+		*(codes or ["0"]),
+	]
+	return fragment, params
+
+
 def _visit_type_label(visit: dict) -> str:
 	labels, legacy = _visit_type_maps()
 	link = (visit.get("visit_type") or "").strip()
@@ -142,6 +212,9 @@ def _visit_type_label(visit: dict) -> str:
 def _is_excluded_visit_type(visit: dict) -> bool:
 	visit_type = (visit.get("visit_type") or "").strip()
 	if visit_type == DAILY_AUTO_VISIT_TYPE:
+		return True
+	legacy_code = _clean_legacy_code(visit.get("old_visit_type_"))
+	if legacy_code and legacy_code in set(_excluded_visit_type_legacy_codes()):
 		return True
 	excluded = set(_excluded_visit_type_names())
 	if visit_type in excluded:
@@ -318,9 +391,7 @@ def _iter_missing_visit_names(patient: str | None = None, limit: int = 0) -> lis
 
 	Uses a temp table of noted visit ids + LEFT JOIN (NOT EXISTS was multi-hour).
 	"""
-	excluded = _excluded_visit_type_names()
-	placeholders = ", ".join(["%s"] * len(excluded)) if excluded else "%s"
-	params: list[Any] = list(excluded) if excluded else [DAILY_AUTO_VISIT_TYPE]
+	type_sql, params = _excluded_visit_type_sql()
 	patient_sql = ""
 	if patient:
 		patient_sql = " AND pv.patient = %s"
@@ -337,8 +408,7 @@ def _iter_missing_visit_names(patient: str | None = None, limit: int = 0) -> lis
 		WHERE IFNULL(pv.docstatus, 0) < 2
 		  AND IFNULL(pv.status, '') != 'Cancelled'
 		  AND IFNULL(pv.patient, '') != ''
-		  AND IFNULL(pv.visit_type, '') NOT IN ({placeholders})
-		  AND n.visit_id IS NULL
+{type_sql}		  AND n.visit_id IS NULL
 		  {patient_sql}
 		ORDER BY pv.encounter_date ASC, pv.name ASC
 		{limit_sql}
@@ -410,8 +480,9 @@ def _build_preview_payload(patient: str | None = None, limit: int = 0) -> dict:
 			"Creates one Clinical Note per missing clinical Patient Visit from "
 			"encounter_comment (blank allowed). Default Doctor Progress Note; "
 			"Psychology visit type / legacy code 7 / psychologist practitioner → "
-			"Psychologist Note. Skips Daily Auto, Pharmacy, Medical Report, and "
-			"any visit that already has a linked note."
+			"Psychologist Note. Skips Pharmacy (6), Medical Report (5), Payment "
+			"Only (9), Discharge (10), Daily Auto Visit (11) — by visit type or "
+			"legacy code — and any visit that already has a linked note."
 		),
 	}
 	frappe.cache().set_value(_preview_result_cache_key(), payload, expires_in_sec=7200)
@@ -596,9 +667,7 @@ def _create_note_for_visit(visit_name: str) -> dict:
 
 def _count_missing_visits(patient: str | None = None) -> int:
 	"""Fast COUNT via the same temp-table anti-join as listing."""
-	excluded = _excluded_visit_type_names()
-	placeholders = ", ".join(["%s"] * len(excluded)) if excluded else "%s"
-	params: list[Any] = list(excluded) if excluded else [DAILY_AUTO_VISIT_TYPE]
+	type_sql, params = _excluded_visit_type_sql()
 	patient_sql = ""
 	if patient:
 		patient_sql = " AND pv.patient = %s"
@@ -614,8 +683,7 @@ def _count_missing_visits(patient: str | None = None) -> int:
 			WHERE IFNULL(pv.docstatus, 0) < 2
 			  AND IFNULL(pv.status, '') != 'Cancelled'
 			  AND IFNULL(pv.patient, '') != ''
-			  AND IFNULL(pv.visit_type, '') NOT IN ({placeholders})
-			  AND n.visit_id IS NULL
+{type_sql}			  AND n.visit_id IS NULL
 			  {patient_sql}
 			""",
 			tuple(params),
