@@ -3765,9 +3765,9 @@ def upload_public_file():
 @frappe.whitelist()
 def get_patient_visits(search=None, patient=None, limit=20, cost_center=None):
 	from healthcare.api.common import resolve_cost_center_filter
-	from healthcare.api.daily_patient_visit import DAILY_AUTO_VISIT_TYPE
+	from healthcare.api.daily_patient_visit import exclude_daily_auto_visits
 
-	filters = {"docstatus": ["!=", 2], "visit_type": ["!=", DAILY_AUTO_VISIT_TYPE]}
+	filters = exclude_daily_auto_visits({"docstatus": ["!=", 2]})
 	resolved_cc = resolve_cost_center_filter(cost_center)
 	if resolved_cc is False:
 		return []

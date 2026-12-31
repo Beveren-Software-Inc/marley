@@ -90,9 +90,9 @@ def get_patient_visits(
 	:param to_date: Filter visits up to this date (YYYY-MM-DD)
 	"""
 	from healthcare.api.common import apply_cost_center_scope_to_filters
-	from healthcare.api.daily_patient_visit import DAILY_AUTO_VISIT_TYPE
+	from healthcare.api.daily_patient_visit import exclude_daily_auto_visits
 
-	filters = {"visit_type": ["!=", DAILY_AUTO_VISIT_TYPE]}
+	filters = exclude_daily_auto_visits({})
 
 	if apply_cost_center_scope_to_filters(filters):
 		return []
@@ -300,9 +300,9 @@ def get_patient_visits_full(search=None, patient=None, practitioner=None, from_d
 
 	filters = [["docstatus", "!=", 2]]
 	# Daily Auto Visit is a billing day charge — never list it as a clinical visit.
-	from healthcare.api.daily_patient_visit import DAILY_AUTO_VISIT_TYPE
+	from healthcare.api.daily_patient_visit import exclude_daily_auto_visits
 
-	filters.append(["visit_type", "!=", DAILY_AUTO_VISIT_TYPE])
+	exclude_daily_auto_visits(filters)
 	# Navbar branch (cost_center) + User Permission scope — same resolver as pickers.
 	resolved_cc = resolve_cost_center_filter(cost_center)
 	if resolved_cc is False:
@@ -733,11 +733,12 @@ def update_patient_visit_status(visit_name, action, doc_name=None):
 @frappe.whitelist()
 def create_invoice(reference_doctype: str, reference_name: str):
     """
-    Create a Sales Invoice combining all Sales Orders linked to a Patient Visit or Inpatient Admission.
+    Create a Sales Invoice combining all Sales Orders linked to a Patient Visit, Inpatient Admission
+    or Daily Auto Visit.
     
     Args:
-        reference_doctype: Either "Patient Visit" or "Inpatient Admission"
-        reference_name: Name of the Patient Visit or Inpatient Admission document
+        reference_doctype: "Patient Visit", "Inpatient Admission" or "Daily Auto Visit"
+        reference_name: Name of that document
     
     Returns:
         dict: Dictionary containing invoice name and status
@@ -746,21 +747,28 @@ def create_invoice(reference_doctype: str, reference_name: str):
         frappe.throw(_("Reference Doctype and Reference Name are required"))
     
     # Validate reference doctype
-    allowed_doctypes = ["Patient Visit", "Inpatient Admission"]
+    allowed_doctypes = ["Patient Visit", "Inpatient Admission", "Daily Auto Visit"]
     if reference_doctype not in allowed_doctypes:
-        frappe.throw(_("Reference Doctype must be either Patient Visit or Inpatient Admission"))
+        frappe.throw(_("Reference Doctype must be Patient Visit, Inpatient Admission or Daily Auto Visit"))
     
     # Check if reference document exists
     if not frappe.db.exists(reference_doctype, reference_name):
         frappe.throw(_("{0} {1} does not exist").format(reference_doctype, reference_name))
     
     reference_doc = frappe.get_doc(reference_doctype, reference_name)
+    # A Daily Auto Visit copied from an old Patient Visit may still have documents on that visit.
+    reference_types = [reference_doctype]
+    reference_names = [reference_name]
+    if reference_doctype == "Daily Auto Visit" and reference_doc.patient_visit:
+        reference_types.append("Patient Visit")
+        reference_names.append(reference_doc.patient_visit)
+
     # Find all Sales Orders with this reference
     sales_orders = frappe.get_all(
         "Sales Order",
         filters={
-            "custom_reference_type": reference_doctype,
-            "custom_reference_name": reference_name,
+            "custom_reference_type": ["in", reference_types],
+            "custom_reference_name": ["in", reference_names],
             "docstatus": 1,
             "status": ["not in", ["Closed", "Completed"]],
             "per_billed": ["<", 100],
@@ -776,8 +784,8 @@ def create_invoice(reference_doctype: str, reference_name: str):
     existing_invoice = frappe.db.exists(
         "Sales Invoice",
         {
-            "custom_reference_type": reference_doctype,
-            "custom_reference_name": reference_name,
+            "custom_reference_type": ["in", reference_types],
+            "custom_reference_name": ["in", reference_names],
             "docstatus": 0  # Draft invoice
         }
     )
@@ -823,6 +831,10 @@ def create_invoice(reference_doctype: str, reference_name: str):
         if hasattr(reference_doc, "patient_name"):
             invoice.custom_patient_name = reference_doc.patient_name
     
+    if reference_doctype == "Daily Auto Visit":
+        invoice.patient = reference_doc.patient
+        invoice.custom_patient_name = reference_doc.patient_name
+
     # Set inpatient admission specific fields if applicable
     if reference_doctype == "Inpatient Admission":
         invoice.custom_inpatient_admission = reference_name

@@ -658,128 +658,148 @@ def get_iop_balances(patient=None, from_date=None, to_date=None):
 DAILY_AUTO_VISIT_TYPE = "Daily Auto Visit"
 
 
-def _sales_invoices_for_reference(reference_type, reference_name):
-    inv_filters = _sales_invoice_filters_for_reference(
-        reference_type, reference_name, submitted_only=True
+def _daily_auto_visit_days(patient=None, from_date=None, to_date=None):
+    """Charged days: Daily Auto Visit records, plus old Patient Visit days not copied to one yet."""
+
+    def filters_for(date_field):
+        filters = {"patient": patient} if patient else {}
+        if from_date and to_date:
+            filters[date_field] = ["between", [from_date, to_date]]
+        elif from_date:
+            filters[date_field] = [">=", from_date]
+        elif to_date:
+            filters[date_field] = ["<=", to_date]
+        return filters
+
+    days = frappe.get_all(
+        "Daily Auto Visit",
+        filters=filters_for("charge_date"),
+        fields=["name", "patient", "patient_name", "charge_date as visit_date", "cost_center", "patient_visit"],
     )
-    invoices = frappe.get_all(
-        "Sales Invoice",
-        filters=inv_filters,
-        fields=["name", "grand_total", "outstanding_amount", "posting_date", "status"],
-    )
-    if not invoices:
-        invoices = frappe.get_all(
-            "Sales Invoice",
+    for day in days:
+        day.reference_doctype = "Daily Auto Visit"
+    copied = {day.patient_visit for day in days if day.patient_visit}
+
+    for visit in frappe.get_all(
+        "Patient Visit",
+        filters={"visit_type": DAILY_AUTO_VISIT_TYPE, **filters_for("encounter_date")},
+        fields=[
+            "name",
+            "patient",
+            "patient_name",
+            "encounter_date as visit_date",
+            "cost_center",
+            "practitioner",
+            "practitioner_name",
+        ],
+    ):
+        if visit.name not in copied:
+            visit.reference_doctype = "Patient Visit"
+            days.append(visit)
+    return days
+
+
+def _documents_by_day(doctype, days, fields, extra_filters=None):
+    """Submitted orders or invoices of each day, read once for all days.
+
+    A day's documents may still point at the old Patient Visit it was copied from.
+    """
+    day_of = {}
+    for day in days:
+        day_of[(day.reference_doctype, day.name)] = day.name
+        if day.get("patient_visit"):
+            day_of[("Patient Visit", day.patient_visit)] = day.name
+
+    found = {}
+    for reference_type in ("Daily Auto Visit", "Patient Visit"):
+        names = [name for (doctype_, name) in day_of if doctype_ == reference_type]
+        if not names:
+            continue
+        for row in frappe.get_all(
+            doctype,
             filters={
-                "custom_reference_name": reference_name,
+                "custom_reference_type": reference_type,
+                "custom_reference_name": ["in", names],
                 "docstatus": 1,
+                **(extra_filters or {}),
             },
-            fields=["name", "grand_total", "outstanding_amount", "posting_date", "status"],
-        )
-    return invoices
-
-
-def _patient_visit_balance_row(visit, *, include_uninvoiced_orders=False):
-    from healthcare.api.sales_order import _pending_billable_sales_order_names
-
-    invoices = _sales_invoices_for_reference("Patient Visit", visit.name)
-
-    total_amount = sum(flt(inv.grand_total) for inv in invoices)
-    total_paid = sum(flt(inv.grand_total) - flt(inv.outstanding_amount) for inv in invoices)
-    outstanding = sum(flt(inv.outstanding_amount) for inv in invoices)
-    uninvoiced_amount = 0.0
-    pending_sales_order_names = []
-
-    if include_uninvoiced_orders:
-        pending_sales_order_names = _pending_billable_sales_order_names(
-            "Patient Visit",
-            visit.name,
-            patient=visit.patient,
-        )
-        for so_name in pending_sales_order_names:
-            uninvoiced_amount += flt(frappe.db.get_value("Sales Order", so_name, "grand_total"))
-        total_amount += uninvoiced_amount
-        outstanding += uninvoiced_amount
-
-    if total_amount <= 0 and not pending_sales_order_names:
-        return None
-
-    today = frappe.utils.today()
-    days_overdue = 0
-    last_invoice_date = None
-    if invoices:
-        last_invoice = max(invoices, key=lambda x: x.posting_date or "")
-        last_invoice_date = last_invoice.posting_date
-        if flt(last_invoice.outstanding_amount) > 0:
-            days_overdue = frappe.utils.date_diff(today, last_invoice.posting_date)
-    elif outstanding > 0 and visit.encounter_date:
-        days_overdue = max(0, frappe.utils.date_diff(today, visit.encounter_date))
-
-    latest_invoice_name = None
-    if invoices:
-        latest_invoice_name = max(invoices, key=lambda x: x.posting_date or "").name
-
-    row = {
-        "visit_id": visit.name,
-        "patient_name": visit.patient_name,
-        "patient_id": visit.patient,
-        "visit_date": visit.encounter_date if visit.encounter_date else "",
-        "practitioner": visit.practitioner,
-        "practitioner_name": visit.get("practitioner_name"),
-        "cost_center": visit.get("cost_center"),
-        "latest_invoice_name": latest_invoice_name,
-        "total_amount": total_amount,
-        "total_paid": total_paid,
-        "outstanding_amount": outstanding,
-        "days_overdue": max(0, days_overdue),
-        "last_invoice_date": last_invoice_date,
-    }
-    if include_uninvoiced_orders:
-        row["pending_sales_order_names"] = pending_sales_order_names
-        row["uninvoiced_amount"] = uninvoiced_amount
-    return row
+            fields=[*fields, "name", "grand_total", "custom_reference_type", "custom_reference_name"],
+            order_by="creation desc",
+        ):
+            found.setdefault(day_of[(reference_type, row.custom_reference_name)], []).append(row)
+    return found
 
 
 @frappe.whitelist()
 def get_daily_auto_visit_balances(patient=None, from_date=None, to_date=None):
     """Daily Auto Visit balances (includes submitted sales orders not yet invoiced)."""
-    visit_filters = {"visit_type": DAILY_AUTO_VISIT_TYPE}
-    if patient:
-        visit_filters["patient"] = patient
-    if from_date and to_date:
-        visit_filters["encounter_date"] = ["between", [from_date, to_date]]
-    elif from_date:
-        visit_filters["encounter_date"] = [">=", from_date]
-    elif to_date:
-        visit_filters["encounter_date"] = ["<=", to_date]
+    from healthcare.api.common import fill_missing_practitioner_names, get_permitted_cost_centers
+    from healthcare.api.sales_order import _sales_order_has_remaining_to_invoice
 
-    visits = frappe.get_all(
-        "Patient Visit",
-        filters=visit_filters,
-        fields=[
-            "name",
-            "patient",
-            "patient_name",
-            "encounter_date",
-            "practitioner",
-            "practitioner_name",
-            "status",
-            "cost_center",
-        ],
-    )
+    days = _daily_auto_visit_days(patient, from_date, to_date)
+    if not days:
+        return []
 
+    invoices_by_day = _documents_by_day("Sales Invoice", days, ["outstanding_amount", "posting_date"])
+    permitted_cc = get_permitted_cost_centers()
+    orders_by_day = {}
+    if permitted_cc is None or permitted_cc:
+        orders_by_day = _documents_by_day(
+            "Sales Order",
+            days,
+            [],
+            {"cost_center": ["in", permitted_cc]} if permitted_cc is not None else None,
+        )
+
+    today = frappe.utils.today()
     balances = []
-    for visit in visits:
-        row = _patient_visit_balance_row(visit, include_uninvoiced_orders=True)
-        if row:
-            balances.append(row)
+    for day in days:
+        invoices = invoices_by_day.get(day.name, [])
+        pending = [
+            order
+            for order in orders_by_day.get(day.name, [])
+            if _sales_order_has_remaining_to_invoice(frappe.get_doc("Sales Order", order.name))
+        ]
+        uninvoiced_amount = sum(flt(order.grand_total) for order in pending)
+        invoiced_amount = sum(flt(inv.grand_total) for inv in invoices)
+        invoice_outstanding = sum(flt(inv.outstanding_amount) for inv in invoices)
+        total_amount = invoiced_amount + uninvoiced_amount
+        outstanding = invoice_outstanding + uninvoiced_amount
+        if total_amount <= 0 and not pending:
+            continue
 
-    from healthcare.api.common import fill_missing_practitioner_names
+        latest = max(invoices, key=lambda inv: str(inv.posting_date or "")) if invoices else None
+        days_overdue = 0
+        if latest:
+            if flt(latest.outstanding_amount) > 0:
+                days_overdue = frappe.utils.date_diff(today, latest.posting_date)
+        elif outstanding > 0 and day.visit_date:
+            days_overdue = frappe.utils.date_diff(today, day.visit_date)
 
-    fill_missing_practitioner_names(
-        balances, {"practitioner": "practitioner_name"}
-    )
+        balances.append(
+            {
+                "visit_id": day.name,
+                "reference_doctype": day.reference_doctype,
+                "patient_name": day.patient_name,
+                "patient_id": day.patient,
+                "visit_date": day.visit_date or "",
+                "practitioner": day.get("practitioner"),
+                "practitioner_name": day.get("practitioner_name"),
+                "cost_center": day.cost_center,
+                "latest_invoice_name": latest.name if latest else None,
+                "invoice_reference_type": latest.custom_reference_type if latest else None,
+                "invoice_reference_name": latest.custom_reference_name if latest else None,
+                "total_amount": total_amount,
+                "total_paid": invoiced_amount - invoice_outstanding,
+                "outstanding_amount": outstanding,
+                "days_overdue": max(0, days_overdue),
+                "last_invoice_date": latest.posting_date if latest else None,
+                "pending_sales_order_names": [order.name for order in pending],
+                "uninvoiced_amount": uninvoiced_amount,
+            }
+        )
 
+    fill_missing_practitioner_names(balances, {"practitioner": "practitioner_name"})
     balances.sort(key=lambda x: (-x["outstanding_amount"], -x["days_overdue"]))
     return balances
 

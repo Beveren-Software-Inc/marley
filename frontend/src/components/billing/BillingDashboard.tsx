@@ -543,7 +543,7 @@ export const BillingDashboard = ({ patient, admission, visit }: BillingDashboard
   /** Open the Sales Invoice slide-over (latest known invoice or first match for this visit/admission). */
   const openInvoiceForHealthcareReference = async (
     referenceId: string,
-    referenceType: 'Inpatient Admission' | 'Patient Visit',
+    referenceType: 'Inpatient Admission' | 'Patient Visit' | 'Daily Auto Visit',
     preferredInvoiceName?: string | null
   ) => {
     try {
@@ -846,10 +846,13 @@ const handleMakePayment = async (
     }
   }
 
-  const handleCreateInvoiceForDailyVisit = async (visitId: string) => {
+  const handleCreateInvoiceForDailyVisit = async (
+    visitId: string,
+    referenceDoctype?: 'Patient Visit' | 'Daily Auto Visit'
+  ) => {
     try {
       setLoadingInvoices(visitId)
-      const result = await createInvoiceForVisit(visitId)
+      const result = await createInvoiceForVisit(visitId, referenceDoctype)
       toast.success(result.message || `Invoice ${result.sales_invoice} created`)
       setSalesInvoiceDetailName(result.sales_invoice)
       loadDailyAutoVisitBalances()
@@ -2353,7 +2356,7 @@ const handleMakePayment = async (
                         <span className={`text-xs px-2 py-0.5 rounded-full ${status.badge}`}>{status.label}</span>
                       </div>
                       <div className="grid grid-cols-2 md:grid-cols-5 gap-3 text-sm">
-                        <div><p className="text-xs text-slate-400">Visit ID</p><p className="text-slate-700 font-mono text-xs">{balance.visit_id}</p></div>
+                        <div><p className="text-xs text-slate-400">Daily Visit No</p><p className="text-slate-700 font-mono text-xs">{balance.visit_id}</p></div>
                         <div><p className="text-xs text-slate-400">Visit Date</p><p className="text-slate-700">{balance.visit_date}</p></div>
                         <div><p className="text-xs text-slate-400">Doctor</p><p className="text-slate-700">{balance.practitioner_name || balance.practitioner || '—'}</p></div>
                         <div><p className="text-xs text-slate-400">Branch</p><p className="text-slate-700">{balance.cost_center || '—'}</p></div>
@@ -2394,7 +2397,7 @@ const handleMakePayment = async (
                     {needsInvoice ? (
                       <button
                         type="button"
-                        onClick={() => void handleCreateInvoiceForDailyVisit(balance.visit_id)}
+                        onClick={() => void handleCreateInvoiceForDailyVisit(balance.visit_id, balance.reference_doctype)}
                         disabled={isLoading}
                         className="text-xs text-primary hover:underline flex items-center gap-1 disabled:opacity-50 disabled:cursor-not-allowed"
                       >
@@ -2407,7 +2410,7 @@ const handleMakePayment = async (
                         onClick={() =>
                           void openInvoiceForHealthcareReference(
                             balance.visit_id,
-                            'Patient Visit',
+                            balance.reference_doctype || 'Patient Visit',
                             balance.latest_invoice_name
                           )
                         }
@@ -2432,10 +2435,10 @@ const handleMakePayment = async (
                       <button
                         onClick={() =>
                           handleMakePayment(
-                            balance.visit_id,
+                            balance.invoice_reference_name || balance.visit_id,
                             balance.patient_name,
                             balance.outstanding_amount,
-                            'Patient Visit',
+                            balance.invoice_reference_type || 'Patient Visit',
                             balance.patient_id
                           )
                         }

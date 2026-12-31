@@ -2,7 +2,7 @@ import { useEffect, useMemo, useRef, useState } from 'react'
 import { CalendarClock, ClipboardList, Settings, Eye, EyeOff, CalendarRange, X, Play, RefreshCw } from 'lucide-react'
 import { toast } from '../../hooks/useToast'
 import { useCareContext } from '../../providers/CareContextProvider'
-import { PatientVisitList } from './PatientVisitList'
+import { DailyAutoVisitRecordList } from './DailyAutoVisitRecordList'
 import { DailyPatientVisitSetupDetailPanel } from './DailyPatientVisitSetupDetailPanel'
 import { EditDailyPatientVisitSetupModal } from './EditDailyPatientVisitSetupModal'
 import { PortalActionsMenu } from '../ui/PortalActionsMenu'
@@ -56,7 +56,7 @@ const CARDS = [
   {
     id: 'visits',
     title: 'Daily Auto Visits',
-    desc: 'Patient visits with Visit Type: Daily Auto Visit',
+    desc: 'Daily charges created from the setups',
     icon: ClipboardList,
   },
 ] as const
@@ -1023,16 +1023,14 @@ export const DailyAutoVisitView = ({ patient }: DailyAutoVisitViewProps) => {
           <div className="mb-3">
             <h3 className="text-sm font-semibold text-emerald-950">Daily Auto Visits</h3>
             <p className="text-xs text-slate-500 mt-0.5">
-              Shows Patient Visits where Visit Type is Daily Auto Visit.
+              One record for each charged day. These are not patient visits.
               {effectivePatient ? ` Filtered to ${effectivePatientLabel}.` : ''}
             </p>
           </div>
-          <PatientVisitList
+          <DailyAutoVisitRecordList
             patient={effectivePatient}
+            costCenter={userCostCenter || undefined}
             refreshKey={refreshKey}
-            visitType="Daily Auto Visit"
-            hideLabPharmacyAmounts
-            defaultShowFilters
           />
         </section>
       )}

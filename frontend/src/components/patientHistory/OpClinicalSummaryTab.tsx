@@ -24,6 +24,7 @@ import {
   type ClinicalSummaryExportMode,
 } from '../../utils/clinicalSummaryExport'
 import { toast } from '../../hooks/useToast'
+import { useCareContext } from '../../providers/CareContextProvider'
 import { htmlToPlainText } from '../../utils/htmlToPlainText'
 import { formatDoseAndUom } from '../../utils/medicationOrderDisplayUtils'
 
@@ -149,6 +150,7 @@ function EpisodePanel({ episode }: { episode: OpClinicalEpisode }) {
 /** Outpatient clinical history: date → progress note + prescription, visit by visit. */
 export function OpClinicalSummaryTab({ patient, onPatientSelect }: OpClinicalSummaryTabProps) {
   const { listingProps } = usePatientHistoryListingOpener(patient)
+  const { userCostCenter } = useCareContext()
   const handlePatient = onPatientSelect ?? (() => {})
   const [timeline, setTimeline] = useState<OpClinicalTimeline | null>(null)
   const [loading, setLoading] = useState(true)
@@ -162,7 +164,7 @@ export function OpClinicalSummaryTab({ patient, onPatientSelect }: OpClinicalSum
     setLoading(true)
     setError(null)
     setOpenIndex(0)
-    fetchOpClinicalTimeline(patient)
+    fetchOpClinicalTimeline(patient, userCostCenter)
       .then((data) => {
         if (cancelled) return
         setTimeline(data)
@@ -181,7 +183,7 @@ export function OpClinicalSummaryTab({ patient, onPatientSelect }: OpClinicalSum
     return () => {
       cancelled = true
     }
-  }, [patient])
+  }, [patient, userCostCenter])
 
   const episodes = timeline?.episodes || []
   const openEpisode = episodes[openIndex] || null

@@ -18,6 +18,7 @@ from frappe.utils import cint, flt, getdate
 
 from healthcare.api.daily_patient_visit import (
 	DAILY_AUTO_VISIT_DOCTYPE,
+	DAILY_AUTO_VISIT_LEGACY_CODE,
 	DAILY_AUTO_VISIT_TYPE,
 	get_or_create_daily_session_charge_item,
 )
@@ -700,3 +701,227 @@ def process_delete_legacy_daily_auto_visits_batch(offset: int = 0):
 def run_delete_legacy_daily_auto_visits(patient=None, file_no=None, limit=0):
 	"""Backward-compatible sync entry — prefer start_delete_legacy_daily_auto_visits."""
 	return start_delete_legacy_daily_auto_visits(patient=patient, file_no=file_no, limit=limit)
+
+
+# ── Old system auto visits (visit type code 11) ─────────────────────────────
+# These have no visit type in ERPNext, only the old code. The copy leaves the old
+# visit and everything linked to it untouched; the delete is a separate job.
+
+CODE11_COPY_JOB = "daily_auto_visit_code11_copy"
+CODE11_DELETE_JOB = "daily_auto_visit_code11_delete"
+
+# Records that commonly point at an old visit. A visit used by any of them is kept.
+CODE11_LINKS = (
+	("Clinical Note", "reference_document"),
+	("Clinical Note", "reference_name"),
+	("Service Request", "patient_visit"),
+	("Service Request", "order_group"),
+	("IP Service", "patient_visit"),
+	("Lab Test", "patient_visit"),
+	("Legacy Sales Transactions", "patient_visit"),
+	("Sales Order", "custom_base_reference_name"),
+	("Sales Order", "custom_reference_name"),
+	("Sales Invoice", "custom_base_reference_name"),
+	("Sales Invoice", "custom_reference_name"),
+)
+
+
+def _code11_visit_names(patient: str | None = None) -> list[str]:
+	filters = {
+		"old_visit_type_": DAILY_AUTO_VISIT_LEGACY_CODE,
+		"visit_type": ["!=", DAILY_AUTO_VISIT_TYPE],
+		"docstatus": ["!=", 2],
+	}
+	if patient:
+		filters["patient"] = patient
+	return frappe.get_all(
+		"Patient Visit", filters=filters, pluck="name", order_by="encounter_date asc, creation asc"
+	)
+
+
+def _code11_copies(names: list[str]) -> dict[str, str]:
+	"""Old visit → its Daily Auto Visit copy."""
+	wanted = set(names)
+	rows = frappe.get_all(
+		DAILY_AUTO_VISIT_DOCTYPE,
+		filters={"patient_visit": ["is", "set"]},
+		fields=["name", "patient_visit"],
+	)
+	return {row.patient_visit: row.name for row in rows if row.patient_visit in wanted}
+
+
+def _code11_visits_in_use(names: list[str]) -> set[str]:
+	"""Visits that other records still point at."""
+	used: set[str] = set()
+	if not names:
+		return used
+	# These columns have no index, so each table is read once for all names.
+	for doctype, fieldname in CODE11_LINKS:
+		if frappe.db.has_column(doctype, fieldname):
+			used.update(
+				frappe.get_all(
+					doctype, filters={fieldname: ["in", names]}, pluck=fieldname, distinct=True
+				)
+			)
+	return used
+
+
+def _code11_patient(file_no: str | None) -> str | None:
+	"""Blank means all patients; an unknown file number must never fall back to all."""
+	file_no = (file_no or "").strip()
+	if not file_no:
+		return None
+	patient = _resolve_patient(None, file_no)
+	if not patient:
+		frappe.throw(_("Patient file {0} not found.").format(file_no))
+	return patient
+
+
+@frappe.whitelist()
+def preview_code11_auto_visits(file_no: str | None = None):
+	"""Counts shown before either code 11 button starts its job."""
+	from healthcare.api.data_migration_jobs import _require_admin
+
+	_require_admin()
+	_ensure_dav_doctype()
+	patient = _code11_patient(file_no)
+	names = _code11_visit_names(patient)
+	copied = _code11_copies(names)
+	in_use = _code11_visits_in_use(names)
+	return {
+		"patient": patient,
+		"total": len(names),
+		"copied": len(copied),
+		"to_copy": len(names) - len(copied),
+		"in_use": len(in_use),
+		"can_delete": sum(1 for name in names if name in copied and name not in in_use),
+	}
+
+
+def _copy_code11_visit(visit_name: str) -> str:
+	"""Create the Daily Auto Visit copy. The old visit and its links are not changed."""
+	visit = frappe.get_doc("Patient Visit", visit_name)
+	return (
+		frappe.get_doc(
+			{
+				"doctype": DAILY_AUTO_VISIT_DOCTYPE,
+				"patient": visit.patient,
+				"patient_name": visit.patient_name,
+				"charge_date": visit.encounter_date,
+				"charge_time": visit.encounter_time or "00:00:00",
+				"status": "Cancelled" if visit.status == "Cancelled" else "Open",
+				"amount": _amount_from_visit(visit),
+				"cost_center": visit.cost_center,
+				"company": visit.company,
+				"inpatient_record": visit.inpatient_record,
+				"patient_visit": visit.name,
+				"old_trans_num": visit.get("old_trans_num") or visit.name,
+			}
+		)
+		.insert(ignore_permissions=True)
+		.name
+	)
+
+
+def _delete_code11_visit(visit_name: str, copy_name: str) -> None:
+	"""Delete one copied visit. Frappe raises LinkExistsError if anything still uses it."""
+	from frappe.model.delete_doc import check_if_doc_is_dynamically_linked, check_if_doc_is_linked
+
+	# The copy itself links to the visit; its number stays in old_trans_num.
+	frappe.db.set_value(
+		DAILY_AUTO_VISIT_DOCTYPE, copy_name, "patient_visit", None, update_modified=False
+	)
+	visit = frappe.get_doc("Patient Visit", visit_name)
+	# Checked before cancel, because cancelling a visit also cancels its service requests.
+	check_if_doc_is_linked(visit)
+	check_if_doc_is_dynamically_linked(visit)
+	if visit.docstatus == 1:
+		visit.flags.ignore_permissions = True
+		visit.cancel()
+	frappe.delete_doc("Patient Visit", visit_name, ignore_permissions=True)
+
+
+def _start_code11_job(job: str, file_no: str | None) -> dict:
+	from healthcare.api.data_migration_jobs import _acquire_lock, _job_is_marked_running, _require_admin
+
+	_require_admin()
+	_ensure_dav_doctype()
+	other_job = CODE11_DELETE_JOB if job == CODE11_COPY_JOB else CODE11_COPY_JOB
+	if _job_is_marked_running(other_job):
+		frappe.throw(_("Wait for the other code 11 job to finish first."))
+	names = _code11_visit_names(_code11_patient(file_no))
+	_acquire_lock(job)
+	frappe.cache().set_value(_names_cache_key(job), names, expires_in_sec=7200)
+	_queue_code11_batch(job, 0, {"total": len(names), "ok": 0, "skipped": 0, "errors": 0})
+	return {"ok": True, "message": _("Started in the background ({0} visits).").format(len(names))}
+
+
+def _queue_code11_batch(job: str, offset: int, counts: dict) -> None:
+	from healthcare.api.data_migration_jobs import _set_progress
+
+	_set_progress(job, offset, **counts)
+	frappe.enqueue(
+		"healthcare.api.last_clean_daily_auto_visit.process_code11_batch",
+		job=job,
+		offset=offset,
+		counts=counts,
+		queue="long",
+		timeout=3600,
+		job_name=f"healthcare_{job}",
+	)
+
+
+@frappe.whitelist()
+def start_copy_code11_auto_visits(file_no: str | None = None):
+	return _start_code11_job(CODE11_COPY_JOB, file_no)
+
+
+@frappe.whitelist()
+def start_delete_code11_auto_visits(file_no: str | None = None):
+	return _start_code11_job(CODE11_DELETE_JOB, file_no)
+
+
+def process_code11_batch(job: str, offset: int, counts: dict):
+	"""Background worker: copy or delete one batch, then queue the next one."""
+	from healthcare.api.data_migration_jobs import (
+		_release_lock,
+		_renew_lock,
+		_set_progress,
+		_stop_requested,
+	)
+
+	names = frappe.cache().get_value(_names_cache_key(job)) or []
+	batch = names[offset : offset + BATCH]
+	stopped = _stop_requested(job)
+	if batch and not stopped:
+		copies = _code11_copies(batch)
+		deleting = job == CODE11_DELETE_JOB
+		in_use = _code11_visits_in_use(batch) if deleting else set()
+		for name in batch:
+			if (name not in copies or name in in_use) if deleting else name in copies:
+				counts["skipped"] += 1
+				continue
+			frappe.db.savepoint("code11_visit")
+			try:
+				if deleting:
+					_delete_code11_visit(name, copies[name])
+				else:
+					_copy_code11_visit(name)
+				counts["ok"] += 1
+			except frappe.LinkExistsError:
+				frappe.db.rollback(save_point="code11_visit")
+				counts["skipped"] += 1
+			except Exception:
+				frappe.db.rollback(save_point="code11_visit")
+				counts["errors"] += 1
+				frappe.log_error(title=f"Code 11 auto visit failed: {name}", message=frappe.get_traceback())
+		offset += len(batch)
+		_renew_lock(job)
+		frappe.db.commit()
+
+	if stopped or offset >= len(names):
+		_set_progress(job, offset, done=True, stopped=stopped, **counts)
+		_release_lock(job)
+		frappe.cache().delete_value(_names_cache_key(job))
+		return
+	_queue_code11_batch(job, offset, counts)

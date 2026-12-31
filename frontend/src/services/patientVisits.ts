@@ -248,20 +248,23 @@ export async function cancelVisit(visitName: string, reason: string): Promise<vo
 
 
 
-export async function createInvoiceForVisit(visitName: string): Promise<{
+export async function createInvoiceForVisit(
+  visitName: string,
+  referenceDoctype: 'Patient Visit' | 'Daily Auto Visit' = 'Patient Visit'
+): Promise<{
   sales_invoice: string;
   status: string;
   message: string;
 }> {
 
   const csrf = await ensureCSRF()
-  const response = await fetch(`/api/method/healthcare.api.patient_visit.create_invoice_from_visit`, {
+  const response = await fetch(`/api/method/healthcare.api.patient_visit.create_invoice`, {
     method: 'POST',
     credentials: 'include',
     headers: { 'Content-Type': 'application/json',
       ...(csrf ? { 'X-Frappe-CSRF-Token': csrf } : {}),
      },
-    body: JSON.stringify({ visit_name: visitName })
+    body: JSON.stringify({ reference_doctype: referenceDoctype, reference_name: visitName })
   });
   
   const resData = await response.json();

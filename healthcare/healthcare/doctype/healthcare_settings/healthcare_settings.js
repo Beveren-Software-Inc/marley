@@ -364,6 +364,18 @@ frappe.ui.form.on('Healthcare Settings', {
 			d.show();
 		}, __('Last Clean'));
 
+		frm.add_custom_button(
+			__('Copy old auto visits (code 11) → Daily Auto Visit'),
+			() => open_code11_auto_visit_dialog('copy'),
+			__('Last Clean')
+		);
+
+		frm.add_custom_button(
+			__('Delete old auto visits (code 11)'),
+			() => open_code11_auto_visit_dialog('delete'),
+			__('Last Clean')
+		);
+
 		// Patients: PATIENT_INFO_01 → Patient. Creates missing file numbers;
 		// when a file number is already taken, matches on name + id number
 		// before updating, and reports identity conflicts.
@@ -9899,6 +9911,73 @@ function poll_missing_visit_notes_preview(file_no) {
 	setTimeout(poll, 3000);
 }
 
+// Last Clean: old system auto visits (visit type code 11). Copy and delete are separate jobs.
+function open_code11_auto_visit_dialog(action) {
+	const deleting = action === 'delete';
+	const title = deleting
+		? __('Delete old auto visits (code 11)')
+		: __('Copy old auto visits (code 11)');
+	const d = new frappe.ui.Dialog({
+		title,
+		fields: [
+			{
+				fieldname: 'file_no',
+				fieldtype: 'Data',
+				label: __('Patient File No (leave blank for all)'),
+			},
+		],
+		primary_action_label: __('Preview'),
+		primary_action(values) {
+			const args = { file_no: values.file_no || undefined };
+			frappe.call({
+				method: 'healthcare.api.last_clean_daily_auto_visit.preview_code11_auto_visits',
+				args,
+				freeze: true,
+				freeze_message: __('Counting old auto visits…'),
+				callback(preview) {
+					const res = preview.message;
+					if (!res) return;
+					d.hide();
+					const lines = [
+						__('Patient: {0}', [res.patient || __('ALL patients')]),
+						__('Old auto visits: {0}', [res.total]),
+						__('Already copied: {0}', [res.copied]),
+					];
+					if (deleting) {
+						lines.push(
+							__('Still used by other records (will be kept): {0}', [res.in_use]),
+							`<b>${__('Will be deleted: {0}', [res.can_delete])}</b>`,
+							__('Deleted visits cannot be brought back.')
+						);
+					} else {
+						lines.push(
+							`<b>${__('Will be copied: {0}', [res.to_copy])}</b>`,
+							__('The old visits and their notes, orders and services are not changed.')
+						);
+					}
+					if (!(deleting ? res.can_delete : res.to_copy)) {
+						frappe.msgprint({ title, message: lines.join('<br>') });
+						return;
+					}
+					frappe.confirm(`${lines.join('<br>')}<br><br>${__('Continue?')}`, () => {
+						frappe.call({
+							method: `healthcare.api.last_clean_daily_auto_visit.start_${action}_code11_auto_visits`,
+							args,
+							freeze: true,
+							callback(r) {
+								if (!(r.message && r.message.ok)) return;
+								frappe.show_alert({ message: r.message.message, indicator: 'green' });
+								poll_migration_status(`daily_auto_visit_code11_${action}`);
+							},
+						});
+					});
+				},
+			});
+		},
+	});
+	d.show();
+}
+
 function poll_migration_status(jobKey) {
 	const poll = () => {
 		frappe.call({
@@ -10016,6 +10095,14 @@ function poll_migration_status(jobKey) {
 								s.total || s.processed || 0,
 							]
 						);
+					} else if (jobKey.startsWith('daily_auto_visit_code11_')) {
+						msg = __('{0} finished: {1} done, {2} skipped, {3} errors (of {4}).', [
+							jobKey,
+							s.ok || 0,
+							s.skipped || 0,
+							errN,
+							s.total || 0,
+						]);
 					} else if (jobKey === 'pmo_sync_by_admission_status') {
 						msg = __(
 							'{0} finished: {1} signed (Admitted), {2} completed (Discharged), {3} submitted, {4} errors.',

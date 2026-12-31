@@ -273,3 +273,39 @@ export function normalizeSetupServices(setup: Partial<DailyPatientVisitSetup>): 
   }
   return [{ session: '', amount: 0 }]
 }
+
+export interface DailyAutoVisitRow {
+  name: string
+  patient: string
+  patient_name?: string
+  file_no?: string
+  charge_date?: string
+  cost_center?: string
+  amount?: number
+  status?: string
+  /** Patient Visit this record was copied from (old records only). */
+  patient_visit?: string
+}
+
+export async function fetchDailyAutoVisits(filters: {
+  patient?: string
+  costCenter?: string
+  fromDate?: string
+  toDate?: string
+  status?: string
+  limit: number
+  offset: number
+}): Promise<{ data: DailyAutoVisitRow[]; total_count: number }> {
+  const params = new URLSearchParams({ limit: String(filters.limit), offset: String(filters.offset) })
+  if (filters.patient) params.append('patient', filters.patient)
+  if (filters.costCenter) params.append('cost_center', filters.costCenter)
+  if (filters.fromDate) params.append('from_date', filters.fromDate)
+  if (filters.toDate) params.append('to_date', filters.toDate)
+  if (filters.status) params.append('status', filters.status)
+  const res = await fetch(`/api/method/healthcare.api.daily_patient_visit.get_daily_auto_visits?${params.toString()}`)
+  const out = await res.json().catch(() => ({}))
+  if (!res.ok || out?.exc) {
+    throw new Error(typeof out?.message === 'string' ? out.message : 'Failed to load Daily Auto Visits')
+  }
+  return { data: out?.message?.data || [], total_count: Number(out?.message?.total_count || 0) }
+}
