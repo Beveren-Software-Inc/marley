@@ -63,6 +63,7 @@ const ASSESSMENT_SCREENS: Record<string, { title: string; List: ComponentType<an
 
 export const PsychologistPage = () => {
   const {
+    mode,
     selectedPatient,
     setSelectedPatient,
     guardClinicalCreate,
@@ -256,7 +257,8 @@ export const PsychologistPage = () => {
           <section className="bg-white border border-slate-200 rounded-lg p-4 shadow-sm">
             <DoctorOrderList
               patient={selectedPatient}
-              admission={activeAdmission || undefined}
+              admission={mode === 'OP' ? undefined : activeAdmission || undefined}
+              careType={mode}
               key={clinicalNotesRefreshKey}
               onPatientClick={handlePatientSelect}
             />

@@ -22,6 +22,8 @@ export function useLabTests(
   prioritizePendingReview?: boolean,
   /** Navbar branch (Cost Center). */
   costCenter?: string,
+  /** OP / IP selected in the header; empty shows both. */
+  careType?: 'OP' | 'IP' | null,
 ) {
   const [labTests, setLabTests] = useState<LabTest[]>([])
   const [totalCount, setTotalCount] = useState(0)
@@ -49,6 +51,7 @@ export function useLabTests(
         isLegacyImport,
         prioritizePendingReview,
         costCenter,
+        careType,
       )
       const shouldAppend = Boolean(appendOnOffset && (offset ?? 0) > 0)
       setLabTests((prev) => (shouldAppend ? [...prev, ...response.data] : response.data))
@@ -58,7 +61,7 @@ export function useLabTests(
     } finally {
       setLoading(false)
     }
-  }, [enabled, patient, status, pendingReview, isOutsourced, fromDate, toDate, template, practitioner, byNurse, limit, offset, pipelinePending, appendOnOffset, isLegacyImport, prioritizePendingReview, costCenter])
+  }, [enabled, patient, status, pendingReview, isOutsourced, fromDate, toDate, template, practitioner, byNurse, limit, offset, pipelinePending, appendOnOffset, isLegacyImport, prioritizePendingReview, costCenter, careType])
 
   useEffect(() => {
     loadLabTests()

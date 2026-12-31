@@ -2828,6 +2828,8 @@ def create_additional_collection_invoice(
     sales_orders = _load_payload_list(sales_orders)
     additional_items = _load_payload_list(additional_items)
 
+    if not reference_type or not reference_name:
+        frappe.throw(_("Visit / Admission ID is required"))
     if not company:
         frappe.throw(_("Company is required"))
     if not customer and patient:

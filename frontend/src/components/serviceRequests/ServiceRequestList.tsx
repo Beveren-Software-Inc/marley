@@ -61,6 +61,8 @@ interface ServiceRequestListProps {
   addButtonTitle?: string
   /** Column / meta label for practitioner (Other Services uses Nurse). */
   practitionerFieldLabel?: string
+  /** Patient pages: show only OP or only IP requests. Empty shows both. */
+  careType?: 'OP' | 'IP' | null
 }
 
 const FilterToggleButton = ({
@@ -123,6 +125,7 @@ const refetch = (
   preferLoadMore: boolean = false,
   page: number = 1,
   costCenter?: string,
+  careType?: 'OP' | 'IP' | null,
 ) => {
   setLoading(true)
   fetchServiceRequests(
@@ -137,7 +140,7 @@ const refetch = (
     undefined,
     undefined,
     undefined,
-    undefined,
+    careType || undefined,
     undefined,
     costCenter,
   )
@@ -164,6 +167,7 @@ export const ServiceRequestList = ({
   onAdd,
   addButtonTitle,
   practitionerFieldLabel,
+  careType,
 }: ServiceRequestListProps) => {
   const { userCostCenter } = useCareContext()
   const isLabRequestList = template_dt === 'Lab Test Template'
@@ -305,7 +309,7 @@ export const ServiceRequestList = ({
   // Reset page when filters change
   useEffect(() => {
     setPage(1)
-  }, [patient, refreshKey, templateDtFilter, statusFilter, practitionerFilter, debouncedPatientSearch, userCostCenter])
+  }, [patient, refreshKey, templateDtFilter, statusFilter, practitionerFilter, debouncedPatientSearch, userCostCenter, careType])
 
   // Debounced search - reset page
   const searchTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
@@ -349,6 +353,7 @@ export const ServiceRequestList = ({
       preferLoadMore,
       page,
       userCostCenter || undefined,
+      careType,
     )
   }, [
     patient,
@@ -363,6 +368,7 @@ export const ServiceRequestList = ({
     practitionerInitDone,
     preferLoadMore,
     userCostCenter,
+    careType,
   ])
 
   const doRefetch = () =>
@@ -382,6 +388,7 @@ export const ServiceRequestList = ({
       preferLoadMore,
       page,
       userCostCenter || undefined,
+      careType,
     )
 
   const handleConfirmPayment = async (sr: ServiceRequest) => {

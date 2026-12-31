@@ -1136,6 +1136,27 @@ def _apply_lab_test_template_list_filter(filters, template, nurse_templates=None
 	return _build_template_match_or_filters(template), False
 
 
+def _apply_lab_test_care_type(filters, or_filters, care_type):
+	"""OP: tests with no admission. IP: tests of an admission. Blank: every test.
+
+	The admission can be on either field: imported tests only fill ``inpatient_admission``.
+	"""
+	care_type = (care_type or "").strip().upper()
+	if care_type == "OP":
+		filters["inpatient_admission"] = ["is", "not set"]
+		filters["inpatient_record"] = ["is", "not set"]
+	elif care_type == "IP":
+		has_admission = [["inpatient_admission", "is", "set"], ["inpatient_record", "is", "set"]]
+		if not or_filters:
+			return has_admission
+		# Another "or" is already in use, so narrow by name.
+		filters["name"] = [
+			"in",
+			frappe.get_all("Lab Test", filters=filters, or_filters=has_admission, pluck="name") or [""],
+		]
+	return or_filters
+
+
 @frappe.whitelist()
 def get_lab_test_template_filter_options(search=None, patient=None, by_nurse=None):
 	"""Template picker for Lab Test listing — same master list as Lab Test Templates tab."""
@@ -1401,12 +1422,6 @@ def get_lab_tests(
 		filters["name"] = ["in", matched_names]
 		or_filters = []
 
-	# OP / IP filter based on inpatient_record link (legacy; prefer practitioner filter in portal)
-	if patient_type == "IP":
-		filters["inpatient_record"] = ["is", "set"]
-	elif patient_type == "OP":
-		filters["inpatient_record"] = ["is", "not set"]
-
 	if practitioner:
 		filters["practitioner"] = practitioner
 	
@@ -1430,6 +1445,8 @@ def get_lab_tests(
 		filters["cost_center"] = ["in", list(resolved_cc)]
 	elif resolved_cc:
 		filters["cost_center"] = resolved_cc
+
+	or_filters = _apply_lab_test_care_type(filters, or_filters, patient_type)
 
 	if cint(pipeline_pending):
 		pending_rows = frappe.get_all(

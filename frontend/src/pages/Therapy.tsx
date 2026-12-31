@@ -15,6 +15,7 @@ import { PatientVisitList } from '../components/patientVisits/PatientVisitList'
 
 export const TherapyPage = () => {
   const {
+    mode,
     selectedPatient,
     setSelectedPatient,
     activeAdmission,
@@ -102,7 +103,8 @@ export const TherapyPage = () => {
           <section className="bg-white border border-slate-200 rounded-lg p-4 shadow-sm">
             <DoctorOrderList
               patient={selectedPatient}
-              admission={activeAdmission || undefined}
+              admission={mode === 'OP' ? undefined : activeAdmission || undefined}
+              careType={mode}
               onPatientClick={handlePatientSelect}
             />
           </section>
