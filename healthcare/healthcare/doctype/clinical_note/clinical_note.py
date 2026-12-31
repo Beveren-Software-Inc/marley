@@ -223,6 +223,32 @@ def assert_one_clinical_note_per_outpatient_visit(doc) -> None:
 	)
 
 
+def assert_not_on_daily_auto_visit(doc) -> None:
+	"""A daily auto visit is a charge, so no new note is written on it. Imports are skipped."""
+	if not doc.is_new() or _skip_one_note_per_op_visit_guard(doc):
+		return
+
+	from healthcare.api.daily_patient_visit import DAILY_AUTO_VISIT_DOCTYPE, is_daily_auto_visit
+
+	for type_field, name_field in (
+		("reference_doctype", "reference_document"),
+		("reference_doc", "reference_name"),
+	):
+		ref_dt = _clinical_note_field(doc, type_field)
+		ref_dn = _clinical_note_field(doc, name_field)
+		blocked = ref_dt == DAILY_AUTO_VISIT_DOCTYPE
+		if ref_dt == "Patient Visit" and ref_dn:
+			visit = frappe.db.get_value(
+				"Patient Visit", ref_dn, ["visit_type", "old_visit_type_"], as_dict=True
+			)
+			blocked = bool(visit) and is_daily_auto_visit(visit)
+		if blocked:
+			frappe.throw(
+				_("This is a daily charge, not a visit. Please select a patient visit first."),
+				title=_("Daily Auto Visit"),
+			)
+
+
 class ClinicalNote(Document):
 	def before_insert(self):
 		assign_clinical_note_trans_no(self)
@@ -233,6 +259,7 @@ class ClinicalNote(Document):
 
 	def validate(self):
 		fill_patient_from_inpatient_admission(self)
+		assert_not_on_daily_auto_visit(self)
 		assert_one_clinical_note_per_outpatient_visit(self)
 
 		if self.is_new():
