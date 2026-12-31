@@ -292,7 +292,7 @@ def get_patient_visits_full(search=None, patient=None, practitioner=None, from_d
 	include_amounts=0 skips the billing totals (they return as 0) for pickers that only list visits.
 	"""
 	from frappe.utils import cint
-	from healthcare.api.common import apply_cost_center_scope_to_list_filters
+	from healthcare.api.common import resolve_cost_center_filter
 	from healthcare.api.entry_user_reassign import resolve_credited_user
 
 	limit = cint(limit) or 20
@@ -303,8 +303,14 @@ def get_patient_visits_full(search=None, patient=None, practitioner=None, from_d
 	from healthcare.api.daily_patient_visit import DAILY_AUTO_VISIT_TYPE
 
 	filters.append(["visit_type", "!=", DAILY_AUTO_VISIT_TYPE])
-	if apply_cost_center_scope_to_list_filters(filters):
+	# Navbar branch (cost_center) + User Permission scope — same resolver as pickers.
+	resolved_cc = resolve_cost_center_filter(cost_center)
+	if resolved_cc is False:
 		return {"data": [], "total_count": 0}
+	if isinstance(resolved_cc, (list, tuple)):
+		filters.append(["cost_center", "in", list(resolved_cc)])
+	elif resolved_cc:
+		filters.append(["cost_center", "=", resolved_cc])
 	if patient:
 		filters.append(["patient", "=", patient])
 
@@ -333,9 +339,6 @@ def get_patient_visits_full(search=None, patient=None, practitioner=None, from_d
 
 	if status:
 		filters.append(["status", "=", status])
-
-	if cost_center:
-		filters.append(["cost_center", "=", cost_center])
 
 	if from_date:
 		filters.append(["encounter_date", ">=", from_date])
