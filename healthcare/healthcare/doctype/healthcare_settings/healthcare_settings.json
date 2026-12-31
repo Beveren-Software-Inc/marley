@@ -20,6 +20,7 @@
   "combine_admission_fee_and_case_management",
   "hide_paid_table_in_soa",
   "show_all_specialties_in_progress_notes",
+  "filter_patient_history_by_branch",
   "column_break_9",
   "collect_registration_fee",
   "registration_item",
@@ -1388,12 +1389,19 @@
    "fieldname": "show_all_specialties_in_progress_notes",
    "fieldtype": "Check",
    "label": "Show All Specialties in Patient Progress Notes"
+  },
+  {
+   "default": "0",
+   "description": "When enabled, Patient History shows only the branch selected at the top of the portal. When disabled, it shows all branches.",
+   "fieldname": "filter_patient_history_by_branch",
+   "fieldtype": "Check",
+   "label": "Filter Patient History by Selected Branch"
   }
  ],
  "issingle": 1,
  "link_display_mode": "Search",
  "links": [],
- "modified": "2026-12-30 11:15:23.210250",
+ "modified": "2026-12-31 11:31:53.443489",
  "modified_by": "Administrator",
  "module": "Healthcare",
  "name": "Healthcare Settings",

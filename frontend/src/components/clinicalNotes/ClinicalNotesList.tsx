@@ -222,7 +222,7 @@ export const ClinicalNotesList = ({
   const [practitionerInitDone, setPractitionerInitDone] = useState(false)
 
   const [showAllBranches, setShowAllBranches] = useState(
-    () => localStorage.getItem(ALL_BRANCHES_STORAGE_KEY) !== '0',
+    () => localStorage.getItem(ALL_BRANCHES_STORAGE_KEY) === '1',
   )
   /** Branch the list is limited to; undefined means every permitted branch. */
   const noteBranch = allowBranchChoice && !showAllBranches ? userCostCenter : undefined

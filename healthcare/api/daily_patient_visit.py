@@ -20,6 +20,31 @@ from healthcare.healthcare.editing_lock import assert_editing_allowed
 
 DAILY_AUTO_VISIT_TYPE = "Daily Auto Visit"
 DAILY_AUTO_VISIT_DOCTYPE = "Daily Auto Visit"
+# Visits migrated from the old system keep a blank visit_type and only carry this code.
+DAILY_AUTO_VISIT_LEGACY_CODE = "11"
+
+
+def exclude_daily_auto_visits(filters):
+	"""Add the filters that keep Daily Auto Visits (new and migrated) out of a Patient Visit query.
+
+	``filters`` is a dict or a list of conditions; it is changed in place and returned.
+	"""
+	conditions = {
+		"visit_type": ["!=", DAILY_AUTO_VISIT_TYPE],
+		"old_visit_type_": ["!=", DAILY_AUTO_VISIT_LEGACY_CODE],
+	}
+	if isinstance(filters, dict):
+		filters.update(conditions)
+	else:
+		filters.extend([field, operator, value] for field, (operator, value) in conditions.items())
+	return filters
+
+
+def is_daily_auto_visit(visit) -> bool:
+	"""True for a Patient Visit row that is a Daily Auto Visit, new or migrated."""
+	return (visit.get("visit_type") or "") == DAILY_AUTO_VISIT_TYPE or (
+		str(visit.get("old_visit_type_") or "").strip() == DAILY_AUTO_VISIT_LEGACY_CODE
+	)
 
 
 def clinical_patient_visit_filters_exclude_daily_auto(filters):
@@ -449,6 +474,57 @@ def get_daily_patient_visit_setups(patient=None, active_only=0, branch=None, adm
         row["amount"] = sum(flt(line.get("amount")) for line in services)
         row["session"] = services[0].get("session") if services else None
     return rows
+
+
+@frappe.whitelist()
+def get_daily_auto_visits(
+	patient=None, cost_center=None, from_date=None, to_date=None, status=None, limit=20, offset=0
+):
+	"""List Daily Auto Visit records (one per charged day) for the Reception screen.
+
+	Returns ``{"data": [...], "total_count": N}``, newest charge date first.
+	"""
+	from healthcare.api.common import resolve_cost_center_filter
+
+	branch = resolve_cost_center_filter(cost_center)
+	if branch is False:
+		return {"data": [], "total_count": 0}
+
+	filters = []
+	if isinstance(branch, list | tuple):
+		filters.append(["cost_center", "in", list(branch)])
+	elif branch:
+		filters.append(["cost_center", "=", branch])
+	if patient:
+		filters.append(["patient", "=", patient])
+	if status:
+		filters.append(["status", "=", status])
+	if from_date:
+		filters.append(["charge_date", ">=", getdate(from_date)])
+	if to_date:
+		filters.append(["charge_date", "<=", getdate(to_date)])
+
+	rows = frappe.get_all(
+		DAILY_AUTO_VISIT_DOCTYPE,
+		filters=filters,
+		fields=[
+			"name",
+			"patient",
+			"patient_name",
+			"charge_date",
+			"cost_center",
+			"amount",
+			"status",
+			"patient_visit",
+		],
+		order_by="charge_date desc, creation desc",
+		limit_start=frappe.utils.cint(offset),
+		limit_page_length=frappe.utils.cint(limit) or 20,
+	)
+	file_map = _patient_file_no_map([row.patient for row in rows])
+	for row in rows:
+		row["file_no"] = file_map.get(row.patient)
+	return {"data": rows, "total_count": frappe.db.count(DAILY_AUTO_VISIT_DOCTYPE, filters)}
 
 
 @frappe.whitelist()

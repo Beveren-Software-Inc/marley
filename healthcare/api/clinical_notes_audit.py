@@ -90,14 +90,13 @@ def get_clinical_notes_audit(from_date=None, to_date=None, practitioner=None, co
     start, end = getdate(from_date), getdate(to_date)
     if start > end:
         frappe.throw(_("From Date must not be after To Date"))
-    from healthcare.api.daily_patient_visit import DAILY_AUTO_VISIT_TYPE
+    from healthcare.api.daily_patient_visit import exclude_daily_auto_visits
 
-    filters = {
+    filters = exclude_daily_auto_visits({
         "docstatus": ["!=", 2],
         "status": ["!=", "Cancelled"],
         "encounter_date": ["between", [start, end]],
-        "visit_type": ["!=", DAILY_AUTO_VISIT_TYPE],
-    }
+    })
     if practitioner:
         filters["practitioner"] = practitioner
     if cost_center:
@@ -153,13 +152,13 @@ def get_patient_360_note(name, visit):
     visit_row = frappe.db.get_value("Patient Visit", visit, [
         "name", "patient", "visit_type", "old_visit_type_", "old_trans_num", "case_no", "docstatus", "status",
     ], as_dict=True)
-    from healthcare.api.daily_patient_visit import DAILY_AUTO_VISIT_TYPE
+    from healthcare.api.daily_patient_visit import is_daily_auto_visit
 
     if (
         not visit_row
         or visit_row.docstatus == 2
         or visit_row.status == "Cancelled"
-        or (visit_row.visit_type or "") == DAILY_AUTO_VISIT_TYPE
+        or is_daily_auto_visit(visit_row)
     ):
         frappe.throw(_("Patient Visit is not available in Patient 360"), frappe.PermissionError)
     doc = frappe.get_doc("Clinical Note", name)

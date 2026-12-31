@@ -65,6 +65,11 @@ export interface OutpatientBalance {
   /** Submitted sales orders not yet on an invoice (Daily Auto Visit billing). */
   pending_sales_order_names?: string[]
   uninvoiced_amount?: number
+  /** Daily Auto Visit rows: the record behind visit_id (old days can still be a Patient Visit). */
+  reference_doctype?: 'Daily Auto Visit' | 'Patient Visit'
+  /** Record the latest invoice points at. */
+  invoice_reference_type?: string | null
+  invoice_reference_name?: string | null
 }
 
 export interface ServiceInvoice {

@@ -62,9 +62,15 @@ export type OpClinicalTimeline = {
   has_data: boolean
 }
 
-export async function fetchOpClinicalTimeline(patient: string): Promise<OpClinicalTimeline> {
+export async function fetchOpClinicalTimeline(
+  patient: string,
+  /** Branch selected in the portal; the server uses it only when the Healthcare Settings checkbox is ticked. */
+  costCenter?: string,
+): Promise<OpClinicalTimeline> {
+  const params = new URLSearchParams({ patient, limit: '100' })
+  if (costCenter) params.append('cost_center', costCenter)
   const data = await apiRequest<OpClinicalTimeline>(
-    `/api/method/healthcare.api.op_clinical_timeline.get_op_clinical_timeline?patient=${encodeURIComponent(patient)}&limit=100`,
+    `/api/method/healthcare.api.op_clinical_timeline.get_op_clinical_timeline?${params.toString()}`,
   )
   if (!data || typeof data !== 'object') {
     throw new Error('Failed to load OP clinical timeline')

@@ -1848,16 +1848,15 @@ def get_patient_history_summary(patient):
 		frappe.throw(_("Patient is required"))
 
 	# Visit count (excluding cancelled and billing-only Daily Auto Visits)
-	from healthcare.api.daily_patient_visit import DAILY_AUTO_VISIT_TYPE
+	from healthcare.api.daily_patient_visit import exclude_daily_auto_visits
 
-	visit_count = frappe.db.count(
+	# get_all, not db.count: db.count skips migrated visits whose visit type is blank.
+	visit_count = frappe.get_all(
 		"Patient Visit",
-		filters={
-			"patient": patient,
-			"docstatus": ["!=", 2],
-			"visit_type": ["!=", DAILY_AUTO_VISIT_TYPE],
-		},
-	)
+		filters=exclude_daily_auto_visits({"patient": patient, "docstatus": ["!=", 2]}),
+		fields=[{"COUNT": "name", "as": "total"}],
+		order_by=None,
+	)[0].total
 
 	# Admission count (all statuses)
 	admission_count = frappe.db.count(

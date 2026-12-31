@@ -16,9 +16,11 @@ from healthcare.api.clinical_note import (
 	_hide_unlinked_visit_history_notes_enabled,
 	_hide_visit_00_01_history_notes_enabled,
 	_history_refs_unlinked_to_patient_visit,
+	_other_branch_cost_centers,
 	_posting_on_visit_date,
 	_prioritize_visit_date_on_visit_history_enabled,
 )
+from healthcare.api.daily_patient_visit import exclude_daily_auto_visits
 from healthcare.api.patient_admission_clinical_bundle import _user_can_read_bundle
 from healthcare.api.patient_medication_order import get_medication_orders
 from healthcare.api.patient_visit_practitioner import enrich_patient_visit_practitioner_names
@@ -196,10 +198,14 @@ def _hide_duplicate_notes_enabled() -> bool:
 	return bool(cint(frappe.db.get_single_value("Healthcare Settings", "hide_duplicate_notes")))
 
 
+def _filter_patient_history_by_branch_enabled() -> bool:
+	return bool(cint(frappe.db.get_single_value("Healthcare Settings", "filter_patient_history_by_branch")))
+
+
 def _visits_for_patient(patient: str, limit: int = 100) -> list[dict]:
 	rows = frappe.get_all(
 		"Patient Visit",
-		filters={"patient": patient},
+		filters=exclude_daily_auto_visits({"patient": patient}),
 		fields=[
 			"name",
 			"patient",
@@ -220,13 +226,17 @@ def _visits_for_patient(patient: str, limit: int = 100) -> list[dict]:
 	return rows
 
 
-def _progress_notes_for_patient(patient: str, limit: int = 200) -> list[dict]:
+def _progress_notes_for_patient(
+	patient: str, limit: int = 200, other_branches: list[str] | None = None
+) -> list[dict]:
 	note_type = "Doctor Progress Note"
 	if not frappe.db.exists("Clinical Note Type", note_type):
 		note_type = None
 	filters: dict = {"patient": patient}
 	if note_type:
 		filters["clinical_note_type"] = note_type
+	if other_branches:
+		filters["cost_center"] = ["not in", other_branches]
 	# Prefer OP-linked notes; still load all patient progress notes so orphans can match by date
 	notes = frappe.get_all(
 		"Clinical Note",
@@ -243,6 +253,7 @@ def _progress_notes_for_patient(patient: str, limit: int = 200) -> list[dict]:
 			"reference_doctype",
 			"reference_document",
 			"inpatient_admission",
+			"cost_center",
 			"creation",
 		],
 		order_by="posting_date desc, creation desc",
@@ -262,9 +273,9 @@ def _progress_notes_for_patient(patient: str, limit: int = 200) -> list[dict]:
 	return out
 
 
-def _prescriptions_for_patient(patient: str, limit: int = 200) -> list[dict]:
+def _prescriptions_for_patient(patient: str, limit: int = 200, cost_center: str | None = None) -> list[dict]:
 	"""Visit-linked / OP medication orders with child lines."""
-	orders = get_medication_orders(limit=limit, offset=0, patient=patient) or []
+	orders = get_medication_orders(limit=limit, offset=0, patient=patient, cost_center=cost_center) or []
 	out = []
 	for o in orders:
 		if o.get("care_context") == "Inpatient Admission":
@@ -404,9 +415,45 @@ def _serialize_prescription(order: dict) -> dict:
 	}
 
 
+def _drop_rows_of_other_branch_visits(
+	rows: list[dict],
+	branch: str,
+	visits: list[dict],
+	other_visits: list[dict],
+	ref_fields: tuple,
+	date_fields: tuple,
+) -> list[dict]:
+	"""Drop rows that belong to a visit of another branch.
+
+	Rows of the selected branch are kept. Rows without a branch of their own follow the visit they reference, else the
+	visit of the same day. Rows that match no visit at all are kept.
+	"""
+	visit_ids = {v["name"] for v in visits}
+	other_ids = {v["name"] for v in other_visits}
+	visit_dates = {_date_key(v.get("encounter_date")) for v in visits}
+	other_dates = {_date_key(v.get("encounter_date")) for v in other_visits} - visit_dates - {None}
+
+	kept = []
+	for row in rows:
+		refs = {cstr(row.get(field)).strip() for field in ref_fields}
+		if row.get("cost_center") == branch or refs & visit_ids:
+			kept.append(row)
+			continue
+		if refs & other_ids:
+			continue
+		day = next((_date_key(row.get(field)) for field in date_fields if row.get(field)), None)
+		if day not in other_dates:
+			kept.append(row)
+	return kept
+
+
 @frappe.whitelist()
-def get_op_clinical_timeline(patient=None, limit=100):
-	"""Visit-aligned OP clinical history: each episode has progress notes + prescriptions."""
+def get_op_clinical_timeline(patient=None, limit=100, cost_center=None):
+	"""Visit-aligned OP clinical history: each episode has progress notes + prescriptions.
+
+	``cost_center`` (the branch selected in the portal) only applies while Healthcare
+	Settings → Filter Patient History by Selected Branch is ticked.
+	"""
 	if not _user_can_read_bundle():
 		frappe.throw(_("Not permitted to view clinical history"), frappe.PermissionError)
 
@@ -417,9 +464,23 @@ def get_op_clinical_timeline(patient=None, limit=100):
 		frappe.throw(_("Patient {0} not found").format(patient))
 
 	limit = cint_safe(limit, 100)
-	visits = _visits_for_patient(patient, limit=limit)
-	notes = _progress_notes_for_patient(patient, limit=max(limit * 2, 200))
-	prescriptions = _prescriptions_for_patient(patient, limit=max(limit * 2, 200))
+	branch = cstr(cost_center).strip() if _filter_patient_history_by_branch_enabled() else ""
+	other_branches = _other_branch_cost_centers(branch) if branch else []
+	if other_branches is None:
+		frappe.throw(_("Not permitted to view this branch"), frappe.PermissionError)
+
+	other_visits: list[dict] = []
+	if branch:
+		# Visits of every branch are read so the limit counts only the selected branch.
+		all_visits = _visits_for_patient(patient, limit=0)
+		other_visits = [v for v in all_visits if v.get("cost_center") in other_branches]
+		visits = [v for v in all_visits if v.get("cost_center") not in other_branches][:limit]
+	else:
+		visits = _visits_for_patient(patient, limit=limit)
+	notes = _progress_notes_for_patient(patient, limit=max(limit * 2, 200), other_branches=other_branches)
+	prescriptions = _prescriptions_for_patient(
+		patient, limit=max(limit * 2, 200), cost_center=branch or None
+	)
 	hide_dupes = _hide_duplicate_notes_enabled()
 	hide_history = _hide_visit_00_01_history_notes_enabled()
 	hide_unlinked = _hide_unlinked_visit_history_notes_enabled()
@@ -434,6 +495,23 @@ def get_op_clinical_timeline(patient=None, limit=100):
 		]
 	if _prioritize_visit_date_on_visit_history_enabled():
 		notes = _apply_prioritize_visit_date_on_history_notes(notes)
+	if other_visits:
+		notes = _drop_rows_of_other_branch_visits(
+			notes,
+			branch,
+			visits,
+			other_visits,
+			("reference_document", "linked_patient_visit"),
+			("posting_date", "creation"),
+		)
+		history_rows = _drop_rows_of_other_branch_visits(
+			history_rows,
+			branch,
+			visits,
+			other_visits,
+			("patient_visit", "visit_num"),
+			("visit_date",),
+		)
 
 	visit_ids = {v["name"] for v in visits}
 	visit_date = {v["name"]: _date_key(v.get("encounter_date")) for v in visits}
